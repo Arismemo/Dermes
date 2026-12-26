@@ -489,13 +489,27 @@ pub async fn delete_remote_session(
     Err(describe_http_failure(status, &detail))
 }
 
-/// 定时任务列表。接口不存在就当没有任务。
+/// 定时任务列表。接口不存在时明确说出来：面板要直说"这个节点没有定时任务"，
+/// 而不是摆一句"暂无任务"让人以为真是没有。
 pub async fn list_cron_jobs(client: &Client, profile: &ProfileConfig) -> Result<Vec<CronJobItem>, String> {
     // 不带 include_disabled 时服务端只返回启用中的任务，暂停的也要列出来才能恢复
-    match get_json(client, profile, "/api/jobs?include_disabled=true").await {
-        Some(value) => Ok(parse_jobs(&value)),
-        None => Ok(Vec::new()),
+    let response = request(
+        client,
+        profile,
+        Method::GET,
+        "/api/jobs?include_disabled=true",
+        None,
+    )
+    .await?;
+    let status = response.status();
+    if is_unsupported(status) {
+        return Err("当前节点没有启用定时任务接口".to_string());
     }
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        return Err(describe_http_failure(status, &detail));
+    }
+    Ok(parse_jobs(&response.json::<Value>().await.unwrap_or(Value::Null)))
 }
 
 pub async fn create_cron_job(
@@ -1072,7 +1086,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn job_list_includes_paused_jobs_and_is_empty_when_unsupported() {
+    async fn job_list_includes_paused_jobs_and_reports_a_missing_endpoint() {
         // 不带 include_disabled 时服务端不返回暂停的任务
         let (base_url, log) = spawn_mock(|_, path, _, _| {
             if path.starts_with("/api/jobs?include_disabled=true") {
@@ -1086,9 +1100,17 @@ mod tests {
         assert_eq!(jobs.unwrap()[0].paused, true);
         assert_eq!(log.lock().unwrap()[0].1, "/api/jobs?include_disabled=true");
 
-        for status in [401u16, 404, 500] {
+        // 接口不存在：明确说节点没有启用，不能当成"暂无任务"
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(404, "")).await;
+        assert_eq!(
+            list_cron_jobs(&Client::new(), &profile(&base_url)).await,
+            Err("当前节点没有启用定时任务接口".to_string())
+        );
+        // 鉴权失败和服务端出错：带上状态码报出来
+        for status in [401u16, 500] {
             let (base_url, _) = spawn_mock(move |_, _, _, _| json_reply(status, "")).await;
-            assert_eq!(list_cron_jobs(&Client::new(), &profile(&base_url)).await, Ok(Vec::new()), "{status}");
+            let err = list_cron_jobs(&Client::new(), &profile(&base_url)).await.unwrap_err();
+            assert!(err.contains(&status.to_string()), "{status}: {err}");
         }
     }
 
