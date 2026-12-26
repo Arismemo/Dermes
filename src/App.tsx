@@ -2,12 +2,14 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import {
   BootstrapState,
+  ComposerAttachment,
   ChatMessage,
   ChatThread,
   ConnectionStatus,
   PendingApproval,
   ProfilePublic,
   StreamEvent,
+  WorkspaceCatalog,
 } from "./types";
 import {
   ApprovalChoice,
@@ -19,10 +21,11 @@ import {
   sanitizeStoredThreads,
   sessionKeyOf,
 } from "./lib/threads";
+import { buildPrompt, imagesOf } from "./lib/attachments";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
-import { Composer } from "./components/Composer";
+import { Composer, type ComposerProps } from "./components/Composer";
 import { CommandPalette } from "./components/CommandPalette";
 
 const STORAGE_KEY = "hermes_lite_threads_v2";
@@ -115,6 +118,13 @@ export const App: React.FC = () => {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // 技能、模型、服务端会话三份目录。拉不到就是空的，不影响连接状态
+  const [catalog, setCatalog] = useState<WorkspaceCatalog | null>(null);
+  // 还没有对话时先记着工作目录和模型，等第一条消息建出对话再落到对话上
+  const [draftWorkingDir, setDraftWorkingDir] = useState<string | null>(null);
+  const [draftModelOverride, setDraftModelOverride] = useState<string | null>(
+    null
+  );
 
   const pendingTextRef = useRef("");
   const pendingReasoningRef = useRef("");
@@ -131,6 +141,7 @@ export const App: React.FC = () => {
   const activeThreadIdRef = useRef<string | null>(null);
   const pendingApprovalRef = useRef<PendingApproval | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const catalogSeqRef = useRef(0);
 
   useEffect(() => {
     threadsRef.current = threads;
@@ -182,6 +193,20 @@ export const App: React.FC = () => {
     []
   );
 
+  // 技能、模型和服务端会话列表在后台静默拉取。只是锦上添花的东西：
+  // 拉不到就当没有，绝不反过来动连接状态。
+  const refreshCatalog = useCallback(async () => {
+    catalogSeqRef.current += 1;
+    const seq = catalogSeqRef.current;
+    try {
+      const result = await invoke<WorkspaceCatalog>("fetch_workspace_catalog");
+      // 期间切过节点的话，这份目录已经不属于当前节点了
+      if (catalogSeqRef.current === seq) setCatalog(result);
+    } catch {
+      // 取不到目录不影响聊天
+    }
+  }, []);
+
   const refreshHealth = useCallback(
     async (silent = false) => {
       if (!silent) setCheckingHealth(true);
@@ -189,14 +214,16 @@ export const App: React.FC = () => {
         const boot = await invoke<BootstrapState>("get_bootstrap_state");
         setProfiles(boot.profiles);
         setActiveProfileId(boot.activeProfileId);
-        applyConnection(await invoke<ConnectionStatus>("check_health"));
+        const status = await invoke<ConnectionStatus>("check_health");
+        applyConnection(status);
+        if (status.ok) void refreshCatalog();
       } catch (err) {
         applyConnection(failedConnection(err));
       } finally {
         if (!silent) setCheckingHealth(false);
       }
     },
-    [applyConnection, failedConnection]
+    [applyConnection, failedConnection, refreshCatalog]
   );
 
   useEffect(() => {
@@ -219,9 +246,11 @@ export const App: React.FC = () => {
     setActiveThreadId(null);
     setCheckingHealth(true);
     try {
-      applyConnection(
-        await invoke<ConnectionStatus>("switch_profile", { profileId })
-      );
+      const status = await invoke<ConnectionStatus>("switch_profile", {
+        profileId,
+      });
+      applyConnection(status);
+      if (status.ok) void refreshCatalog();
     } catch (err) {
       applyConnection(failedConnection(err));
     } finally {
@@ -433,6 +462,48 @@ export const App: React.FC = () => {
     void handleSend("继续完成上一步数没有做完的部分，从中断的地方接着做");
   };
 
+  // 工作目录和模型跟着对话走。还没有对话时先记成草稿，
+  // 第一条消息建出对话时带过去，之后新开的对话又回到默认
+  const handleSetWorkingDir = (dir: string | null) => {
+    const value = dir?.trim() || null;
+    const threadId = activeThreadIdRef.current;
+    if (threadId && threadsRef.current.some((t) => t.id === threadId)) {
+      setThreads((prev) =>
+        prev.map((thread) =>
+          thread.id === threadId ? { ...thread, workingDir: value } : thread
+        )
+      );
+    } else {
+      setDraftWorkingDir(value);
+    }
+  };
+
+  const handleSetModelOverride = (id: string | null) => {
+    const value = id?.trim() || null;
+    const threadId = activeThreadIdRef.current;
+    if (threadId && threadsRef.current.some((t) => t.id === threadId)) {
+      setThreads((prev) =>
+        prev.map((thread) =>
+          thread.id === threadId ? { ...thread, modelOverride: value } : thread
+        )
+      );
+    } else {
+      setDraftModelOverride(value);
+    }
+  };
+
+  const handleForkCurrentThread = () => {
+    const thread = threadsRef.current.find(
+      (t) => t.id === activeThreadIdRef.current
+    );
+    const last = thread?.messages[thread.messages.length - 1];
+    if (!thread || !last) {
+      showToast("当前对话还没有可以派生的回答");
+      return;
+    }
+    void handleForkFromHere(last.id);
+  };
+
   // 全局快捷键：⌘K 命令面板、⌘B 切换侧边栏、⌘N 新对话、⌘, 编辑配置、
   // Esc 停止生成，以及审批卡片上的 Y / S / A / N
   const keysRef = useLatest({
@@ -491,8 +562,18 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const handleSend = async (prompt: string) => {
+  const handleSend = async (
+    text: string,
+    attachments: ComposerAttachment[] = [],
+    skillHint: string | null = null
+  ) => {
     if (activeRequestIdRef.current) return;
+    // 文本附件的正文跟在消息后面，图片单独走结构化字段
+    const prompt = buildPrompt(text, attachments);
+    const images = imagesOf(attachments);
+    const textFiles = attachments.filter((item) => item.kind === "text");
+    const draftCwd = draftWorkingDir;
+    const draftModel = draftModelOverride;
 
     const now = Date.now();
     const selectedId = activeThreadIdRef.current;
@@ -507,6 +588,9 @@ export const App: React.FC = () => {
     const targetThreadId = existing ? existing.id : `th_${now}`;
     if (!existing) {
       setActiveThreadId(targetThreadId);
+      // 草稿已经落到这条新对话上，之后新开的对话回到默认
+      setDraftWorkingDir(null);
+      setDraftModelOverride(null);
     }
 
     let previousResponseId: string | null = null;
@@ -525,12 +609,18 @@ export const App: React.FC = () => {
       if (needsHistorySeed(existing)) {
         conversationHistory = historyTurnsOf(existing.messages);
       }
+    } else {
+      workingDir = draftCwd;
+      modelOverride = draftModel;
     }
 
     const userMessage: ChatMessage = {
       id: `u_${now}`,
       role: "user",
-      content: prompt,
+      content: text,
+      images: images.length > 0 ? images.map((image) => image.dataUrl) : undefined,
+      attachedFiles:
+        textFiles.length > 0 ? textFiles.map((file) => file.name) : undefined,
       status: "done",
       createdAt: now,
     };
@@ -550,9 +640,11 @@ export const App: React.FC = () => {
       if (!found) {
         const newThread: ChatThread = {
           id: targetThreadId,
-          title: prompt.slice(0, 32),
+          title: text.slice(0, 32),
           profileId: activeProfileId,
           sessionKey,
+          workingDir,
+          modelOverride,
           lastResponseId: null,
           messages: [userMessage, assistantMessage],
           updatedAt: now,
@@ -835,6 +927,7 @@ export const App: React.FC = () => {
         payload: {
           requestId,
           prompt,
+          images,
           // 同一对话的各轮用同一个会话键，服务端据此把上下文归到一起
           sessionKey,
           previousResponseId,
@@ -842,7 +935,7 @@ export const App: React.FC = () => {
           conversationHistory,
           workingDir,
           modelOverride,
-          skillHint: null,
+          skillHint,
         },
         onEvent,
       });
@@ -861,6 +954,35 @@ export const App: React.FC = () => {
   const isStageZeroEmpty = currentMessages.length === 0;
   const canUnlockHistoryNav = localThreads.length >= 2 || sidebarPinned;
   const canSteer = Boolean(connection?.capabilities?.supportsSteer);
+  const activeWorkingDir = currentThread
+    ? currentThread.workingDir ?? null
+    : draftWorkingDir;
+  const activeModelOverride = currentThread
+    ? currentThread.modelOverride ?? null
+    : draftModelOverride;
+  const composerProps: Omit<ComposerProps, "centered"> = {
+    familiarLevel: threads.length,
+    isStreaming: Boolean(activeRequestId),
+    canSteer,
+    skills: catalog?.skills ?? [],
+    workingDir: activeWorkingDir,
+    modelOverride: activeModelOverride
+      ? {
+          id: activeModelOverride,
+          label:
+            catalog?.models.find((m) => m.id === activeModelOverride)?.label ??
+            activeModelOverride,
+        }
+      : null,
+    onSend: handleSend,
+    onSteer: handleSteer,
+    onCancel: handleCancelStream,
+    onNotify: showToast,
+    onOpenCommandPalette: () => setPaletteOpen(true),
+    onForkCurrentThread: handleForkCurrentThread,
+    onSetWorkingDir: handleSetWorkingDir,
+    onSetModelOverride: handleSetModelOverride,
+  };
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-transparent text-zinc-900 dark:text-zinc-100">
@@ -927,16 +1049,7 @@ export const App: React.FC = () => {
             <h1 className="text-xl font-medium tracking-tight text-zinc-800 dark:text-zinc-200 mb-6">
               Hermes
             </h1>
-            <Composer
-              centered={true}
-              familiarLevel={threads.length}
-              isStreaming={Boolean(activeRequestId)}
-              canSteer={canSteer}
-              onSend={handleSend}
-              onSteer={handleSteer}
-              onCancel={handleCancelStream}
-              onOpenCommandPalette={() => setPaletteOpen(true)}
-            />
+            <Composer centered={true} {...composerProps} />
           </div>
         ) : (
           /* Stage 1+：沉浸阅读与底部输入流 */
@@ -947,16 +1060,7 @@ export const App: React.FC = () => {
               onForkFromHere={handleForkFromHere}
               onContinueIncomplete={handleContinueIncomplete}
             />
-            <Composer
-              centered={false}
-              familiarLevel={threads.length}
-              isStreaming={Boolean(activeRequestId)}
-              canSteer={canSteer}
-              onSend={handleSend}
-              onSteer={handleSteer}
-              onCancel={handleCancelStream}
-              onOpenCommandPalette={() => setPaletteOpen(true)}
-            />
+            <Composer centered={false} {...composerProps} />
           </>
         )}
       </main>

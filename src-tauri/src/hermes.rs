@@ -404,9 +404,19 @@ fn build_extra_instructions(working_dir: Option<&str>, skill_hint: Option<&str>)
             "Current workspace working directory: `{dir}`. Execute all terminal commands and relative file operations under `{dir}`."
         ));
     }
-    if let Some(skill) = skill_hint.map(str::trim).filter(|skill| !skill.is_empty()) {
+    // 一次可以点多个技能，前端用空格隔开
+    let skills: Vec<String> = skill_hint
+        .map(|hint| {
+            hint.split_whitespace()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !skills.is_empty() {
         parts.push(format!(
-            "Prefer invoking and following the installed Hermes skill `{skill}` for this task."
+            "Prefer invoking and following the installed Hermes skill{} {} for this task.",
+            if skills.len() > 1 { "s" } else { "" },
+            skills.join(", ")
         ));
     }
     (!parts.is_empty()).then(|| parts.join("\n\n"))
@@ -2771,6 +2781,10 @@ mod tests {
         assert_eq!(
             build_extra_instructions(None, Some("pdf-tools")),
             Some("Prefer invoking and following the installed Hermes skill `pdf-tools` for this task.".to_string())
+        );
+        assert_eq!(
+            build_extra_instructions(None, Some("pdf-tools  docx")),
+            Some("Prefer invoking and following the installed Hermes skills `pdf-tools`, `docx` for this task.".to_string())
         );
         let both = build_extra_instructions(Some("/srv/app"), Some("pdf-tools")).unwrap();
         assert_eq!(both.split("\n\n").count(), 2);
