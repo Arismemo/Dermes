@@ -31,9 +31,11 @@ import { Composer, type ComposerProps } from "./components/Composer";
 import { CommandPalette } from "./components/CommandPalette";
 import { JobsSheet } from "./components/JobsSheet";
 
-const STORAGE_KEY = "hermes_lite_threads_v2";
+const STORAGE_KEY = "dermes_threads_v1";
+// 改名前的存储键。新键下还没有数据时按顺序读它们，之后写回新键
+const LEGACY_STORAGE_KEYS = ["hermes_lite_threads_v2", "hermes_lite_threads_v1"];
 // 在本地移除过、不再列出来的服务端会话
-const HIDDEN_SESSIONS_KEY = "hermes_lite_hidden_sessions_v1";
+const HIDDEN_SESSIONS_KEY = "dermes_hidden_sessions_v1";
 // 空闲时写盘的防抖时间
 const PERSIST_DEBOUNCE_MS = 400;
 const TOAST_MS = 2400;
@@ -71,12 +73,15 @@ function errorText(err: unknown): string {
 }
 
 function loadStoredThreads(): ChatThread[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? sanitizeStoredThreads(JSON.parse(raw)) : [];
-  } catch {
-    return [];
+  for (const key of [STORAGE_KEY, ...LEGACY_STORAGE_KEYS]) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) return sanitizeStoredThreads(JSON.parse(raw));
+    } catch {
+      // 这一份读不出来就试下一个
+    }
   }
+  return [];
 }
 
 function loadHiddenSessions(): string[] {

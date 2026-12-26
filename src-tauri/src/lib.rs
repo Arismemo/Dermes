@@ -1,4 +1,4 @@
-//! HermesLite 桌面客户端的后端入口：注册 Tauri Commands、挂载毛玻璃、管理流与 SSH 隧道的生命周期。
+//! Dermes 桌面客户端的后端入口：注册 Tauri Commands、挂载毛玻璃、管理流与 SSH 隧道的生命周期。
 pub mod config;
 pub mod hermes;
 pub mod management;
