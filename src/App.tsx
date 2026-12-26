@@ -505,9 +505,16 @@ export const App: React.FC = () => {
 
     try {
       await invoke("send_message", {
-        requestId,
-        prompt,
-        previousResponseId,
+        payload: {
+          requestId,
+          prompt,
+          previousResponseId,
+          // 同一对话的各轮用同一个会话键，服务端据此把上下文归到一起
+          sessionKey: `hermes-lite-${targetThreadId}`,
+          workingDir: null,
+          modelOverride: null,
+          skillHint: null,
+        },
         onEvent,
       });
     } catch (err) {

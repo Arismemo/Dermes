@@ -12,14 +12,24 @@ use tauri::{Manager, RunEvent, State};
 use tokio::sync::Mutex;
 
 use crate::config::{AppConfig, BootstrapState, ProfileConfig};
-use crate::hermes::{ConnectionStatus, StreamEvent};
+use crate::hermes::{ConnectionStatus, NodeCapabilities, SendMessagePayload, StreamEvent};
 use crate::tunnel::TunnelManager;
+
+/// 一条正在进行的响应流。run_id 由流任务在服务端受理后填入，
+/// 按 Esc 时据此去停掉远端的任务，插话也靠它找到是哪一个 run。
+pub struct ActiveStreamEntry {
+    pub abort_handle: tokio::task::AbortHandle,
+    pub run_id: Arc<Mutex<Option<String>>>,
+    pub profile: ProfileConfig,
+}
 
 pub struct AppState {
     config: Mutex<AppConfig>,
     tunnel: Mutex<TunnelManager>,
     http_client: reqwest::Client,
-    active_streams: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    active_streams: Mutex<HashMap<String, ActiveStreamEntry>>,
+    /// 各节点最近一次健康检查探测到的能力位。发消息时先看这里，没查过才现探。
+    capabilities: Mutex<HashMap<String, NodeCapabilities>>,
 }
 
 /// 每次调用都从磁盘读最新的 `config.toml`。用户在外部改了密钥、隧道或新增节点，
@@ -36,7 +46,7 @@ async fn active_profile(state: &AppState) -> Result<ProfileConfig, String> {
     Ok(profile)
 }
 
-/// 隧道就绪后做一次健康检查。隧道起不来也算一种连接状态，交给前端展示原因。
+/// 隧道就绪后做一次健康检查和能力探测。隧道起不来也算一种连接状态，交给前端展示原因。
 async fn health_through_tunnel(state: &AppState, profile: &ProfileConfig) -> ConnectionStatus {
     let tunnel = state
         .tunnel
@@ -50,9 +60,16 @@ async fn health_through_tunnel(state: &AppState, profile: &ProfileConfig) -> Con
             latency_ms: None,
             active_model: profile.model.clone(),
             error: Some(message),
+            capabilities: NodeCapabilities::default(),
         };
     }
-    hermes::check_node_health(&state.http_client, profile).await
+    let status = hermes::check_node_health(&state.http_client, profile).await;
+    state
+        .capabilities
+        .lock()
+        .await
+        .insert(profile.id.clone(), status.capabilities.clone());
+    status
 }
 
 #[tauri::command]
@@ -91,41 +108,62 @@ async fn switch_profile(
 #[tauri::command]
 async fn send_message(
     state: State<'_, Arc<AppState>>,
-    request_id: String,
-    prompt: String,
-    previous_response_id: Option<String>,
+    payload: SendMessagePayload,
     on_event: Channel<StreamEvent>,
 ) -> Result<(), String> {
     let app = state.inner().clone();
     let profile = active_profile(&app).await?;
+    let request_id = payload.request_id.clone();
+    let run_id_slot = Arc::new(Mutex::new(None));
 
     // SSH 握手最长要等 4.5s。这段等待放进任务里做，句柄先登记：
     // 期间按 Esc 才能立刻取消，而不是等隧道起来之后才开始生成、又拦不住。
     let handle = tokio::spawn({
         let client = app.http_client.clone();
         let task_state = app.clone();
+        let task_profile = profile.clone();
+        let run_id_slot = run_id_slot.clone();
         async move {
             task_state
                 .tunnel
                 .lock()
                 .await
-                .ensure_tunnel(&profile.id, profile.ssh_tunnel.as_deref(), &profile.base_url)
+                .ensure_tunnel(
+                    &task_profile.id,
+                    task_profile.ssh_tunnel.as_deref(),
+                    &task_profile.base_url,
+                )
                 .await?;
-            hermes::stream_hermes_response(
+            // 能力位以最近一次健康检查为准；还没检查过就现探一次
+            let cached = task_state
+                .capabilities
+                .lock()
+                .await
+                .get(&task_profile.id)
+                .cloned();
+            let caps = match cached {
+                Some(caps) => caps,
+                None => hermes::probe_capabilities(&client, &task_profile).await,
+            };
+            hermes::execute_agent_turn(
                 client,
-                profile,
-                prompt,
-                previous_response_id,
+                task_profile,
+                caps,
+                payload,
+                run_id_slot,
                 on_event,
             )
             .await
         }
     });
-    state
-        .active_streams
-        .lock()
-        .await
-        .insert(request_id.clone(), handle.abort_handle());
+    state.active_streams.lock().await.insert(
+        request_id.clone(),
+        ActiveStreamEntry {
+            abort_handle: handle.abort_handle(),
+            run_id: run_id_slot,
+            profile,
+        },
+    );
 
     let result = handle.await;
     state.active_streams.lock().await.remove(&request_id);
@@ -139,15 +177,65 @@ async fn send_message(
 }
 
 #[tauri::command]
-async fn cancel_stream(
+async fn cancel_stream(request_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    // 同一个 requestId 可能被全局快捷键和输入框各取消一次，重复调用按空操作处理
+    let entry = state.active_streams.lock().await.remove(&request_id);
+    let Some(entry) = entry else {
+        return Ok(());
+    };
+    // 流已经拿到 run_id：先通知服务端停掉 Agent，不然任务会在远端接着跑。
+    // 本地流同时掐断，不等这个请求回来。
+    if let Some(run_id) = entry.run_id.lock().await.clone() {
+        let client = state.http_client.clone();
+        let profile = entry.profile.clone();
+        tokio::spawn(async move {
+            let _ = hermes::stop_run(&client, &profile, &run_id).await;
+        });
+    }
+    entry.abort_handle.abort();
+    Ok(())
+}
+
+#[tauri::command]
+async fn steer_stream(
     request_id: String,
+    text: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    // 同一个 requestId 可能被全局快捷键和输入框各取消一次，重复调用按空操作处理
-    if let Some(handle) = state.active_streams.lock().await.remove(&request_id) {
-        handle.abort();
+    let entry = {
+        let streams = state.active_streams.lock().await;
+        streams
+            .get(&request_id)
+            .map(|entry| (entry.run_id.clone(), entry.profile.clone()))
+    };
+    let (run_id_slot, profile) = entry.ok_or_else(|| "当前没有正在运行的任务".to_string())?;
+    let run_id = run_id_slot
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "任务还在连接服务端，稍等一下再插话".to_string())?;
+    hermes::steer_run(&state.http_client, &profile, &run_id, text.trim()).await
+}
+
+#[tauri::command]
+async fn respond_approval(
+    run_id: String,
+    approval_id: Option<String>,
+    choice: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    if !matches!(choice.as_str(), "once" | "session" | "always" | "deny") {
+        return Err(format!("无效的审批决定: {choice}"));
     }
-    Ok(())
+    let profile = active_profile(&state).await?;
+    hermes::respond_run_approval(
+        &state.http_client,
+        &profile,
+        run_id.trim(),
+        approval_id.as_deref(),
+        &choice,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -175,7 +263,7 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 给测试进程分配互不相同的本地端口，供 mock 服务和"无人监听的端口"场景使用。
+/// 给测试分配互不相同的本地端口，供 mock 服务和"无人监听的端口"场景使用。
 #[cfg(test)]
 pub(crate) mod test_support {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -209,6 +297,7 @@ pub fn run() {
             tunnel: Mutex::new(TunnelManager::new()),
             http_client: new_http_client(),
             active_streams: Mutex::new(HashMap::new()),
+            capabilities: Mutex::new(HashMap::new()),
         }))
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
@@ -216,6 +305,8 @@ pub fn run() {
             switch_profile,
             send_message,
             cancel_stream,
+            steer_stream,
+            respond_approval,
             open_config_in_editor,
             open_external_url
         ])
@@ -239,10 +330,10 @@ pub fn run() {
                 // 先掐断所有还在跑的响应流：它们可能正占着隧道，直接等隧道锁会卡住退出
                 let state = app.state::<Arc<AppState>>();
                 tauri::async_runtime::block_on(async {
-                    let handles: Vec<_> =
-                        state.active_streams.lock().await.drain().map(|(_, h)| h).collect();
-                    for handle in handles {
-                        handle.abort();
+                    let entries: Vec<ActiveStreamEntry> =
+                        state.active_streams.lock().await.drain().map(|(_, entry)| entry).collect();
+                    for entry in entries {
+                        entry.abort_handle.abort();
                     }
                     // 再同步收掉 SSH 隧道子进程，不给系统留孤儿进程
                     state.tunnel.lock().await.stop().await;
