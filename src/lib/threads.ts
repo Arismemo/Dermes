@@ -95,7 +95,12 @@ export function historyTurnsOf(messages: ChatMessage[]): HistoryTurn[] {
   for (const message of messages) {
     if (!message.content.trim()) continue;
     if (message.role === "user") {
-      turns.push({ role: "user", content: message.content });
+      // 附件正文没有跟过来，至少让模型知道当时带过哪些文件
+      const note =
+        message.attachedFiles && message.attachedFiles.length > 0
+          ? `\n（这条消息附带了文件：${message.attachedFiles.join("、")}，内容没有带过来）`
+          : "";
+      turns.push({ role: "user", content: message.content + note });
     } else if (message.status === "done" || message.status === "incomplete") {
       turns.push({ role: "assistant", content: message.content });
     }
