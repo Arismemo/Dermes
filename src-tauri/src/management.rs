@@ -1,0 +1,1203 @@
+//! 服务端管理接口：会话、定时任务、技能与模型目录。
+//!
+//! 这些接口在旧版或受限反代上可能不存在。遇到 404 / 405 / 501 或网络问题时，
+//! 列表类接口一律退化成空列表，操作类接口给出一句提示；绝不 panic，
+//! 也不参与"节点在不在线"的判定，顶栏不会因为它们报红灯。
+use crate::config::ProfileConfig;
+use crate::hermes::{concise_error, describe_http_failure, encode_path};
+use reqwest::Method;
+use reqwest::Client;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+/// 管理接口的超时
+const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(5);
+/// 拉取最近多少条服务端会话
+const SESSIONS_LIMIT: u32 = 30;
+/// 没有标题的会话用首条消息预览代替，最多取这么多字
+const TITLE_PREVIEW_CHARS: usize = 36;
+/// 模型目录最多返回这么多项，命令面板本来也只展示前 25 个
+const MAX_MODEL_OPTIONS: usize = 60;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillSummary {
+    pub name: String,
+    pub description: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSessionSummary {
+    pub id: String,
+    pub title: String,
+    /// 如 "cli", "telegram", "slack", "cron", "api_server"
+    pub source: String,
+    pub model: Option<String>,
+    pub message_count: u64,
+    pub updated_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteMessageItem {
+    pub id: String,
+    /// "user" | "assistant"
+    pub role: String,
+    pub content: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceCatalog {
+    pub skills: Vec<SkillSummary>,
+    pub models: Vec<ModelOption>,
+    pub remote_sessions: Vec<RemoteSessionSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CronJobItem {
+    pub id: String,
+    pub name: String,
+    pub schedule: String,
+    pub prompt: String,
+    pub paused: bool,
+    pub last_run_at: Option<String>,
+}
+
+/// Hermes 不同端点可能返回顶层 `[...]`，也可能包在 `{"data": [...]}` / `{"skills": [...]}` 之类的字段里。
+fn extract_array<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Vec<Value>> {
+    if let Value::Array(items) = value {
+        return Some(items);
+    }
+    keys.iter()
+        .find_map(|key| value[*key].as_array())
+}
+
+fn non_empty(value: &Value) -> Option<&str> {
+    value.as_str().filter(|text| !text.is_empty())
+}
+
+/// 依次看几个字段，返回第一个非空字符串
+fn first_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| non_empty(&value[*key]))
+}
+
+/// 按字符截断，不切断多字节字符
+fn clip(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+/// 秒级时间戳转成毫秒；已经是毫秒（或更大的数）就原样返回
+fn to_epoch_ms(value: &Value) -> u64 {
+    let number = value.as_f64().or_else(|| value.as_str().and_then(|text| text.parse().ok()));
+    match number {
+        Some(seconds) if seconds > 0.0 => {
+            if seconds < 10_000_000_000.0 {
+                (seconds * 1000.0) as u64
+            } else {
+                seconds as u64
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// 这个版本的 Hermes 没有这个接口
+fn is_unsupported(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 404 | 405 | 501)
+}
+
+fn parse_skills(value: &Value) -> Vec<SkillSummary> {
+    extract_array(value, &["skills", "data", "items"])
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| SkillSummary {
+                    name: first_str(item, &["name", "id"]).unwrap_or_default().to_string(),
+                    description: non_empty(&item["description"]).unwrap_or_default().to_string(),
+                    category: non_empty(&item["category"]).unwrap_or("general").to_string(),
+                })
+                .filter(|skill| !skill.name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 模型目录有两种形态：平铺的 `{"data": [{"id": ...}]}`（`/v1/models`），
+/// 和 `/api/model/options` 按提供商分组的 `{"providers": [{"slug": ..., "models": [...]}]}`。
+fn parse_models(value: &Value) -> Vec<ModelOption> {
+    let mut options = Vec::new();
+    if let Some(items) = extract_array(value, &["models", "options", "data"]) {
+        for item in items {
+            let id = match item {
+                Value::String(text) => text.clone(),
+                Value::Object(_) => first_str(item, &["id", "model"]).unwrap_or_default().to_string(),
+                _ => String::new(),
+            };
+            if id.is_empty() {
+                continue;
+            }
+            options.push(ModelOption {
+                label: first_str(item, &["name", "label"]).unwrap_or(&id).to_string(),
+                provider: non_empty(&item["provider"]).map(str::to_string),
+                id,
+            });
+        }
+    } else if let Some(providers) = extract_array(value, &["providers"]) {
+        for provider in providers {
+            let slug = first_str(provider, &["slug", "id", "name"]).unwrap_or_default().to_string();
+            for model in provider["models"].as_array().map(Vec::as_slice).unwrap_or_default() {
+                let id = match model {
+                    Value::String(text) => text.clone(),
+                    Value::Object(_) => first_str(model, &["id", "model"]).unwrap_or_default().to_string(),
+                    _ => String::new(),
+                };
+                if id.is_empty() {
+                    continue;
+                }
+                options.push(ModelOption {
+                    label: first_str(model, &["name", "label"]).unwrap_or(&id).to_string(),
+                    provider: (!slug.is_empty()).then(|| slug.clone()),
+                    id,
+                });
+            }
+        }
+    }
+    options.truncate(MAX_MODEL_OPTIONS);
+    options
+}
+
+/// 服务端会话列表里混着不是"人在聊"的会话：工具自动起的、一次性的命令行调用、评测跑出来的。
+/// 它们在侧栏里只是噪音。
+fn is_internal_session(item: &Value) -> bool {
+    let source = first_str(item, &["source", "platform"]).unwrap_or_default();
+    matches!(source, "oneshot" | "tool" | "subagent" | "eval" | "eval-factory" | "eval_factory")
+        || item["is_internal_child"].as_bool() == Some(true)
+        || item["hidden"].as_bool() == Some(true)
+        || item["archived"].as_bool() == Some(true)
+}
+
+fn parse_sessions(value: &Value) -> Vec<RemoteSessionSummary> {
+    extract_array(value, &["sessions", "data", "items"])
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = first_str(item, &["id", "session_id", "session_key"])?;
+                    let message_count = item["message_count"].as_u64().unwrap_or(0);
+                    // 一条消息都没有的空壳会话没有可看的内容
+                    if message_count == 0 || is_internal_session(item) {
+                        return None;
+                    }
+                    // 标题可能是空白占位，那就顺延看预览；都空的叫"新对话"
+                    let title = ["title", "preview", "name"]
+                        .iter()
+                        .filter_map(|key| non_empty(&item[*key]))
+                        .map(|text| clip(text, TITLE_PREVIEW_CHARS))
+                        .find(|text| !text.is_empty())
+                        .unwrap_or_else(|| "新对话".to_string());
+                    Some(RemoteSessionSummary {
+                        id: id.to_string(),
+                        title,
+                        source: first_str(item, &["source", "platform"]).unwrap_or("api").to_string(),
+                        model: non_empty(&item["model"]).map(str::to_string),
+                        message_count,
+                        updated_at_ms: ["updated_at", "updated_at_ms", "last_active", "last_active_at", "ended_at", "started_at"]
+                            .iter()
+                            .map(|key| to_epoch_ms(&item[*key]))
+                            .max()
+                            .unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 会话消息的正文：字符串原样；片段数组只取其中的 text；对象只看它的 text 字段。
+/// 没有 text 的结构（空的 output_text 片段之类）算没有正文，不把 JSON 原样摆出来。
+fn message_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(_) => non_empty(&value["text"]).unwrap_or_default().to_string(),
+        _ => String::new(),
+    }
+}
+
+fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
+    let Some(items) = extract_array(value, &["messages", "data", "items"]) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let role = item["role"].as_str()?;
+            // 只留人能读的两类：system 和 tool 的原始帧不进对话流
+            if role != "user" && role != "assistant" {
+                return None;
+            }
+            let content = message_text(&item["content"]);
+            if content.trim().is_empty() {
+                return None;
+            }
+            let id = match &item["id"] {
+                Value::String(text) if !text.is_empty() => text.clone(),
+                Value::Number(number) => number.to_string(),
+                _ => format!("msg_{index}"),
+            };
+            Some(RemoteMessageItem {
+                id,
+                role: role.to_string(),
+                content,
+                created_at_ms: to_epoch_ms(&item["timestamp"])
+                    .max(to_epoch_ms(&item["created_at"]))
+                    .max(to_epoch_ms(&item["created_at_ms"])),
+            })
+        })
+        .collect()
+}
+
+fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
+    extract_array(value, &["jobs", "data", "items"])
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = match &item["id"] {
+                        Value::String(text) if !text.is_empty() => text.clone(),
+                        _ => first_str(item, &["job_id", "job_uuid"])?.to_string(),
+                    };
+                    let prompt = non_empty(&item["prompt"]).unwrap_or_default().to_string();
+                    let schedule = non_empty(&item["schedule"])
+                        .or_else(|| non_empty(&item["schedule"]["expr"]))
+                        .or_else(|| non_empty(&item["schedule"]["display"]))
+                        .or_else(|| first_str(item, &["schedule_display", "cron"]))
+                        .unwrap_or_default()
+                        .to_string();
+                    let paused = item["paused"]
+                        .as_bool()
+                        .or_else(|| item["enabled"].as_bool().map(|enabled| !enabled))
+                        .unwrap_or_else(|| {
+                            matches!(
+                                first_str(item, &["state", "status"]),
+                                Some("paused") | Some("disabled")
+                            )
+                        });
+                    Some(CronJobItem {
+                        name: first_str(item, &["name"])
+                            .map(|name| clip(name, 28))
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| {
+                                if prompt.is_empty() {
+                                    "未命名任务".to_string()
+                                } else {
+                                    clip(&prompt, 24)
+                                }
+                            }),
+                        last_run_at: first_str(item, &["last_run_at", "last_run"])
+                            .map(str::to_string)
+                            .or_else(|| item["last_run_at"].as_f64().map(|seconds| seconds.to_string())),
+                        id,
+                        schedule,
+                        prompt,
+                        paused,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 发一个 GET 并解析 JSON。接口不存在、鉴权失败、网络问题、返回的不是 JSON，一律得到 None：
+/// 管理接口拿不到数据只是少一个功能，不该被当成节点故障。
+async fn get_json(client: &Client, profile: &ProfileConfig, path: &str) -> Option<Value> {
+    let response = client
+        .get(format!("{}{}", profile.base_url, path))
+        .bearer_auth(&profile.api_key)
+        .timeout(MANAGEMENT_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.json::<Value>().await.ok()
+}
+
+/// 用户主动触发的写操作（建任务、改任务、派生会话）。失败原因要原样带回界面。
+async fn request(
+    client: &Client,
+    profile: &ProfileConfig,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<reqwest::Response, String> {
+    let mut request = client
+        .request(method, format!("{}{}", profile.base_url, path))
+        .bearer_auth(&profile.api_key)
+        .timeout(MANAGEMENT_TIMEOUT);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    request
+        .send()
+        .await
+        .map_err(|err| format!("请求 {} 失败: {}", path, concise_error(err)))
+}
+
+async fn fetch_skills(client: &Client, profile: &ProfileConfig) -> Vec<SkillSummary> {
+    get_json(client, profile, "/v1/skills")
+        .await
+        .map(|value| parse_skills(&value))
+        .unwrap_or_default()
+}
+
+async fn fetch_models(client: &Client, profile: &ProfileConfig) -> Vec<ModelOption> {
+    // 模型选择器的完整目录；老版本没有这个端点，退回 /v1/models
+    match get_json(client, profile, "/api/model/options").await {
+        Some(value) => parse_models(&value),
+        None => get_json(client, profile, "/v1/models")
+            .await
+            .map(|value| parse_models(&value))
+            .unwrap_or_default(),
+    }
+}
+
+async fn fetch_sessions(client: &Client, profile: &ProfileConfig) -> Vec<RemoteSessionSummary> {
+    get_json(client, profile, &format!("/api/sessions?limit={SESSIONS_LIMIT}"))
+        .await
+        .map(|value| parse_sessions(&value))
+        .unwrap_or_default()
+}
+
+/// 技能、模型、服务端会话三份目录并行拉取，任何一份失败都不影响另外两份。
+pub async fn fetch_catalog(client: &Client, profile: &ProfileConfig) -> WorkspaceCatalog {
+    let (skills, models, remote_sessions) = tokio::join!(
+        fetch_skills(client, profile),
+        fetch_models(client, profile),
+        fetch_sessions(client, profile),
+    );
+    WorkspaceCatalog {
+        skills,
+        models,
+        remote_sessions,
+    }
+}
+
+/// 读一个服务端会话的消息记录。
+pub async fn fetch_session_messages(
+    client: &Client,
+    profile: &ProfileConfig,
+    session_id: &str,
+) -> Result<Vec<RemoteMessageItem>, String> {
+    let response = request(
+        client,
+        profile,
+        Method::GET,
+        &format!("/api/sessions/{}/messages", encode_path(session_id)),
+        None,
+    )
+    .await?;
+    let status = response.status();
+    if is_unsupported(status) {
+        return Err("当前服务端版本不支持读取会话历史".to_string());
+    }
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        return Err(describe_http_failure(status, &detail));
+    }
+    Ok(parse_messages(&response.json::<Value>().await.unwrap_or(Value::Null)))
+}
+
+/// 派生一个会话分支。服务端没有这个接口时返回 `None`，由前端在本地复制一份消息兜底。
+pub async fn fork_session(
+    client: &Client,
+    profile: &ProfileConfig,
+    session_id: &str,
+    title: Option<&str>,
+) -> Result<Option<String>, String> {
+    let response = request(
+        client,
+        profile,
+        Method::POST,
+        &format!("/api/sessions/{}/fork", encode_path(session_id)),
+        Some(&json!({ "title": title })),
+    )
+    .await?;
+    let status = response.status();
+    if is_unsupported(status) {
+        return Ok(None);
+    }
+    let value = response.json::<Value>().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(describe_http_failure(status, &value.to_string()));
+    }
+    // 新会话的 id 有的版本放在 session 对象里，有的直接放在顶层
+    Ok(first_str(&value, &["session_id", "id", "fork_id"])
+        .or_else(|| {
+            value["session"]
+                .as_object()
+                .and_then(|_| first_str(&value["session"], &["id", "session_id"]))
+        })
+        .map(str::to_string))
+}
+
+/// 删除服务端上的会话。已经不存在也算删掉了。
+pub async fn delete_remote_session(
+    client: &Client,
+    profile: &ProfileConfig,
+    session_id: &str,
+) -> Result<(), String> {
+    let response = request(
+        client,
+        profile,
+        Method::DELETE,
+        &format!("/api/sessions/{}", encode_path(session_id)),
+        None,
+    )
+    .await?;
+    let status = response.status();
+    if is_unsupported(status) || status.is_success() {
+        return Ok(());
+    }
+    let detail = response.text().await.unwrap_or_default();
+    Err(describe_http_failure(status, &detail))
+}
+
+/// 定时任务列表。接口不存在就当没有任务。
+pub async fn list_cron_jobs(client: &Client, profile: &ProfileConfig) -> Result<Vec<CronJobItem>, String> {
+    // 不带 include_disabled 时服务端只返回启用中的任务，暂停的也要列出来才能恢复
+    match get_json(client, profile, "/api/jobs?include_disabled=true").await {
+        Some(value) => Ok(parse_jobs(&value)),
+        None => Ok(Vec::new()),
+    }
+}
+
+pub async fn create_cron_job(
+    client: &Client,
+    profile: &ProfileConfig,
+    name: String,
+    schedule: String,
+    prompt: String,
+) -> Result<(), String> {
+    if name.trim().is_empty() || schedule.trim().is_empty() {
+        return Err("任务名称和 Cron 表达式都不能为空".to_string());
+    }
+    let response = request(
+        client,
+        profile,
+        Method::POST,
+        "/api/jobs",
+        Some(&json!({ "name": name.trim(), "schedule": schedule.trim(), "prompt": prompt.trim() })),
+    )
+    .await?;
+    let status = response.status();
+    if is_unsupported(status) {
+        return Err("当前服务端版本不支持管理定时任务".to_string());
+    }
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        return Err(describe_http_failure(status, &detail));
+    }
+    Ok(())
+}
+
+/// 对一个定时任务做一件事：`run`（立即触发）、`pause`、`resume`、`delete`。
+pub async fn control_cron_job(
+    client: &Client,
+    profile: &ProfileConfig,
+    job_id: &str,
+    action: &str,
+) -> Result<(), String> {
+    let (method, suffix) = match action {
+        "run" => (Method::POST, "run"),
+        "pause" => (Method::POST, "pause"),
+        "resume" => (Method::POST, "resume"),
+        "delete" => (Method::DELETE, ""),
+        other => return Err(format!("不支持的任务操作: {other}")),
+    };
+    let mut path = format!("/api/jobs/{}", encode_path(job_id));
+    if !suffix.is_empty() {
+        path.push('/');
+        path.push_str(suffix);
+    }
+    let response = request(client, profile, method, &path, None).await?;
+    let status = response.status();
+    if is_unsupported(status) {
+        // 删除时 404 说明任务已经不在了，目的同样达到
+        if action == "delete" && status.as_u16() == 404 {
+            return Ok(());
+        }
+        return Err("当前服务端版本不支持管理定时任务".to_string());
+    }
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        return Err(describe_http_failure(status, &detail));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex as StdMutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn profile(base_url: &str) -> ProfileConfig {
+        ProfileConfig {
+            id: "local".to_string(),
+            name: "Local Hermes".to_string(),
+            base_url: base_url.to_string(),
+            api_key: "test-key".to_string(),
+            model: "hermes-agent".to_string(),
+            ssh_tunnel: None,
+            transport: None,
+        }
+    }
+
+    type Reply = (u16, Vec<(&'static str, String)>, Vec<Vec<u8>>);
+    /// (方法, 路径, 是否带鉴权头, 请求体)
+    type Seen = (String, String, bool, Vec<u8>);
+    type RequestLog = std::sync::Arc<StdMutex<Vec<Seen>>>;
+
+    /// 起一个只回固定内容的本地 HTTP 服务，记录收到的每个请求
+    async fn spawn_mock<F>(respond: F) -> (String, RequestLog)
+    where
+        F: Fn(&str, &str, bool, &[u8]) -> Reply + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let log: RequestLog = std::sync::Arc::default();
+        let respond = std::sync::Arc::new(respond);
+        let server_log = log.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let log = server_log.clone();
+                let respond = respond.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    let head_end = loop {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let content_length = head
+                        .to_ascii_lowercase()
+                        .split("content-length:")
+                        .nth(1)
+                        .and_then(|rest| rest.split(['\r', '\n']).next())
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    while buf.len() < head_end + content_length {
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let body = buf[head_end..].to_vec();
+                    let mut line = head.split_whitespace();
+                    let method = line.next().unwrap_or("").to_string();
+                    let path = line.next().unwrap_or("").to_string();
+                    let authorized = head.to_ascii_lowercase().contains("authorization: bearer test-key\r\n");
+                    log.lock().unwrap().push((method.clone(), path.clone(), authorized, body.clone()));
+                    let (status, headers, chunks) = respond(&method, &path, authorized, &body);
+                    let mut response = format!("HTTP/1.1 {status} X\r\nconnection: close\r\n").into_bytes();
+                    for (name, value) in headers {
+                        response.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+                    }
+                    response.extend_from_slice(b"\r\n");
+                    let _ = socket.write_all(&response).await;
+                    for chunk in chunks {
+                        let _ = socket.write_all(&chunk).await;
+                    }
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (base_url, log)
+    }
+
+    fn json_reply(status: u16, body: &str) -> Reply {
+        (
+            status,
+            vec![("content-type", "application/json".to_string())],
+            vec![body.as_bytes().to_vec()],
+        )
+    }
+
+    /// 收到的请求依次是什么（方法 + 路径）
+    fn targets(log: &RequestLog) -> Vec<String> {
+        log.lock().unwrap().iter().map(|(method, path, _, _)| format!("{method} {path}")).collect()
+    }
+
+    // ---------- JSON 反序列化兼容 ----------
+
+    #[test]
+    fn extract_array_accepts_bare_arrays_and_wrapped_ones() {
+        let bare = json!([{"id": 1}]);
+        assert_eq!(extract_array(&bare, &["data"]).unwrap().len(), 1);
+
+        let wrapped = json!({ "object": "list", "data": [{"id": 1}], "items": [{"id": 2}] });
+        // 按给出的顺序找第一个是数组的字段
+        assert_eq!(extract_array(&wrapped, &["skills", "data", "items"]).unwrap()[0]["id"], 1);
+        assert_eq!(extract_array(&wrapped, &["items"]).unwrap()[0]["id"], 2);
+
+        assert!(extract_array(&json!({ "data": "not an array" }), &["data"]).is_none());
+        assert!(extract_array(&json!({ "data": null }), &["data"]).is_none());
+        assert!(extract_array(&Value::Null, &["data"]).is_none());
+        assert!(extract_array(&json!("text"), &["data"]).is_none());
+    }
+
+    #[test]
+    fn skill_list_tolerates_missing_fields_and_wrappers() {
+        // Hermes v1.1.1 的形态：{"object": "list", "data": [...]}，category 可能是 null
+        let real = json!({
+            "object": "list",
+            "data": [
+                { "name": "pdf-tools", "description": "处理 PDF", "category": "document" },
+                { "name": "apikey-image-gen", "description": "Generate images.", "category": null },
+                { "id": "only-id", "description": "" },
+                { "description": "没有名字的条目要丢掉" },
+                "not an object"
+            ]
+        });
+        assert_eq!(
+            parse_skills(&real),
+            vec![
+                SkillSummary { name: "pdf-tools".into(), description: "处理 PDF".into(), category: "document".into() },
+                SkillSummary { name: "apikey-image-gen".into(), description: "Generate images.".into(), category: "general".into() },
+                SkillSummary { name: "only-id".into(), description: String::new(), category: "general".into() },
+            ]
+        );
+
+        // 裸数组，以及包在 skills / items 字段里
+        assert_eq!(parse_skills(&json!([{ "name": "a" }]))[0].name, "a");
+        assert_eq!(parse_skills(&json!({ "skills": [{ "name": "b" }] }))[0].name, "b");
+        assert_eq!(parse_skills(&json!({ "items": [{ "name": "c" }] }))[0].name, "c");
+        // 空的、结构不对的
+        assert!(parse_skills(&json!({ "data": [] })).is_empty());
+        assert!(parse_skills(&json!({})).is_empty());
+        assert!(parse_skills(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn model_options_read_nested_providers_and_flat_lists() {
+        // Hermes v1.1.1 的 /api/model/options：按提供商分组，没配置的提供商 models 为空
+        let real = json!({
+            "model": "gpt-6.3-astra", "provider": "openai-codex",
+            "providers": [
+                { "slug": "openai-codex", "name": "ChatGPT or Codex Subscription", "is_current": true,
+                  "models": [ { "id": "gpt-6.3-astra", "name": "GPT 6.3 Astra" }, "gpt-6.3-astra-900k" ] },
+                { "slug": "openrouter", "name": "OpenRouter", "models": [] },
+                { "slug": "zai", "name": "Z.AI", "models": [ { "id": "glm-5.2" }, { "id": "glm-5-turbo", "label": "GLM 5 Turbo" } ] }
+            ]
+        });
+        assert_eq!(
+            parse_models(&real),
+            vec![
+                ModelOption { id: "gpt-6.3-astra".into(), label: "GPT 6.3 Astra".into(), provider: Some("openai-codex".into()) },
+                ModelOption { id: "gpt-6.3-astra-900k".into(), label: "gpt-6.3-astra-900k".into(), provider: Some("openai-codex".into()) },
+                ModelOption { id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) },
+                ModelOption { id: "glm-5-turbo".into(), label: "GLM 5 Turbo".into(), provider: Some("zai".into()) },
+            ]
+        );
+
+        // 回退到 /v1/models 的形态
+        let flat = json!({ "object": "list", "data": [
+            { "id": "hermes-agent", "object": "model", "root": "hermes-agent" },
+            { "id": "alias", "root": "gpt-test", "provider": "custom" }
+        ] });
+        assert_eq!(
+            parse_models(&flat),
+            vec![
+                ModelOption { id: "hermes-agent".into(), label: "hermes-agent".into(), provider: None },
+                ModelOption { id: "alias".into(), label: "alias".into(), provider: Some("custom".into()) },
+            ]
+        );
+        // 裸数组里直接是字符串；没有 id 的条目丢掉
+        let bare = json!(["m1", "m2", { "name": "noid" }]);
+        assert_eq!(parse_models(&bare).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
+        // 数量有上限
+        let many = json!({ "data": (0..200).map(|i| json!({ "id": format!("m{i}") })).collect::<Vec<_>>() });
+        assert_eq!(parse_models(&many).len(), MAX_MODEL_OPTIONS);
+        assert!(parse_models(&json!({ "providers": [] })).is_empty());
+        assert!(parse_models(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn session_list_uses_last_active_and_skips_empty_or_internal_sessions() {
+        // 字段取自 Hermes v1.1.1 的 /api/sessions
+        let real = json!({
+            "object": "list", "limit": 30, "offset": 0, "has_more": true,
+            "data": [
+                { "id": "s_cli", "source": "local", "title": "修一下登录", "model": "gpt-6.3-astra", "message_count": 12,
+                  "started_at": 1798290091.829145, "last_active": 1798290124.9317849, "ended_at": null },
+                { "id": "s_tg", "source": "telegram", "title": null, "preview": "帮我看一下这个报错是怎么回事，日志在附件里", "model": "gpt-test",
+                  "message_count": 3, "last_active": 1798280000.0 },
+                { "id": "s_empty", "source": "api_server", "title": "空壳", "message_count": 0, "last_active": 1798299999.0 },
+                { "id": "s_tool", "source": "tool", "title": "自动任务", "message_count": 5, "last_active": 1798299998.0 },
+                { "id": "s_oneshot", "source": "oneshot", "title": "一次性调用", "message_count": 2, "last_active": 1798299997.0 },
+                { "id": "s_child", "source": "local", "title": "子会话", "message_count": 4, "is_internal_child": true, "last_active": 1798299996.0 },
+                { "id": "s_hidden", "source": "cli", "title": "隐藏", "message_count": 4, "hidden": true, "last_active": 1798299995.0 },
+                { "id": "s_ms", "source": "cron", "title": "日报", "message_count": 6, "updated_at_ms": 1798299994000u64 },
+                { "id": "s_iso", "source": "desktop", "title": "桌面端", "message_count": 6, "updated_at": 1798299993.5 },
+                { "id": "s_none", "title": "没有时间字段", "message_count": 6 }
+            ]
+        });
+        let sessions = parse_sessions(&real);
+        let listed: Vec<(&str, &str, u64)> = sessions
+            .iter()
+            .map(|s| (s.id.as_str(), s.title.as_str(), s.updated_at_ms))
+            .collect();
+        assert_eq!(listed, vec![
+            // 秒级浮点时间戳转成毫秒；没有 title 时用 preview，并截到 36 个字
+            ("s_cli", "修一下登录", 1798290124931),
+            ("s_tg", "帮我看一下这个报错是怎么回事，日志在附件里", 1798280000000),
+            // 已经是毫秒的 updated_at_ms 直接用
+            ("s_ms", "日报", 1798299994000),
+            ("s_iso", "桌面端", 1798299993500),
+            ("s_none", "没有时间字段", 0),
+        ]);
+        // 预览超过 36 个字时截断
+        let long = json!({ "data": [{ "id": "s_long", "message_count": 2, "preview": "很长的开头".repeat(20), "title": "   " }] });
+        let preview = parse_sessions(&long);
+        assert_eq!(preview[0].title.chars().count(), 37);
+        assert!(preview[0].title.ends_with('…'));
+        assert_eq!(sessions[0].source, "local");
+        assert_eq!(sessions[0].model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(sessions[0].message_count, 12);
+        // 没有 source 的按 api 处理；包在 sessions 字段里的也能读
+        let wrapped = json!({ "sessions": [ { "id": "s1", "message_count": 2, "last_active": 1000 } ] });
+        assert_eq!(parse_sessions(&wrapped)[0].source, "api");
+        assert_eq!(parse_sessions(&wrapped)[0].updated_at_ms, 1000000);
+        assert!(parse_sessions(&json!({ "data": [] })).is_empty());
+        assert!(parse_sessions(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn session_messages_keep_only_user_and_assistant_text() {
+        let real = json!({
+            "object": "list", "session_id": "s1", "data": [
+                { "id": 1, "role": "user", "content": "看看这个目录", "timestamp": 1798290095.5 },
+                { "id": 2, "role": "assistant", "content": [ { "type": "output_text", "text": "一共两个文件。" } ], "timestamp": 1798290100.0 },
+                { "id": 3, "role": "tool", "tool_name": "terminal", "content": "total 0", "timestamp": 1798290099.0 },
+                { "id": 4, "role": "system", "content": "you are...", "timestamp": 1798290090.0 },
+                { "id": 5, "role": "assistant", "content": "", "tool_calls": [{ "name": "terminal" }], "timestamp": 1798290098.0 },
+                { "id": 6, "role": "assistant", "content": [ { "type": "output_text" } ], "timestamp": 1798290097.0 },
+                { "role": "user", "content": "没有 id 的消息" },
+                { "id": 8, "role": "assistant", "content": { "text": "对象形态" }, "created_at_ms": 1700000000000u64 }
+            ],
+            "pagination": { "limit": 500, "returned": 8 }
+        });
+        assert_eq!(
+            parse_messages(&real),
+            vec![
+                RemoteMessageItem { id: "1".into(), role: "user".into(), content: "看看这个目录".into(), created_at_ms: 1798290095500 },
+                RemoteMessageItem { id: "2".into(), role: "assistant".into(), content: "一共两个文件。".into(), created_at_ms: 1798290100000 },
+                RemoteMessageItem { id: "msg_6".into(), role: "user".into(), content: "没有 id 的消息".into(), created_at_ms: 0 },
+                RemoteMessageItem { id: "8".into(), role: "assistant".into(), content: "对象形态".into(), created_at_ms: 1700000000000 },
+            ]
+        );
+        // 裸数组
+        assert_eq!(parse_messages(&json!([{ "id": "m", "role": "user", "content": "hi" }]))[0].id, "m");
+        assert!(parse_messages(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn cron_jobs_read_object_schedules_and_paused_state() {
+        // 字段取自 Hermes v1.1.1 的 /api/jobs：schedule 是对象，暂停与否看 enabled / state
+        let real = json!({ "jobs": [
+            { "id": "686db22b8c31", "name": "飞书工作跟踪日报", "prompt": "", "script": "worktrack_daily_gate.sh",
+              "schedule": { "kind": "cron", "expr": "0 10 * * *", "display": "0 10 * * *" }, "schedule_display": "0 10 * * *",
+              "enabled": false, "state": "paused", "last_run_at": "2026-12-15T12:39:40+08:00" },
+            { "id": "job_2", "name": "巡检", "prompt": "检查服务是否正常", "schedule": "*/30 * * * *", "paused": false, "last_run": "2026-12-26T09:00:00Z" },
+            { "id": "job_3", "prompt": "每天九点汇总一下昨天的进展和今天的计划", "schedule": { "expr": "0 9 * * *", "display": "0 9 * * *" },
+              "enabled": true, "state": "scheduled", "last_run_at": null },
+            { "job_id": "job_4", "prompt": "只有 id 没有名字", "cron": "0 8 * * *", "status": "paused" }
+        ] });
+        assert_eq!(parse_jobs(&real), vec![
+            CronJobItem {
+                id: "686db22b8c31".into(), name: "飞书工作跟踪日报".into(), schedule: "0 10 * * *".into(), prompt: String::new(),
+                paused: true, last_run_at: Some("2026-12-15T12:39:40+08:00".into()),
+            },
+            CronJobItem {
+                id: "job_2".into(), name: "巡检".into(), schedule: "*/30 * * * *".into(), prompt: "检查服务是否正常".into(),
+                paused: false, last_run_at: Some("2026-12-26T09:00:00Z".into()),
+            },
+            CronJobItem {
+                id: "job_3".into(), name: "每天九点汇总一下昨天的进展和今天的计划".into(), schedule: "0 9 * * *".into(),
+                prompt: "每天九点汇总一下昨天的进展和今天的计划".into(), paused: false, last_run_at: None,
+            },
+            CronJobItem {
+                id: "job_4".into(), name: "只有 id 没有名字".into(), schedule: "0 8 * * *".into(), prompt: "只有 id 没有名字".into(),
+                paused: true, last_run_at: None,
+            },
+        ]);
+        // 没有名字、也没有指令的任务
+        let unnamed = parse_jobs(&json!({ "data": [ { "id": "x", "schedule": "0 0 * * *" } ] }));
+        assert_eq!(unnamed[0].name, "未命名任务");
+        assert!(parse_jobs(&json!({ "jobs": [] })).is_empty());
+        assert!(parse_jobs(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn timestamps_and_titles_are_normalised() {
+        assert_eq!(to_epoch_ms(&json!(1798290091.829)), 1798290091829);
+        assert_eq!(to_epoch_ms(&json!(1798290091)), 1798290091000);
+        assert_eq!(to_epoch_ms(&json!(1798290091829u64)), 1798290091829);
+        assert_eq!(to_epoch_ms(&json!("1798290091.5")), 1798290091500);
+        assert_eq!(to_epoch_ms(&json!(0)), 0);
+        assert_eq!(to_epoch_ms(&json!(-5)), 0);
+        assert_eq!(to_epoch_ms(&json!(null)), 0);
+        assert_eq!(to_epoch_ms(&json!("soon")), 0);
+
+        assert_eq!(clip("  短标题  ", 36), "短标题");
+        // 按字符而不是字节截断，不会切坏中文
+        let long = "很长的标题".repeat(20);
+        let clipped = clip(&long, 36);
+        assert_eq!(clipped.chars().count(), 37);
+        assert!(clipped.ends_with('…'));
+        assert_eq!(clip(&long, 36).chars().rev().skip(1).collect::<String>().chars().count(), 36);
+    }
+
+    #[test]
+    fn serialised_shapes_match_frontend_types() {
+        let catalog = WorkspaceCatalog {
+            skills: vec![SkillSummary { name: "s".into(), description: "d".into(), category: "general".into() }],
+            models: vec![ModelOption { id: "m".into(), label: "M".into(), provider: None }],
+            remote_sessions: vec![RemoteSessionSummary {
+                id: "sess".into(), title: "t".into(), source: "cli".into(), model: Some("gpt".into()),
+                message_count: 3, updated_at_ms: 1700000000000,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&catalog).unwrap(),
+            json!({
+                "skills": [{ "name": "s", "description": "d", "category": "general" }],
+                "models": [{ "id": "m", "label": "M", "provider": null }],
+                "remoteSessions": [{ "id": "sess", "title": "t", "source": "cli", "model": "gpt", "messageCount": 3, "updatedAtMs": 1700000000000u64 }]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&CronJobItem {
+                id: "j".into(), name: "n".into(), schedule: "0 9 * * *".into(), prompt: "p".into(), paused: true, last_run_at: None,
+            })
+            .unwrap(),
+            json!({ "id": "j", "name": "n", "schedule": "0 9 * * *", "prompt": "p", "paused": true, "lastRunAt": null })
+        );
+        assert_eq!(
+            serde_json::to_value(RemoteMessageItem {
+                id: "1".into(), role: "user".into(), content: "c".into(), created_at_ms: 5,
+            })
+            .unwrap(),
+            json!({ "id": "1", "role": "user", "content": "c", "createdAtMs": 5 })
+        );
+    }
+
+    // ---------- 端到端：真实 HTTP ----------
+
+    #[tokio::test]
+    async fn catalog_degrades_per_endpoint_without_failing_the_others() {
+        let table: &[(&str, &str, u16, &str)] = &[
+            ("GET", "/v1/skills", 404, "{\"error\":\"not found\"}"),
+            ("GET", "/api/model/options", 500, "boom"),
+            ("GET", "/v1/models", 200, "{\"data\":[{\"id\":\"hermes-agent\"}]}"),
+            ("GET", "/api/sessions", 405, ""),
+        ];
+        let (base_url, _) = spawn_mock(move |method, path, _, _| {
+            for (want_method, want_path, status, body) in table {
+                if method == *want_method && path.starts_with(want_path) {
+                    return json_reply(*status, body);
+                }
+            }
+            json_reply(404, "{\"error\":\"not found\"}")
+        })
+        .await;
+        let catalog = fetch_catalog(&Client::new(), &profile(&base_url)).await;
+        // 技能和会话的接口不存在：空列表；模型目录退回 /v1/models
+        assert!(catalog.skills.is_empty());
+        assert!(catalog.remote_sessions.is_empty());
+        assert_eq!(catalog.models[0].id, "hermes-agent");
+    }
+
+    #[tokio::test]
+    async fn catalog_is_fetched_in_parallel_with_authorisation() {
+        let (base_url, log) = spawn_mock(|method, path, authorized, _| {
+            assert!(authorized, "{method} {path} 缺少鉴权头");
+            match (method, path) {
+                ("GET", "/v1/skills") => json_reply(200, "{\"object\":\"list\",\"data\":[{\"name\":\"pdf\",\"category\":null}]}"),
+                ("GET", "/api/model/options") => json_reply(200, "{\"providers\":[{\"slug\":\"zai\",\"models\":[\"glm-5.2\"]}]}"),
+                ("GET", "/api/sessions?limit=30") => json_reply(200, "{\"data\":[{\"id\":\"s1\",\"source\":\"cli\",\"title\":\"t\",\"message_count\":2,\"last_active\":1798290000.0}]}"),
+                _ => json_reply(404, "{}"),
+            }
+        })
+        .await;
+        let catalog = fetch_catalog(&Client::new(), &profile(&base_url)).await;
+        assert_eq!(catalog.skills, vec![SkillSummary { name: "pdf".into(), description: String::new(), category: "general".into() }]);
+        assert_eq!(catalog.models, vec![ModelOption { id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) }]);
+        assert_eq!(catalog.remote_sessions.len(), 1);
+        assert_eq!(catalog.remote_sessions[0].updated_at_ms, 1798290000000);
+        let mut targets = targets(&log);
+        targets.sort();
+        assert_eq!(targets, vec![
+            "GET /api/model/options".to_string(),
+            "GET /api/sessions?limit=30".to_string(),
+            "GET /v1/skills".to_string(),
+        ]);
+        // 三份目录各请求一次
+        assert_eq!(log.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn unreachable_node_yields_an_empty_catalog() {
+        let closed = crate::test_support::unique_port();
+        let catalog = fetch_catalog(&Client::new(), &profile(&format!("http://127.0.0.1:{closed}"))).await;
+        assert_eq!(catalog.skills.len() + catalog.models.len() + catalog.remote_sessions.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn session_messages_are_requested_with_an_encoded_path() {
+        let (base_url, log) = spawn_mock(|_, path, authorized, _| {
+            assert!(authorized);
+            if path == "/api/sessions/abc%2Fx/messages" {
+                json_reply(200, "{\"data\":[{\"id\":1,\"role\":\"user\",\"content\":\"hi\",\"timestamp\":10.0}]}")
+            } else {
+                json_reply(404, "{}")
+            }
+        })
+        .await;
+        let messages = fetch_session_messages(&Client::new(), &profile(&base_url), "abc/x").await;
+        assert_eq!(
+            messages.unwrap(),
+            vec![RemoteMessageItem { id: "1".into(), role: "user".into(), content: "hi".into(), created_at_ms: 10000 }]
+        );
+        assert_eq!(log.lock().unwrap()[0].1, "/api/sessions/abc%2Fx/messages");
+
+        // 接口不存在 / 会话不存在 / 其他错误
+        for (status, expected) in [
+            (404u16, "当前服务端版本不支持读取会话历史"),
+            (403, "API Key 认证失败 (403)"),
+            (500, "Hermes 返回 HTTP 500: boom"),
+        ] {
+            let (base_url, _) = spawn_mock(move |_, _, _, _| json_reply(status, "boom")).await;
+            assert_eq!(
+                fetch_session_messages(&Client::new(), &profile(&base_url), "s").await,
+                Err(expected.to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fork_returns_new_session_id_or_none_when_unsupported() {
+        // Hermes v1.1.1：新会话在 session 对象里
+        let (base_url, log) = spawn_mock(|method, path, _, body| {
+            assert_eq!(method, "POST");
+            assert_eq!(path, "/api/sessions/src%201/fork");
+            assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({ "title": "修一下登录 分支" }));
+            json_reply(201, "{\"object\":\"hermes.session\",\"session\":{\"id\":\"fork_9\",\"parent_session_id\":\"src 1\"}}")
+        })
+        .await;
+        assert_eq!(
+            fork_session(&Client::new(), &profile(&base_url), "src 1", Some("修一下登录 分支")).await,
+            Ok(Some("fork_9".to_string()))
+        );
+        drop(log);
+
+        // 顶层直接给 session_id / id 的版本
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(200, "{\"session_id\":\"fork_top\"}")).await;
+        assert_eq!(fork_session(&Client::new(), &profile(&base_url), "s", None).await, Ok(Some("fork_top".to_string())));
+
+        // 没有这个接口：None，由前端本地兜底
+        for status in [404u16, 405, 501] {
+            let (base_url, _) = spawn_mock(move |_, _, _, _| json_reply(status, "")).await;
+            assert_eq!(fork_session(&Client::new(), &profile(&base_url), "s", None).await, Ok(None), "{status}");
+        }
+
+        // 其他失败原样报出
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(409, "{\"error\":\"session is busy\"}")).await;
+        assert_eq!(
+            fork_session(&Client::new(), &profile(&base_url), "s", None).await,
+            Err("Hermes 返回 HTTP 409: session is busy".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_missing_session_counts_as_deleted() {
+        for status in [200u16, 204, 404] {
+            let (base_url, _) = spawn_mock(move |method, path, _, _| {
+                assert_eq!((method, path), ("DELETE", "/api/sessions/gone"));
+                json_reply(status, "")
+            })
+            .await;
+            assert_eq!(delete_remote_session(&Client::new(), &profile(&base_url), "gone").await, Ok(()), "{status}");
+        }
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(409, "{\"error\":\"session_active_turn\"}")).await;
+        assert_eq!(
+            delete_remote_session(&Client::new(), &profile(&base_url), "busy").await,
+            Err("Hermes 返回 HTTP 409: session_active_turn".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn job_list_includes_paused_jobs_and_is_empty_when_unsupported() {
+        // 不带 include_disabled 时服务端不返回暂停的任务
+        let (base_url, log) = spawn_mock(|_, path, _, _| {
+            if path.starts_with("/api/jobs?include_disabled=true") {
+                json_reply(200, "{\"jobs\":[{\"id\":\"a\",\"name\":\"日报\",\"schedule\":\"0 9 * * *\",\"prompt\":\"p\",\"enabled\":false}]}")
+            } else {
+                json_reply(200, "{\"jobs\":[]}")
+            }
+        })
+        .await;
+        let jobs = list_cron_jobs(&Client::new(), &profile(&base_url)).await;
+        assert_eq!(jobs.unwrap()[0].paused, true);
+        assert_eq!(log.lock().unwrap()[0].1, "/api/jobs?include_disabled=true");
+
+        for status in [401u16, 404, 500] {
+            let (base_url, _) = spawn_mock(move |_, _, _, _| json_reply(status, "")).await;
+            assert_eq!(list_cron_jobs(&Client::new(), &profile(&base_url)).await, Ok(Vec::new()), "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn creating_and_controlling_jobs_hit_the_right_routes() {
+        let (base_url, log) = spawn_mock(|method, path, authorized, _| {
+            assert!(authorized, "{method} {path}");
+            match (method, path) {
+                ("POST", "/api/jobs") => json_reply(200, "{\"job\":{\"id\":\"new_1\"}}"),
+                ("POST", "/api/jobs/new_1/run") => json_reply(200, "{\"job\":{\"id\":\"new_1\"}}"),
+                ("POST", "/api/jobs/new_1/pause") => json_reply(200, "{}"),
+                ("POST", "/api/jobs/new_1/resume") => json_reply(200, "{}"),
+                ("DELETE", "/api/jobs/new_1") => json_reply(200, "{\"ok\":true}"),
+                _ => json_reply(404, "{}"),
+            }
+        })
+        .await;
+        let client = Client::new();
+        let node = profile(&base_url);
+
+        create_cron_job(&client, &node, " 巡检 ".into(), " */30 * * * * ".into(), " 检查服务 ".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&log.lock().unwrap()[0].3).unwrap(),
+            json!({ "name": "巡检", "schedule": "*/30 * * * *", "prompt": "检查服务" })
+        );
+        for action in ["run", "pause", "resume", "delete"] {
+            control_cron_job(&client, &node, "new_1", action).await.unwrap();
+        }
+        let targets: Vec<String> = log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(method, path, _, _)| format!("{method} {path}"))
+            .collect();
+        assert_eq!(targets, vec![
+            "POST /api/jobs".to_string(),
+            "POST /api/jobs/new_1/run".to_string(),
+            "POST /api/jobs/new_1/pause".to_string(),
+            "POST /api/jobs/new_1/resume".to_string(),
+            "DELETE /api/jobs/new_1".to_string(),
+        ]);
+
+        // 不认识的 action 在发请求之前就拒绝
+        assert_eq!(
+            control_cron_job(&client, &node, "new_1", "explode").await,
+            Err("不支持的任务操作: explode".to_string())
+        );
+        // 名称或表达式为空
+        assert_eq!(
+            create_cron_job(&client, &node, "  ".into(), "0 9 * * *".into(), "p".into()).await,
+            Err("任务名称和 Cron 表达式都不能为空".to_string())
+        );
+        assert_eq!(
+            create_cron_job(&client, &node, "n".into(), "  ".into(), "p".into()).await,
+            Err("任务名称和 Cron 表达式都不能为空".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn job_operations_report_unsupported_servers_and_server_errors() {
+        let client = Client::new();
+
+        // 服务端没有定时任务模块（v1.1.1 在 cron 不可用时回 501）
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(501, "{\"error\":\"Cron module not available\"}")).await;
+        let node = profile(&base_url);
+        assert_eq!(
+            create_cron_job(&client, &node, "n".into(), "0 9 * * *".into(), "p".into()).await,
+            Err("当前服务端版本不支持管理定时任务".to_string())
+        );
+        for action in ["run", "pause", "resume"] {
+            assert_eq!(
+                control_cron_job(&client, &node, "j", action).await,
+                Err("当前服务端版本不支持管理定时任务".to_string())
+            );
+        }
+        // 整个接口都没有（501）时删除也报不支持
+        assert_eq!(
+            control_cron_job(&client, &node, "j", "delete").await,
+            Err("当前服务端版本不支持管理定时任务".to_string())
+        );
+        // 任务已经不在了：删除照样算成功
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(404, "{\"error\":\"Job not found\"}")).await;
+        let node = profile(&base_url);
+        assert_eq!(control_cron_job(&client, &node, "gone", "delete").await, Ok(()));
+        // 其他操作遇到 404 仍然是"不支持"
+        assert_eq!(
+            control_cron_job(&client, &node, "gone", "run").await,
+            Err("当前服务端版本不支持管理定时任务".to_string())
+        );
+
+        // 服务端拒绝了这个值（表达式不合法等）
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(400, "{\"error\":\"Invalid cron expression\"}")).await;
+        let node = profile(&base_url);
+        assert_eq!(
+            create_cron_job(&client, &node, "n".into(), "every day".into(), "p".into()).await,
+            Err("Hermes 返回 HTTP 400: Invalid cron expression".to_string())
+        );
+        assert_eq!(
+            control_cron_job(&client, &node, "ghost", "run").await,
+            Err("Hermes 返回 HTTP 400: Invalid cron expression".to_string())
+        );
+
+        // 没有服务在听
+        let closed = crate::test_support::unique_port();
+        let err = create_cron_job(&client, &profile(&format!("http://127.0.0.1:{closed}")), "n".into(), "0 9 * * *".into(), "p".into())
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("请求 /api/jobs 失败: 无法连接"), "{err}");
+    }
+}

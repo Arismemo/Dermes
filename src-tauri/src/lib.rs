@@ -1,6 +1,7 @@
 //! HermesLite 桌面客户端的后端入口：注册 Tauri Commands、挂载毛玻璃、管理流与 SSH 隧道的生命周期。
 pub mod config;
 pub mod hermes;
+pub mod management;
 pub mod tunnel;
 
 use std::collections::HashMap;
@@ -13,6 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::config::{AppConfig, BootstrapState, ProfileConfig};
 use crate::hermes::{ConnectionStatus, NodeCapabilities, SendMessagePayload, StreamEvent};
+use crate::management::{CronJobItem, RemoteMessageItem, WorkspaceCatalog};
 use crate::tunnel::TunnelManager;
 
 /// 一条正在进行的响应流。run_id 由流任务在服务端受理后填入，
@@ -70,6 +72,89 @@ async fn health_through_tunnel(state: &AppState, profile: &ProfileConfig) -> Con
         .await
         .insert(profile.id.clone(), status.capabilities.clone());
     status
+}
+
+/// 管理类命令的共同前置：取当前节点，并确保隧道活着。
+async fn tunneled_profile(state: &AppState) -> Result<ProfileConfig, String> {
+    let profile = active_profile(state).await?;
+    state
+        .tunnel
+        .lock()
+        .await
+        .ensure_tunnel(&profile.id, profile.ssh_tunnel.as_deref(), &profile.base_url)
+        .await?;
+    Ok(profile)
+}
+
+/// 技能、模型、服务端会话三份目录一次取齐。
+/// 这些接口在旧版或受限反代上可能不存在，取不到就给空列表，不往上抛错。
+#[tauri::command]
+async fn fetch_workspace_catalog(
+    state: State<'_, Arc<AppState>>,
+) -> Result<WorkspaceCatalog, String> {
+    let profile = tunneled_profile(&state).await?;
+    Ok(management::fetch_catalog(&state.http_client, &profile).await)
+}
+
+#[tauri::command]
+async fn load_remote_session(
+    session_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<RemoteMessageItem>, String> {
+    let profile = tunneled_profile(&state).await?;
+    management::fetch_session_messages(&state.http_client, &profile, session_id.trim()).await
+}
+
+#[tauri::command]
+async fn fork_session(
+    session_id: String,
+    title: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<String>, String> {
+    let profile = tunneled_profile(&state).await?;
+    management::fork_session(
+        &state.http_client,
+        &profile,
+        session_id.trim(),
+        title.as_deref().map(str::trim).filter(|title| !title.is_empty()),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn delete_session_remote(
+    session_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let profile = tunneled_profile(&state).await?;
+    management::delete_remote_session(&state.http_client, &profile, session_id.trim()).await
+}
+
+#[tauri::command]
+async fn fetch_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<CronJobItem>, String> {
+    let profile = tunneled_profile(&state).await?;
+    management::list_cron_jobs(&state.http_client, &profile).await
+}
+
+#[tauri::command]
+async fn create_cron_job(
+    name: String,
+    schedule: String,
+    prompt: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let profile = tunneled_profile(&state).await?;
+    management::create_cron_job(&state.http_client, &profile, name, schedule, prompt).await
+}
+
+#[tauri::command]
+async fn control_cron_job(
+    job_id: String,
+    action: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let profile = tunneled_profile(&state).await?;
+    management::control_cron_job(&state.http_client, &profile, job_id.trim(), action.trim()).await
 }
 
 #[tauri::command]
@@ -307,6 +392,13 @@ pub fn run() {
             cancel_stream,
             steer_stream,
             respond_approval,
+            fetch_workspace_catalog,
+            load_remote_session,
+            fork_session,
+            delete_session_remote,
+            fetch_jobs,
+            create_cron_job,
+            control_cron_job,
             open_config_in_editor,
             open_external_url
         ])
