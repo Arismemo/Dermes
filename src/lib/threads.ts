@@ -109,12 +109,13 @@ export function historyTurnsOf(messages: ChatMessage[]): HistoryTurn[] {
 }
 
 /**
- * 从对话中间派生出来的本地分支，既没有响应链、也没有服务端会话可以续接，
- * 第一轮要把分支点之前的对话当作历史一起带过去，否则服务端不知道前因。
+ * 这段对话既没有响应链、也没有服务端会话可以续接，上一轮的内容服务端一概不知道：
+ * 从中间派生出来的本地分支是这样，第一轮没跑完就断掉的新对话也是这样。
+ * 发下一句之前要把之前的对话当作历史一起带过去。
  */
 export function needsHistorySeed(thread: ChatThread): boolean {
   if (thread.remoteSessionId || thread.lastResponseId) return false;
-  return historyTurnsOf(thread.messages).some((turn) => turn.role === "assistant");
+  return historyTurnsOf(thread.messages).length > 0;
 }
 
 /**
