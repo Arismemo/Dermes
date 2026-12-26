@@ -13,16 +13,10 @@ import { CronJobItem } from "../types";
 
 interface JobsSheetProps {
   open: boolean;
-  /** 当前节点有没有定时任务接口。没有时直说，不摆一句"暂无任务"让人误会 */
-  available: boolean;
   onClose: () => void;
 }
 
-export const JobsSheet: React.FC<JobsSheetProps> = ({
-  open,
-  available,
-  onClose,
-}) => {
+export const JobsSheet: React.FC<JobsSheetProps> = ({ open, onClose }) => {
   const [jobs, setJobs] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,11 +89,12 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
     void handleAction(jobId, "delete");
   };
 
+  // 取列表失败的原因写在上方那行里（比如节点没有定时任务接口），这里不重复一遍
   const emptyText = loading
     ? "正在读取定时任务..."
-    : available
-      ? "暂无后台定时任务（点击右上角 + 可快速创建）"
-      : "当前节点没有启用定时任务接口";
+    : error
+      ? "没有取到定时任务列表"
+      : "暂无后台定时任务（点击右上角 + 可快速创建）";
 
   return (
     <div
@@ -119,7 +114,6 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
             <button
               type="button"
               onClick={() => setCreating((v) => !v)}
-              disabled={!available}
               title="新建定时任务"
               className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.07]"
             >
