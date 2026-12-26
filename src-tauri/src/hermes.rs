@@ -1301,7 +1301,7 @@ fn is_auth_failure(status: reqwest::StatusCode) -> bool {
 }
 
 /// 去掉 URL 等噪音，只留最内层原因
-fn concise_error(err: reqwest::Error) -> String {
+pub(crate) fn concise_error(err: reqwest::Error) -> String {
     if err.is_timeout() {
         return "请求超时".to_string();
     }
@@ -1323,7 +1323,7 @@ fn concise_stream_error(err: EventStreamError<reqwest::Error>) -> String {
     }
 }
 
-fn describe_http_failure(status: reqwest::StatusCode, body: &str) -> String {
+pub(crate) fn describe_http_failure(status: reqwest::StatusCode, body: &str) -> String {
     let code = status.as_u16();
     if is_auth_failure(status) {
         return format!("API Key 认证失败 ({code})");
@@ -1368,7 +1368,7 @@ fn error_code_of(detail: &str) -> Option<String> {
 /// 把文本拼成一段：本身是字符串则原样返回；`[{"text": "..."}]` 形式的片段数组用换行连接。
 /// tool 输出和 reasoning 的 summary 都可能是这两种形态之一，片段里的 `summary_text` 同样算文本。
 /// 其余非空的 JSON（对象、数组、数字、布尔）不再丢成空串，而是序列化成带缩进的 JSON。
-fn collect_text(value: &Value) -> String {
+pub(crate) fn collect_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
