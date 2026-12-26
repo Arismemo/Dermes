@@ -20,6 +20,7 @@ import {
   ProfilePublic,
 } from "../types";
 import { parseSlashCommand } from "../lib/composerInput";
+import { takeMatching } from "../lib/search";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -132,9 +133,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       (action.hint ?? "").toLowerCase().includes(q);
     // 有搜索词时先在全量里匹配、再截断。先截断再过滤的话，排在前面的会把后面的永远挡住
     const keep = (list: PaletteAction[], limit: number) =>
-      q
-        ? list.filter(keywordHits).slice(0, limit)
-        : list.slice(0, limit);
+      q ? takeMatching(list, keywordHits, limit) : list.slice(0, limit);
 
     const modelActions = (list: ModelOption[]): PaletteAction[] =>
       list.map((m) => ({
