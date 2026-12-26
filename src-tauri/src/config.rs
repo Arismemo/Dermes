@@ -16,6 +16,10 @@ pub struct ProfileConfig {
     pub model: String,
     #[serde(default)]
     pub ssh_tunnel: Option<String>,
+    /// 对话走哪条传输：`auto`（按节点能力自动选）、`runs` 或 `responses`。
+    /// 不写就是 auto，所以旧配置文件不用改。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
 }
 
 fn default_model() -> String {
@@ -81,6 +85,7 @@ fn default_config() -> AppConfig {
             api_key: "change-me-local-dev".to_string(),
             model: default_model(),
             ssh_tunnel: None,
+            transport: None,
         }],
     }
 }
@@ -227,6 +232,7 @@ mod tests {
                     api_key: "sk-local-secret".to_string(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: None,
+                    transport: None,
                 },
                 ProfileConfig {
                     id: "remote-dev".to_string(),
@@ -235,6 +241,7 @@ mod tests {
                     api_key: "sk-remote-secret".to_string(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: Some("ssh -N -L 18642:127.0.0.1:8642 user@remote-host".to_string()),
+                    transport: None,
                 },
             ],
         }
@@ -410,6 +417,32 @@ mod tests {
         for secret in ["sk-local-secret", "sk-remote-secret", "api_key", "apiKey"] {
             assert!(!leaked.contains(secret), "前端数据泄露了 {secret}");
         }
+    }
+
+    #[test]
+    fn transport_is_optional_and_round_trips_only_when_set() {
+        // 不写就是 None：旧配置文件不用改
+        let cfg = parse_config(
+            "active_profile = \"a\"\n\n[[profiles]]\nid = \"a\"\nname = \"A\"\nbase_url = \"http://127.0.0.1:8642\"\napi_key = \"k\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.profiles[0].transport, None);
+
+        let forced = parse_config(
+            "active_profile = \"a\"\n\n[[profiles]]\nid = \"a\"\nname = \"A\"\nbase_url = \"http://127.0.0.1:8642\"\napi_key = \"k\"\ntransport = \"runs\"\n",
+        )
+        .unwrap();
+        assert_eq!(forced.profiles[0].transport.as_deref(), Some("runs"));
+
+        // 没设置的节点写回配置文件时不会多出一行 transport
+        let mut cfg = sample_config();
+        cfg.profiles[1].transport = Some("responses".to_string());
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        assert_eq!(text.lines().filter(|l| *l == "transport = \"responses\"").count(), 1);
+        assert_eq!(text.lines().filter(|l| l.starts_with("transport")).count(), 1, "{text}");
+        let parsed: AppConfig = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.profiles[0].transport, None);
+        assert_eq!(parsed.profiles[1].transport.as_deref(), Some("responses"));
     }
 
     #[test]
