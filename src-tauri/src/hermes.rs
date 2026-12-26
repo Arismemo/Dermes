@@ -317,13 +317,21 @@ impl ResponseTracker {
                         vec![StreamEvent::ToolCallStarted {
                             call_id,
                             name: item["name"].as_str().unwrap_or("").to_string(),
-                            arguments: item["arguments"].as_str().unwrap_or("").to_string(),
+                            arguments: arguments_text(&item["arguments"]),
                         }]
                     }
-                    "function_call_output" => vec![StreamEvent::ToolCallFinished {
-                        call_id: item["call_id"].as_str().unwrap_or("").to_string(),
-                        output: collect_text(&item["output"]),
-                    }],
+                    "function_call_output" => {
+                        // added 阶段 output 还是 null，工具此刻并没有结束；
+                        // 只有 done 事件，或者 output 已经带上内容，才算拿到结果
+                        if !is_done && item["output"].is_null() {
+                            Vec::new()
+                        } else {
+                            vec![StreamEvent::ToolCallFinished {
+                                call_id: self.call_id_for_output(&item, &parsed),
+                                output: collect_text(&item["output"]),
+                            }]
+                        }
+                    }
                     "reasoning" if is_done && !self.has_emitted_reasoning_delta => {
                         let mut summary = collect_text(&item["summary"]);
                         if summary.is_empty() {
@@ -379,6 +387,18 @@ impl ResponseTracker {
             }
         }
         self.current_tool_call_id.clone()
+    }
+
+    /// 工具结果对应的 call_id。结果条目不一定带 call_id，按
+    /// `item.call_id` → `item.id` 在映射表里的记录 → 事件自身的 call_id / item_id / 当前工具 逐级回退，
+    /// 否则前端对不上是哪一次调用的输出。
+    fn call_id_for_output(&self, item: &Value, parsed: &Value) -> String {
+        non_empty(&item["call_id"])
+            .map(str::to_string)
+            .or_else(|| {
+                non_empty(&item["id"]).and_then(|item_id| self.call_ids_by_item.get(item_id).cloned())
+            })
+            .unwrap_or_else(|| self.resolve_call_id(parsed))
     }
 }
 
@@ -447,16 +467,34 @@ fn non_empty(value: &Value) -> Option<&str> {
 }
 
 /// 把文本拼成一段：本身是字符串则原样返回；`[{"text": "..."}]` 形式的片段数组用换行连接。
-/// tool 输出和 reasoning 的 summary 都可能是这两种形态之一。
+/// tool 输出和 reasoning 的 summary 都可能是这两种形态之一，片段里的 `summary_text` 同样算文本。
+/// 其余非空的 JSON（对象、数组、数字、布尔）不再丢成空串，而是序列化成带缩进的 JSON。
 fn collect_text(value: &Value) -> String {
     match value {
+        Value::Null => String::new(),
         Value::String(text) => text.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
+        Value::Array(parts) if parts.is_empty() => String::new(),
+        Value::Array(parts) => {
+            let texts: Vec<&str> = parts
+                .iter()
+                .filter_map(|part| part["text"].as_str().or_else(|| part["summary_text"].as_str()))
+                .collect();
+            if texts.is_empty() {
+                serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+            } else {
+                texts.join("\n")
+            }
+        }
+        other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+    }
+}
+
+/// 工具参数通常是一段 JSON 字符串，但有的版本直接给 JSON 对象；后者转成紧凑的 JSON 字符串。
+fn arguments_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
     }
 }
 
@@ -519,10 +557,9 @@ mod tests {
         }
     }
 
-    /// 先占后放，拿到一个当前空闲的端口号
-    async fn free_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap().port()
+    /// 没人在监听的本地端口，用来验证连不上时的报错
+    fn closed_port() -> u16 {
+        crate::test_support::unique_port()
     }
 
     type Reply = (u16, Vec<(&'static str, String)>, Vec<Vec<u8>>);
@@ -857,6 +894,110 @@ mod tests {
     }
 
     #[test]
+    fn collect_text_accepts_summary_text_and_any_json_shape() {
+        assert_eq!(collect_text(&Value::Null), "");
+        assert_eq!(collect_text(&json!([])), "");
+        assert_eq!(collect_text(&json!("纯文本")), "纯文本");
+        assert_eq!(collect_text(&json!([{"type":"summary_text","text":"想一想"}])), "想一想");
+        assert_eq!(collect_text(&json!([{"type":"output_text","text":"a"},{"text":"b"}])), "a\nb");
+        // 两种字段混排时都取得到
+        assert_eq!(collect_text(&json!([{"type":"summary_text","text":"甲"},{"type":"text","text":"乙"}])), "甲\n乙");
+
+        // 非字符串形态不再丢成空串
+        assert_eq!(collect_text(&json!({"exit_code":0,"stdout":"ok"})), "{\n  \"exit_code\": 0,\n  \"stdout\": \"ok\"\n}");
+        assert_eq!(collect_text(&json!(42)), "42");
+        assert_eq!(collect_text(&json!(true)), "true");
+        assert_eq!(collect_text(&json!([{"type":"output_text"}])), "[\n  {\n    \"type\": \"output_text\"\n  }\n]");
+    }
+
+    #[test]
+    fn function_call_output_only_completes_when_done_or_output_present() {
+        let mut tracker = ResponseTracker::default();
+
+        // added 阶段 output 还是 null：工具并没有结束，不能提前标成完成
+        let pending = json!({"type":"response.output_item.added","item":{"id":"item_1","type":"function_call_output","call_id":"call_a","output":null,"status":"in_progress"}});
+        assert!(continuing(&mut tracker, "response.output_item.added", &pending).is_empty());
+
+        // added 阶段但 output 已经有内容：视为完成
+        let early = json!({"type":"response.output_item.added","item":{"id":"item_2","type":"function_call_output","call_id":"call_b","output":[{"type":"output_text","text":"done early"}],"status":"completed"}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.added", &early),
+            vec![StreamEvent::ToolCallFinished { call_id: "call_b".into(), output: "done early".into() }]
+        );
+
+        // done 事件即使 output 为 null 也算完成，输出是空串
+        let done = json!({"type":"response.output_item.done","item":{"id":"item_3","type":"function_call_output","call_id":"call_c","output":null,"status":"completed"}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.done", &done),
+            vec![StreamEvent::ToolCallFinished { call_id: "call_c".into(), output: String::new() }]
+        );
+
+        // output 是 JSON 对象时原样保留内容
+        let object = json!({"type":"response.output_item.done","item":{"id":"item_4","type":"function_call_output","call_id":"call_d","output":{"rows":3}}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.done", &object),
+            vec![StreamEvent::ToolCallFinished { call_id: "call_d".into(), output: "{\n  \"rows\": 3\n}".to_string() }]
+        );
+    }
+
+    #[test]
+    fn function_call_output_call_id_falls_back_item_map_then_event() {
+        let mut tracker = ResponseTracker::default();
+        // 先登记一次工具调用：item_0 对应 call_a
+        continuing(&mut tracker, "response.output_item.added", &json!({"item":{"id":"item_0","type":"function_call","call_id":"call_a","name":"terminal","arguments":""}}));
+
+        // 结果条目没有 call_id，但它的 id 在映射表里
+        let by_item = json!({"type":"response.output_item.done","item":{"id":"item_0","type":"function_call_output","output":"from map"}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.done", &by_item),
+            vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from map".into() }]
+        );
+
+        // 条目既没有 call_id、id 也不认识：退回事件自带的 call_id
+        let by_event = json!({"type":"response.output_item.done","call_id":"call_evt","item":{"id":"item_x","type":"function_call_output","output":"from event"}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.done", &by_event),
+            vec![StreamEvent::ToolCallFinished { call_id: "call_evt".into(), output: "from event".into() }]
+        );
+
+        // 事件的 call_id 换成 item_id：再查一次映射表
+        let by_event_item = json!({"type":"response.output_item.done","item_id":"item_0","item":{"id":"item_y","type":"function_call_output","output":"from event item"}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.done", &by_event_item),
+            vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from event item".into() }]
+        );
+
+        // 什么都对不上：退回当前工具
+        let by_current = json!({"type":"response.output_item.done","item":{"id":"item_z","type":"function_call_output","output":"from current"}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.done", &by_current),
+            vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from current".into() }]
+        );
+    }
+
+    #[test]
+    fn function_call_arguments_accept_json_objects() {
+        let mut tracker = ResponseTracker::default();
+        // 参数直接是 JSON 对象：转成紧凑字符串，前端照常追加参数增量或整体替换
+        let object = json!({"type":"response.output_item.added","item":{"id":"item_0","type":"function_call","call_id":"call_a","name":"terminal","arguments":{"command":"ls -la","timeout":30}}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.added", &object),
+            vec![StreamEvent::ToolCallStarted {
+                call_id: "call_a".into(),
+                name: "terminal".into(),
+                arguments: r#"{"command":"ls -la","timeout":30}"#.to_string(),
+            }]
+        );
+
+        // arguments 缺失或为 null 时是空串，不是字符串 "null"
+        let missing = json!({"type":"response.output_item.added","item":{"id":"item_1","type":"function_call","call_id":"call_b","name":"read_file"}});
+        assert_eq!(
+            continuing(&mut tracker, "response.output_item.added", &missing),
+            vec![StreamEvent::ToolCallStarted { call_id: "call_b".into(), name: "read_file".into(), arguments: String::new() }]
+        );
+    }
+
+    #[test]
     fn tracker_ignores_noise_and_unknown_events() {
         let mut tracker = ResponseTracker::default();
         for data in ["", "   \n", "[DONE]", "not json", "{\"type\":\"response.output_text.delta\",\"delta\":\"\"}"] {
@@ -1045,7 +1186,7 @@ mod tests {
         );
 
         // 没有服务在听
-        let closed = free_port().await;
+        let closed = closed_port();
         let (result, emitted) = run_stream(&format!("http://127.0.0.1:{closed}"), None).await;
         let message = result.unwrap_err();
         assert!(message.starts_with("请求 /v1/responses 失败: 无法连接"), "{message}");
@@ -1095,7 +1236,7 @@ mod tests {
         assert_eq!(status.error.as_deref(), Some("/health 返回 HTTP 503"));
 
         // 没有服务在听
-        let closed = free_port().await;
+        let closed = closed_port();
         let status = check_node_health(&Client::new(), &profile(&format!("http://127.0.0.1:{closed}"))).await;
         assert!(!status.ok);
         let error = status.error.unwrap();

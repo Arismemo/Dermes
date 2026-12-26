@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Highlight, themes } from "prism-react-renderer";
@@ -107,9 +108,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           a: ({ href, children }) => (
             <a
               href={href}
-              target="_blank"
-              rel="noreferrer"
-              className="text-blue-600 dark:text-blue-400 underline underline-offset-2"
+              onClick={(e) => {
+                if (
+                  href &&
+                  (href.startsWith("https://") || href.startsWith("http://"))
+                ) {
+                  e.preventDefault();
+                  invoke("open_external_url", { url: href }).catch(() => {});
+                }
+              }}
+              className="text-blue-600 dark:text-blue-400 underline underline-offset-2 cursor-pointer"
             >
               {children}
             </a>
