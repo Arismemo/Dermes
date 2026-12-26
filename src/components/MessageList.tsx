@@ -1,13 +1,24 @@
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
-import { ChatMessage } from "../types";
+import { ChatMessage, PendingApproval } from "../types";
 import { MessageItem } from "./MessageItem";
 
 interface MessageListProps {
   messages: ChatMessage[];
+  onDecideApproval: (
+    approval: PendingApproval,
+    choice: "once" | "session" | "always" | "deny"
+  ) => void;
+  onForkFromHere: (messageId: string) => void;
+  onContinueIncomplete: () => void;
 }
 
-export const MessageList: React.FC<MessageListProps> = ({ messages }) => {
+export const MessageList: React.FC<MessageListProps> = ({
+  messages,
+  onDecideApproval,
+  onForkFromHere,
+  onContinueIncomplete,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
 
@@ -34,6 +45,7 @@ export const MessageList: React.FC<MessageListProps> = ({ messages }) => {
     messages.length,
     lastMsg?.content,
     lastMsg?.toolCalls?.length,
+    lastMsg?.pendingApproval?.approvalId,
     userScrolledUp,
     scrollToBottom,
   ]);
@@ -47,7 +59,13 @@ export const MessageList: React.FC<MessageListProps> = ({ messages }) => {
       >
         <div className="max-w-2xl mx-auto pb-4">
           {messages.map((msg) => (
-            <MessageItem key={msg.id} message={msg} />
+            <MessageItem
+              key={msg.id}
+              message={msg}
+              onDecideApproval={onDecideApproval}
+              onForkFromHere={onForkFromHere}
+              onContinueIncomplete={onContinueIncomplete}
+            />
           ))}
         </div>
       </div>

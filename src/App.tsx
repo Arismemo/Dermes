@@ -5,9 +5,20 @@ import {
   ChatMessage,
   ChatThread,
   ConnectionStatus,
+  PendingApproval,
   ProfilePublic,
   StreamEvent,
 } from "./types";
+import {
+  ApprovalChoice,
+  HistoryTurn,
+  forkThreadAt,
+  historyTurnsOf,
+  needsHistorySeed,
+  pendingApprovalOf,
+  sanitizeStoredThreads,
+  sessionKeyOf,
+} from "./lib/threads";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
@@ -17,29 +28,10 @@ import { CommandPalette } from "./components/CommandPalette";
 const STORAGE_KEY = "hermes_lite_threads_v2";
 // 空闲时写盘的防抖时间
 const PERSIST_DEBOUNCE_MS = 400;
+const TOAST_MS = 2400;
 
-// 上次异常退出时正在生成的消息会带着 streaming 状态留在磁盘上，重新打开后永远转圈。
-// 启动时统一收尾：流式中的消息标记为已中断，仍在运行的工具标记为完成；结构不对的条目直接丢掉。
-function sanitizeStoredThreads(raw: unknown): ChatThread[] {
-  if (!Array.isArray(raw)) return [];
-  return (raw as ChatThread[])
-    .filter((t) => t && typeof t === "object" && Array.isArray(t.messages))
-    .map((t) => ({
-      ...t,
-      messages: (t.messages as ChatMessage[])
-        .filter((m) => m && typeof m === "object")
-        .map((m) => ({
-          ...m,
-          status: m.status === "streaming" ? ("cancelled" as const) : m.status,
-          toolCalls: Array.isArray(m.toolCalls)
-            ? m.toolCalls
-                .filter((c) => c && typeof c === "object")
-                .map((c) =>
-                  c.status === "running" ? { ...c, status: "done" as const } : c
-                )
-            : m.toolCalls,
-        })),
-    }));
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 function loadStoredThreads(): ChatThread[] {
@@ -49,6 +41,63 @@ function loadStoredThreads(): ChatThread[] {
   } catch {
     return [];
   }
+}
+
+/** 图片以 base64 存在消息里，很占空间。整份写不下时退一步只存文字，总比历史整个丢了强 */
+function withoutImages(list: ChatThread[]): ChatThread[] {
+  return list.map((thread) => ({
+    ...thread,
+    messages: thread.messages.map((message) =>
+      message.images ? { ...message, images: undefined } : message
+    ),
+  }));
+}
+
+function persistThreads(list: ChatThread[]) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(withoutImages(list)));
+    } catch {
+      // 还是写不下就只能放弃了
+    }
+  }
+}
+
+/** 焦点在一个有内容的输入框里时，字母键是在打字，不能当成审批快捷键 */
+function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    return target.value.length > 0;
+  }
+  return false;
+}
+
+// 审批快捷键。始终允许影响面太大，不绑快捷键，只能点卡片上的按钮
+function approvalChoiceForKey(key: string): ApprovalChoice | null {
+  const lower = key.toLowerCase();
+  if (lower === "y") return "once";
+  if (lower === "s" || lower === "a") return "session";
+  if (lower === "n") return "deny";
+  return null;
+}
+
+/** 总是拿到最新一次渲染的值，给只注册一次的全局事件监听用 */
+function useLatest<T>(value: T) {
+  const ref = useRef(value);
+  useEffect(() => {
+    ref.current = value;
+  });
+  return ref;
+}
+
+function appendSteer(message: ChatMessage, note: string): ChatMessage {
+  return {
+    ...message,
+    steeredNotes: [...(message.steeredNotes || []), note],
+  };
 }
 
 export const App: React.FC = () => {
@@ -65,6 +114,7 @@ export const App: React.FC = () => {
   const [threads, setThreads] = useState<ChatThread[]>(loadStoredThreads);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const pendingTextRef = useRef("");
   const pendingReasoningRef = useRef("");
@@ -75,22 +125,36 @@ export const App: React.FC = () => {
   const streamingRef = useRef(false);
   const streamJustEndedRef = useRef(false);
   const threadsRef = useRef(threads);
+  // 正在跑的这一轮属于哪个请求、哪个对话。事件回调和全局快捷键只认这两位
+  const activeRequestIdRef = useRef<string | null>(null);
+  const streamingThreadIdRef = useRef<string | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+  const pendingApprovalRef = useRef<PendingApproval | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     threadsRef.current = threads;
+    pendingApprovalRef.current =
+      pendingApprovalOf(threads, streamingThreadIdRef.current) || null;
   }, [threads]);
+
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
+
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => setToast(null), TOAST_MS);
+  }, []);
 
   useEffect(() => {
     if (streamingRef.current) return;
     const delay = streamJustEndedRef.current ? 0 : PERSIST_DEBOUNCE_MS;
     streamJustEndedRef.current = false;
-    const timer = window.setTimeout(() => {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(threads));
-      } catch {
-        // 忽略超限写入错误
-      }
-    }, delay);
+    const timer = window.setTimeout(() => persistThreads(threads), delay);
     return () => window.clearTimeout(timer);
   }, [threads]);
 
@@ -98,38 +162,45 @@ export const App: React.FC = () => {
   useEffect(() => {
     const persist = () => {
       if (streamingRef.current) return;
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(threadsRef.current));
-      } catch {
-        // 忽略超限写入错误
-      }
+      persistThreads(threadsRef.current);
     };
     window.addEventListener("pagehide", persist);
     return () => window.removeEventListener("pagehide", persist);
   }, []);
 
-  const refreshHealth = useCallback(async (silent = false) => {
-    if (!silent) setCheckingHealth(true);
-    try {
-      const boot = await invoke<BootstrapState>("get_bootstrap_state");
-      setProfiles(boot.profiles);
-      setActiveProfileId(boot.activeProfileId);
-      const status = await invoke<ConnectionStatus>("check_health");
-      setConnection(status);
-    } catch (err) {
-      setConnection({
-        ok: false,
-        latencyMs: null,
-        activeModel: "hermes-agent",
-        error: String(err),
-      });
-    } finally {
-      if (!silent) setCheckingHealth(false);
-    }
+  const applyConnection = useCallback((status: ConnectionStatus) => {
+    setConnection(status);
   }, []);
 
+  const failedConnection = useCallback(
+    (err: unknown): ConnectionStatus => ({
+      ok: false,
+      latencyMs: null,
+      activeModel: "hermes-agent",
+      error: errorText(err),
+    }),
+    []
+  );
+
+  const refreshHealth = useCallback(
+    async (silent = false) => {
+      if (!silent) setCheckingHealth(true);
+      try {
+        const boot = await invoke<BootstrapState>("get_bootstrap_state");
+        setProfiles(boot.profiles);
+        setActiveProfileId(boot.activeProfileId);
+        applyConnection(await invoke<ConnectionStatus>("check_health"));
+      } catch (err) {
+        applyConnection(failedConnection(err));
+      } finally {
+        if (!silent) setCheckingHealth(false);
+      }
+    },
+    [applyConnection, failedConnection]
+  );
+
   useEffect(() => {
-    refreshHealth();
+    void refreshHealth();
   }, [refreshHealth]);
 
   // 切回窗口时静默重读配置并刷新连接状态：config.toml 可能刚在外部改过。
@@ -148,17 +219,11 @@ export const App: React.FC = () => {
     setActiveThreadId(null);
     setCheckingHealth(true);
     try {
-      const status = await invoke<ConnectionStatus>("switch_profile", {
-        profileId,
-      });
-      setConnection(status);
+      applyConnection(
+        await invoke<ConnectionStatus>("switch_profile", { profileId })
+      );
     } catch (err) {
-      setConnection({
-        ok: false,
-        latencyMs: null,
-        activeModel: "hermes-agent",
-        error: String(err),
-      });
+      applyConnection(failedConnection(err));
     } finally {
       setCheckingHealth(false);
     }
@@ -168,25 +233,28 @@ export const App: React.FC = () => {
     setActiveThreadId(null);
   }, []);
 
-  const handleDeleteThread = (id: string) => {
-    setThreads((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      if (activeThreadId === id) {
-        setActiveThreadId(null);
-      }
-      return next;
-    });
-  };
-
   const handleOpenConfig = useCallback(async () => {
     await invoke("open_config_in_editor");
   }, []);
 
+  const handleDeleteThread = (id: string) => {
+    if (id === streamingThreadIdRef.current) {
+      showToast("这一轮还在生成，先按 Esc 停止再删除");
+      return;
+    }
+    setThreads((prev) => prev.filter((t) => t.id !== id));
+    if (activeThreadIdRef.current === id) {
+      setActiveThreadId(null);
+    }
+  };
+
   const handleCancelStream = useCallback(async () => {
-    if (!activeRequestId) return;
-    const reqId = activeRequestId;
+    const requestId = activeRequestIdRef.current;
+    if (!requestId) return;
     // 先记下这次取消，残余事件从此失效
-    cancelledReqIdRef.current = reqId;
+    cancelledReqIdRef.current = requestId;
+    activeRequestIdRef.current = null;
+    streamingThreadIdRef.current = null;
     setActiveRequestId(null);
     streamingRef.current = false;
     streamJustEndedRef.current = true;
@@ -197,81 +265,278 @@ export const App: React.FC = () => {
     }
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
-    await invoke("cancel_stream", { requestId: reqId });
+    try {
+      await invoke("cancel_stream", { requestId });
+    } catch (err) {
+      showToast(`停止请求没有送达：${errorText(err)}`);
+    }
     setThreads((prev) =>
-      prev.map((t) => ({
-        ...t,
-        messages: t.messages.map((m) =>
-          m.status === "streaming"
+      prev.map((thread) => ({
+        ...thread,
+        messages: thread.messages.map((message) =>
+          message.status === "streaming"
             ? {
-                ...m,
+                ...message,
                 status: "cancelled" as const,
-                toolCalls: (m.toolCalls || []).map((c) => ({
-                  ...c,
-                  status: "done" as const,
-                })),
+                toolCalls: (message.toolCalls || []).map((call) =>
+                  call.status === "running"
+                    ? { ...call, status: "done" as const }
+                    : call
+                ),
+                pendingApproval:
+                  message.pendingApproval &&
+                  !message.pendingApproval.resolvedChoice
+                    ? { ...message.pendingApproval, resolvedChoice: "cancelled" }
+                    : message.pendingApproval,
               }
-            : m
+            : message
         ),
       }))
     );
-  }, [activeRequestId]);
+  }, [showToast]);
 
-  // 全局键盘快捷键：⌘K 命令面板、⌘B 切换侧边栏、⌘N 新对话、⌘, 编辑配置、Esc 停止生成
+  const handleSteer = async (text: string) => {
+    const requestId = activeRequestIdRef.current;
+    const threadId = streamingThreadIdRef.current;
+    if (!requestId || !threadId) return;
+    setThreads((prev) =>
+      prev.map((thread) =>
+        thread.id !== threadId
+          ? thread
+          : {
+              ...thread,
+              messages: thread.messages.map((message) =>
+                message.status === "streaming"
+                  ? appendSteer(message, text)
+                  : message
+              ),
+            }
+      )
+    );
+    try {
+      await invoke("steer_stream", { requestId, text });
+      showToast("已向运行中的 Agent 追加指令");
+    } catch (err) {
+      // 没送到的插话要从轨迹里撤掉，不然看着像是已经生效
+      setThreads((prev) =>
+        prev.map((thread) =>
+          thread.id !== threadId
+            ? thread
+            : {
+                ...thread,
+                messages: thread.messages.map((message) =>
+                  message.status === "streaming"
+                    ? {
+                        ...message,
+                        steeredNotes: (message.steeredNotes || []).filter(
+                          (note) => note !== text
+                        ),
+                      }
+                    : message
+                ),
+              }
+        )
+      );
+      showToast(`插话没有送达：${errorText(err)}`);
+    }
+  };
+
+  const handleDecideApproval = useCallback(
+    async (approval: PendingApproval, choice: ApprovalChoice) => {
+      const markResolved = (resolvedChoice: string | undefined) =>
+        setThreads((prev) =>
+          prev.map((thread) => ({
+            ...thread,
+            messages: thread.messages.map((message) =>
+              message.pendingApproval?.approvalId === approval.approvalId
+                ? {
+                    ...message,
+                    pendingApproval: message.pendingApproval
+                      ? { ...message.pendingApproval, resolvedChoice }
+                      : undefined,
+                  }
+                : message
+            ),
+          }))
+        );
+      // 先把卡片收起来，同一次审批不会被点第二下；服务端拒收时再放出来
+      markResolved(choice);
+      try {
+        await invoke("respond_approval", {
+          runId: approval.runId,
+          approvalId: approval.approvalId,
+          choice,
+        });
+      } catch (err) {
+        markResolved(undefined);
+        showToast(`审批没有送达：${errorText(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleForkFromHere = async (messageId: string) => {
+    const thread = threadsRef.current.find(
+      (t) => t.id === activeThreadIdRef.current
+    );
+    if (!thread || !thread.messages.some((m) => m.id === messageId)) return;
+    if (thread.id === streamingThreadIdRef.current) {
+      showToast("等这一轮回答结束后再派生分支");
+      return;
+    }
+    const now = Date.now();
+    const forked = forkThreadAt(thread, messageId, `th_${now}`, now);
+    // 分支点就是对话末尾、而且对话挂在服务端会话上时，让服务端整份派生一份，新对话接在派生出的会话上。
+    // 服务端没有这个接口就退回本地复制，新对话和原对话共用同一个会话。
+    const atThreadEnd =
+      thread.messages[thread.messages.length - 1]?.id === messageId;
+    if (
+      atThreadEnd &&
+      thread.remoteSessionId &&
+      connection?.capabilities?.supportsSessionsApi
+    ) {
+      try {
+        const forkedSessionId = await invoke<string | null>("fork_session", {
+          sessionId: thread.remoteSessionId,
+          title: forked.title,
+        });
+        if (forkedSessionId) {
+          forked.remoteSessionId = forkedSessionId;
+          forked.lastResponseId = null;
+        }
+      } catch (err) {
+        showToast(`服务端派生没有成功，改为在本地复制：${errorText(err)}`);
+      }
+    }
+    setThreads((prev) => [forked, ...prev]);
+    setActiveThreadId(forked.id);
+    showToast("已派生出新的对话分支");
+  };
+
+  const handleContinueIncomplete = () => {
+    const threadId = activeThreadIdRef.current;
+    // 续跑之后这条回答就算处理过了，续跑胶囊不再出现
+    setThreads((prev) =>
+      prev.map((thread) =>
+        thread.id !== threadId
+          ? thread
+          : {
+              ...thread,
+              messages: thread.messages.map((message) =>
+                message.status === "incomplete"
+                  ? { ...message, status: "done" as const }
+                  : message
+              ),
+            }
+      )
+    );
+    void handleSend("继续完成上一步数没有做完的部分，从中断的地方接着做");
+  };
+
+  // 全局快捷键：⌘K 命令面板、⌘B 切换侧边栏、⌘N 新对话、⌘, 编辑配置、
+  // Esc 停止生成，以及审批卡片上的 Y / S / A / N
+  const keysRef = useLatest({
+    cancel: () => void handleCancelStream(),
+    newChat: handleNewChat,
+    openConfig: () => void handleOpenConfig(),
+    decide: (approval: PendingApproval, choice: ApprovalChoice) =>
+      void handleDecideApproval(approval, choice),
+  });
+  const overlaysRef = useLatest({ paletteOpen, sidebarPeekOpen });
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-      } else if (e.metaKey && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        setSidebarPeekOpen(false);
-        setSidebarPinned((v) => !v);
-      } else if (e.metaKey && e.key.toLowerCase() === "n") {
-        e.preventDefault();
-        setPaletteOpen(false);
-        handleNewChat();
-      } else if (e.metaKey && e.key === ",") {
-        e.preventDefault();
-        handleOpenConfig();
-      } else if (e.key === "Escape" && !paletteOpen && activeRequestId) {
-        e.preventDefault();
-        handleCancelStream();
+      if (e.metaKey || e.ctrlKey) {
+        const key = e.key.toLowerCase();
+        if (e.metaKey && key === "k") {
+          e.preventDefault();
+          setPaletteOpen((v) => !v);
+        } else if (e.metaKey && key === "b") {
+          e.preventDefault();
+          setSidebarPeekOpen(false);
+          setSidebarPinned((v) => !v);
+        } else if (e.metaKey && key === "n") {
+          e.preventDefault();
+          setPaletteOpen(false);
+          keysRef.current.newChat();
+        } else if (e.metaKey && e.key === ",") {
+          e.preventDefault();
+          keysRef.current.openConfig();
+        }
+        return;
       }
+      if (e.altKey) return;
+
+      if (e.key === "Escape") {
+        // 命令面板自己处理 Esc；悬停抽屉开着时先收抽屉
+        if (overlaysRef.current.paletteOpen) return;
+        if (activeRequestIdRef.current) {
+          e.preventDefault();
+          keysRef.current.cancel();
+        } else if (overlaysRef.current.sidebarPeekOpen) {
+          setSidebarPeekOpen(false);
+        }
+        return;
+      }
+
+      // 审批快捷键：输入法选词期间、或者正在输入框里打字时都不响应
+      const approval = pendingApprovalRef.current;
+      const choice = approval ? approvalChoiceForKey(e.key) : null;
+      if (!approval || !choice) return;
+      if (e.isComposing || e.keyCode === 229 || isTyping(e.target)) return;
+      e.preventDefault();
+      keysRef.current.decide(approval, choice);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeRequestId, paletteOpen, handleCancelStream, handleNewChat, handleOpenConfig]);
+  }, []);
 
   const handleSend = async (prompt: string) => {
-    if (activeRequestId) return;
+    if (activeRequestIdRef.current) return;
 
     const now = Date.now();
-    let threadId = activeThreadId;
-    let previousResponseId: string | null = null;
-
+    const selectedId = activeThreadIdRef.current;
     const existing = threads.find(
-      (t) => t.id === threadId && t.profileId === activeProfileId
+      (t) => t.id === selectedId && t.profileId === activeProfileId
     );
+    if (selectedId && !existing && selectedId.startsWith("remote:")) {
+      // 服务端会话的历史还在读取。这会儿发消息，读回来的记录会把新消息盖掉
+      showToast("正在读取这段会话的历史，稍等一下再发送");
+      return;
+    }
+    const targetThreadId = existing ? existing.id : `th_${now}`;
+    if (!existing) {
+      setActiveThreadId(targetThreadId);
+    }
+
+    let previousResponseId: string | null = null;
+    let remoteSessionId: string | null = null;
+    let workingDir: string | null = null;
+    let modelOverride: string | null = null;
+    let sessionKey = sessionKeyOf(targetThreadId);
+    let conversationHistory: HistoryTurn[] = [];
 
     if (existing) {
       previousResponseId = existing.lastResponseId;
-    } else {
-      threadId = `th_${now}`;
-      setActiveThreadId(threadId);
+      remoteSessionId = existing.remoteSessionId ?? null;
+      workingDir = existing.workingDir ?? null;
+      modelOverride = existing.modelOverride ?? null;
+      sessionKey = existing.sessionKey || sessionKeyOf(existing.id);
+      if (needsHistorySeed(existing)) {
+        conversationHistory = historyTurnsOf(existing.messages);
+      }
     }
 
-    const userMsg: ChatMessage = {
+    const userMessage: ChatMessage = {
       id: `u_${now}`,
       role: "user",
       content: prompt,
       status: "done",
       createdAt: now,
     };
-
-    const assistantMsgId = `a_${now + 1}`;
-    const assistantMsg: ChatMessage = {
-      id: assistantMsgId,
+    const assistantMessageId = `a_${now + 1}`;
+    const assistantMessage: ChatMessage = {
+      id: assistantMessageId,
       role: "assistant",
       content: "",
       reasoning: "",
@@ -280,7 +545,6 @@ export const App: React.FC = () => {
       createdAt: now + 1,
     };
 
-    const targetThreadId = threadId!;
     setThreads((prev) => {
       const found = prev.some((t) => t.id === targetThreadId);
       if (!found) {
@@ -288,29 +552,47 @@ export const App: React.FC = () => {
           id: targetThreadId,
           title: prompt.slice(0, 32),
           profileId: activeProfileId,
+          sessionKey,
           lastResponseId: null,
-          messages: [userMsg, assistantMsg],
+          messages: [userMessage, assistantMessage],
           updatedAt: now,
         };
         return [newThread, ...prev];
       }
-      return prev.map((t) =>
-        t.id === targetThreadId
+      return prev.map((thread) =>
+        thread.id === targetThreadId
           ? {
-              ...t,
+              ...thread,
               updatedAt: now,
-              messages: [...t.messages, userMsg, assistantMsg],
+              messages: [...thread.messages, userMessage, assistantMessage],
             }
-          : t
+          : thread
       );
     });
 
     const requestId = `req_${now}`;
+    activeRequestIdRef.current = requestId;
+    streamingThreadIdRef.current = targetThreadId;
     setActiveRequestId(requestId);
     streamingRef.current = true;
     cancelledReqIdRef.current = null;
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
+
+    const patchMessage = (
+      prev: ChatThread[],
+      patch: (message: ChatMessage) => ChatMessage
+    ) =>
+      prev.map((thread) =>
+        thread.id !== targetThreadId
+          ? thread
+          : {
+              ...thread,
+              messages: thread.messages.map((message) =>
+                message.id === assistantMessageId ? patch(message) : message
+              ),
+            }
+      );
 
     const flushPendingDeltas = () => {
       rafIdRef.current = null;
@@ -319,23 +601,12 @@ export const App: React.FC = () => {
       if (!textChunk && !reasoningChunk) return;
       pendingTextRef.current = "";
       pendingReasoningRef.current = "";
-
       setThreads((prev) =>
-        prev.map((t) => {
-          if (t.id !== targetThreadId) return t;
-          return {
-            ...t,
-            messages: t.messages.map((m) =>
-              m.id === assistantMsgId
-                ? {
-                    ...m,
-                    content: m.content + textChunk,
-                    reasoning: (m.reasoning || "") + reasoningChunk,
-                  }
-                : m
-            ),
-          };
-        })
+        patchMessage(prev, (message) => ({
+          ...message,
+          content: message.content + textChunk,
+          reasoning: (message.reasoning || "") + reasoningChunk,
+        }))
       );
     };
 
@@ -345,24 +616,60 @@ export const App: React.FC = () => {
       }
     };
 
+    // 这一轮到此为止。completed、error 和取消只会生效一次
+    let settled = false;
+    const finish = () => {
+      if (settled) return false;
+      settled = true;
+      flushPendingDeltas();
+      activeRequestIdRef.current = null;
+      streamingThreadIdRef.current = null;
+      setActiveRequestId(null);
+      streamingRef.current = false;
+      streamJustEndedRef.current = true;
+      return true;
+    };
+
+    const markFailed = (errorMessage: string, status: ChatMessage["status"]) =>
+      setThreads((prev) =>
+        patchMessage(prev, (message) => ({
+          ...message,
+          status,
+          errorMessage,
+          toolCalls: (message.toolCalls || []).map((call) =>
+            call.status === "running" ? { ...call, status: "done" as const } : call
+          ),
+          pendingApproval:
+            message.pendingApproval && !message.pendingApproval.resolvedChoice
+              ? { ...message.pendingApproval, resolvedChoice: "cancelled" }
+              : message.pendingApproval,
+        }))
+      );
+
     const onEvent = new Channel<StreamEvent>();
     onEvent.onmessage = (ev) => {
       // 取消之后才姗姗来迟的事件直接丢弃
       if (cancelledReqIdRef.current === requestId) return;
       switch (ev.type) {
         case "started": {
-          // 只记在消息上。thread.lastResponseId 要等 completed 才提交：
+          // 响应 id 和会话 id 只记在消息与对话上。thread.lastResponseId 要等 completed 才提交：
           // 中途按 Esc 或断网时服务端没有落库，拿半截的 response id 续聊会报 400/404。
           setThreads((prev) =>
-            prev.map((t) =>
-              t.id !== targetThreadId
-                ? t
+            prev.map((thread) =>
+              thread.id !== targetThreadId
+                ? thread
                 : {
-                    ...t,
-                    messages: t.messages.map((m) =>
-                      m.id === assistantMsgId && ev.responseId
-                        ? { ...m, responseId: ev.responseId }
-                        : m
+                    ...thread,
+                    remoteSessionId:
+                      ev.sessionId || thread.remoteSessionId || null,
+                    messages: thread.messages.map((message) =>
+                      message.id === assistantMessageId
+                        ? {
+                            ...message,
+                            responseId: ev.responseId || message.responseId,
+                            runId: ev.runId || message.runId,
+                          }
+                        : message
                     ),
                   }
             )
@@ -382,98 +689,133 @@ export const App: React.FC = () => {
         case "tool_call_started": {
           flushPendingDeltas();
           setThreads((prev) =>
-            prev.map((t) => {
-              if (t.id !== targetThreadId) return t;
-              return {
-                ...t,
-                messages: t.messages.map((m) => {
-                  if (m.id !== assistantMsgId) return m;
-                  const list = [...(m.toolCalls || [])];
-                  const idx = list.findIndex((c) => c.callId === ev.callId);
-                  if (idx >= 0) {
-                    list[idx] = {
-                      ...list[idx],
-                      name: ev.name || list[idx].name,
-                      arguments: ev.arguments || list[idx].arguments,
-                    };
-                  } else {
-                    list.push({
-                      callId: ev.callId,
-                      name: ev.name,
-                      arguments: ev.arguments,
-                      status: "running",
-                    });
-                  }
-                  return { ...m, toolCalls: list };
-                }),
-              };
+            patchMessage(prev, (message) => {
+              const list = [...(message.toolCalls || [])];
+              const index = list.findIndex((c) => c.callId === ev.callId);
+              if (index >= 0) {
+                list[index] = {
+                  ...list[index],
+                  name: ev.name || list[index].name,
+                  arguments: ev.arguments || list[index].arguments,
+                };
+              } else {
+                list.push({
+                  callId: ev.callId,
+                  name: ev.name,
+                  arguments: ev.arguments,
+                  status: "running",
+                });
+              }
+              return { ...message, toolCalls: list };
             })
           );
           break;
         }
         case "tool_call_args_delta": {
           setThreads((prev) =>
-            prev.map((t) => {
-              if (t.id !== targetThreadId) return t;
-              return {
-                ...t,
-                messages: t.messages.map((m) => {
-                  if (m.id !== assistantMsgId) return m;
-                  const list = (m.toolCalls || []).map((c) =>
-                    c.callId === ev.callId
-                      ? { ...c, arguments: c.arguments + ev.delta }
-                      : c
-                  );
-                  return { ...m, toolCalls: list };
-                }),
-              };
-            })
+            patchMessage(prev, (message) => ({
+              ...message,
+              toolCalls: (message.toolCalls || []).map((call) =>
+                call.callId === ev.callId
+                  ? { ...call, arguments: call.arguments + ev.delta }
+                  : call
+              ),
+            }))
           );
           break;
         }
         case "tool_call_finished": {
           setThreads((prev) =>
-            prev.map((t) => {
-              if (t.id !== targetThreadId) return t;
-              return {
-                ...t,
-                messages: t.messages.map((m) => {
-                  if (m.id !== assistantMsgId) return m;
-                  const list = (m.toolCalls || []).map((c) =>
-                    c.callId === ev.callId
-                      ? { ...c, output: ev.output, status: "done" as const }
-                      : c
-                  );
-                  return { ...m, toolCalls: list };
-                }),
-              };
-            })
+            patchMessage(prev, (message) => ({
+              ...message,
+              toolCalls: (message.toolCalls || []).map((call) =>
+                call.callId === ev.callId
+                  ? { ...call, output: ev.output, status: "done" as const }
+                  : call
+              ),
+            }))
+          );
+          break;
+        }
+        case "approval_requested": {
+          flushPendingDeltas();
+          setThreads((prev) =>
+            patchMessage(prev, (message) => ({
+              ...message,
+              pendingApproval: {
+                runId: ev.runId,
+                approvalId: ev.approvalId,
+                toolName: ev.toolName,
+                commandPreview: ev.commandPreview,
+                detail: ev.detail,
+              },
+            }))
+          );
+          break;
+        }
+        case "approval_resolved": {
+          setThreads((prev) =>
+            patchMessage(prev, (message) =>
+              message.pendingApproval?.approvalId === ev.approvalId
+                ? {
+                    ...message,
+                    pendingApproval: {
+                      ...message.pendingApproval,
+                      // 用户自己点的那一下更准确，服务端的回执只在还没记录时才用
+                      resolvedChoice:
+                        message.pendingApproval.resolvedChoice || ev.choice,
+                    },
+                  }
+                : message
+            )
+          );
+          break;
+        }
+        case "usage": {
+          setThreads((prev) =>
+            patchMessage(prev, (message) => ({
+              ...message,
+              usage: {
+                inputTokens: ev.inputTokens,
+                outputTokens: ev.outputTokens,
+                totalTokens: ev.totalTokens,
+              },
+            }))
           );
           break;
         }
         case "completed": {
-          flushPendingDeltas();
-          setActiveRequestId(null);
-          streamingRef.current = false;
-          streamJustEndedRef.current = true;
+          if (!finish()) return;
           setThreads((prev) =>
-            prev.map((t) => {
-              if (t.id !== targetThreadId) return t;
+            prev.map((thread) => {
+              if (thread.id !== targetThreadId) return thread;
               return {
-                ...t,
-                lastResponseId: ev.responseId || t.lastResponseId,
-                messages: t.messages.map((m) =>
-                  m.id === assistantMsgId
+                ...thread,
+                // 只有这一轮真正跑完，响应 id 才能拿来续聊
+                lastResponseId: ev.responseId || thread.lastResponseId,
+                messages: thread.messages.map((message) =>
+                  message.id === assistantMessageId
                     ? {
-                        ...m,
-                        responseId: ev.responseId,
-                        status: "done",
-                        toolCalls: (m.toolCalls || []).map((c) => ({
-                          ...c,
-                          status: "done",
-                        })),
+                        ...message,
+                        responseId: ev.responseId || message.responseId,
+                        runId: ev.runId || message.runId,
+                        status: ev.incomplete ? "incomplete" : "done",
+                        errorMessage: undefined,
+                        toolCalls: (message.toolCalls || []).map((call) =>
+                          call.status === "running"
+                            ? { ...call, status: "done" as const }
+                            : call
+                        ),
+                        pendingApproval:
+                          message.pendingApproval &&
+                          !message.pendingApproval.resolvedChoice
+                            ? {
+                                ...message.pendingApproval,
+                                resolvedChoice: "ended",
+                              }
+                            : message.pendingApproval,
                       }
-                    : m
+                    : message
                 ),
               };
             })
@@ -481,23 +823,8 @@ export const App: React.FC = () => {
           break;
         }
         case "error": {
-          flushPendingDeltas();
-          setActiveRequestId(null);
-          streamingRef.current = false;
-          streamJustEndedRef.current = true;
-          setThreads((prev) =>
-            prev.map((t) => {
-              if (t.id !== targetThreadId) return t;
-              return {
-                ...t,
-                messages: t.messages.map((m) =>
-                  m.id === assistantMsgId
-                    ? { ...m, status: "error", errorMessage: ev.message }
-                    : m
-                ),
-              };
-            })
-          );
+          if (!finish()) return;
+          markFailed(ev.message, "error");
           break;
         }
       }
@@ -508,11 +835,13 @@ export const App: React.FC = () => {
         payload: {
           requestId,
           prompt,
-          previousResponseId,
           // 同一对话的各轮用同一个会话键，服务端据此把上下文归到一起
-          sessionKey: `hermes-lite-${targetThreadId}`,
-          workingDir: null,
-          modelOverride: null,
+          sessionKey,
+          previousResponseId,
+          sessionId: remoteSessionId,
+          conversationHistory,
+          workingDir,
+          modelOverride,
           skillHint: null,
         },
         onEvent,
@@ -520,34 +849,18 @@ export const App: React.FC = () => {
     } catch (err) {
       // 用户主动取消不算出错
       if (cancelledReqIdRef.current === requestId) return;
-      flushPendingDeltas();
-      setActiveRequestId(null);
-      streamingRef.current = false;
-      streamJustEndedRef.current = true;
-      setThreads((prev) =>
-        prev.map((t) => {
-          if (t.id !== targetThreadId) return t;
-          return {
-            ...t,
-            messages: t.messages.map((m) =>
-              m.id === assistantMsgId
-                ? { ...m, status: "error", errorMessage: String(err) }
-                : m
-            ),
-          };
-        })
-      );
+      if (!finish()) return;
+      markFailed(errorText(err), "error");
     }
   };
 
-  const visibleThreads = threads.filter(
-    (t) => t.profileId === activeProfileId
-  );
+  const localThreads = threads.filter((t) => t.profileId === activeProfileId);
   const currentThread =
-    visibleThreads.find((t) => t.id === activeThreadId) || null;
+    localThreads.find((t) => t.id === activeThreadId) || null;
   const currentMessages = currentThread?.messages || [];
   const isStageZeroEmpty = currentMessages.length === 0;
-  const canUnlockHistoryNav = visibleThreads.length >= 2 || sidebarPinned;
+  const canUnlockHistoryNav = localThreads.length >= 2 || sidebarPinned;
+  const canSteer = Boolean(connection?.capabilities?.supportsSteer);
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-transparent text-zinc-900 dark:text-zinc-100">
@@ -555,7 +868,7 @@ export const App: React.FC = () => {
       {sidebarPinned && (
         <Sidebar
           mode="pinned"
-          threads={visibleThreads}
+          threads={localThreads}
           activeThreadId={currentThread?.id || null}
           onSelectThread={setActiveThreadId}
           onDeleteThread={handleDeleteThread}
@@ -564,7 +877,7 @@ export const App: React.FC = () => {
       )}
 
       {/* 左边缘 10px 隐形悬停感应区：满 2 条历史会话后自动激活边缘抽屉 */}
-      {!sidebarPinned && visibleThreads.length >= 2 && (
+      {!sidebarPinned && localThreads.length >= 2 && (
         <div
           onMouseEnter={() => setSidebarPeekOpen(true)}
           className="fixed left-0 top-11 bottom-0 w-2.5 z-30"
@@ -572,10 +885,10 @@ export const App: React.FC = () => {
       )}
 
       {/* 悬停态浮动毛玻璃抽屉 */}
-      {!sidebarPinned && sidebarPeekOpen && visibleThreads.length >= 2 && (
+      {!sidebarPinned && sidebarPeekOpen && localThreads.length >= 2 && (
         <Sidebar
           mode="floating"
-          threads={visibleThreads}
+          threads={localThreads}
           activeThreadId={currentThread?.id || null}
           onSelectThread={(id) => {
             setActiveThreadId(id);
@@ -618,7 +931,9 @@ export const App: React.FC = () => {
               centered={true}
               familiarLevel={threads.length}
               isStreaming={Boolean(activeRequestId)}
+              canSteer={canSteer}
               onSend={handleSend}
+              onSteer={handleSteer}
               onCancel={handleCancelStream}
               onOpenCommandPalette={() => setPaletteOpen(true)}
             />
@@ -626,12 +941,19 @@ export const App: React.FC = () => {
         ) : (
           /* Stage 1+：沉浸阅读与底部输入流 */
           <>
-            <MessageList messages={currentMessages} />
+            <MessageList
+              messages={currentMessages}
+              onDecideApproval={handleDecideApproval}
+              onForkFromHere={handleForkFromHere}
+              onContinueIncomplete={handleContinueIncomplete}
+            />
             <Composer
               centered={false}
               familiarLevel={threads.length}
               isStreaming={Boolean(activeRequestId)}
+              canSteer={canSteer}
               onSend={handleSend}
+              onSteer={handleSteer}
               onCancel={handleCancelStream}
               onOpenCommandPalette={() => setPaletteOpen(true)}
             />
@@ -646,7 +968,7 @@ export const App: React.FC = () => {
         profiles={profiles}
         activeProfileId={activeProfileId}
         connection={connection}
-        threads={visibleThreads}
+        threads={localThreads}
         sidebarPinned={sidebarPinned}
         onNewChat={handleNewChat}
         onToggleSidebarPin={() => setSidebarPinned((v) => !v)}
@@ -655,6 +977,13 @@ export const App: React.FC = () => {
         onRefreshHealth={refreshHealth}
         onOpenConfig={handleOpenConfig}
       />
+
+      {/* 轻提示：插话送达、分支派生、请求没送达之类的一句话 */}
+      {toast && (
+        <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[60] px-3.5 py-1.5 rounded-full bg-zinc-900/90 dark:bg-zinc-100/95 text-white dark:text-zinc-900 text-xs shadow-lg select-none pointer-events-none">
+          {toast}
+        </div>
+      )}
     </div>
   );
 };

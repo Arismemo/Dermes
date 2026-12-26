@@ -56,6 +56,17 @@ pub struct ImageAttachmentInput {
     pub data_url: String,
 }
 
+/// 本地分支带上来的历史里的一轮：role 是 user 或 assistant。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ConversationTurn {
+    pub role: String,
+    pub content: String,
+}
+
+/// 历史最多带这么多轮、每轮正文最多这么长：只是为了让分支接上上下文，不值得为此撑大请求
+const MAX_HISTORY_TURNS: usize = 20;
+const MAX_HISTORY_CHARS: usize = 8000;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessagePayload {
@@ -72,6 +83,35 @@ pub struct SendMessagePayload {
     /// 不给就由服务端新建会话，并用 `session_key` 归到同一个对话名下。
     #[serde(default)]
     pub session_id: Option<String>,
+    /// 本地分支的第一轮：把分支点之前的历史交给服务端接上下文。
+    /// 只在没有 previous_response_id、也没有 session_id 时使用，三者从不同时出现。
+    #[serde(default)]
+    pub conversation_history: Vec<ConversationTurn>,
+}
+
+/// 取出要随请求发送的历史。已经能靠响应链或会话续接时不带，免得覆盖服务端自己的记录。
+fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
+    let chained = payload
+        .previous_response_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty());
+    if chained || payload.session_id.is_some() || payload.conversation_history.is_empty() {
+        return None;
+    }
+    let turns: Vec<Value> = payload
+        .conversation_history
+        .iter()
+        .rev()
+        .take(MAX_HISTORY_TURNS)
+        .rev()
+        .map(|turn| {
+            json!({
+                "role": turn.role,
+                "content": turn.content.chars().take(MAX_HISTORY_CHARS).collect::<String>(),
+            })
+        })
+        .collect();
+    (!turns.is_empty()).then_some(Value::Array(turns))
 }
 
 /// 必须与前端 `src/types.ts` 中的 `StreamEvent` 字段 100% 对齐。
@@ -447,6 +487,9 @@ async fn stream_via_runs_api(
     if let Some(session_id) = payload.session_id.as_deref().filter(|id| !id.is_empty()) {
         body["session_id"] = json!(session_id);
     }
+    if let Some(history) = conversation_history_of(payload) {
+        body["conversation_history"] = history;
+    }
 
     let mut request = client
         .post(format!("{}/v1/runs", profile.base_url))
@@ -572,6 +615,9 @@ async fn stream_via_responses_api(
         build_extra_instructions(payload.working_dir.as_deref(), payload.skill_hint.as_deref())
     {
         body["instructions"] = json!(instructions);
+    }
+    if let Some(history) = conversation_history_of(payload) {
+        body["conversation_history"] = history;
     }
 
     let mut request = client
@@ -1460,6 +1506,7 @@ mod tests {
             model_override: None,
             skill_hint: None,
             session_id: None,
+            conversation_history: Vec::new(),
         }
     }
 
@@ -2622,6 +2669,90 @@ mod tests {
         assert_eq!(idempotency_key_of("req\t1\n"), Some("req1".to_string()));
         assert_eq!(idempotency_key_of("  "), None);
         assert_eq!(idempotency_key_of(&"k".repeat(400)).map(|k| k.len()), Some(255));
+    }
+
+    fn history(turns: &[(&str, &str)]) -> Vec<ConversationTurn> {
+        turns
+            .iter()
+            .map(|(role, content)| ConversationTurn {
+                role: role.to_string(),
+                content: content.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_branch_history_is_sent_only_when_nothing_else_carries_context() {
+        let mut p = payload("继续", None);
+        p.conversation_history = history(&[("user", "看看目录"), ("assistant", "两个文件")]);
+        assert_eq!(
+            conversation_history_of(&p),
+            Some(json!([{ "role": "user", "content": "看看目录" }, { "role": "assistant", "content": "两个文件" }]))
+        );
+
+        // 有响应链、或有会话 id 可以续接时不带：服务端自己的记录才是准的
+        let mut chained = payload("继续", Some("resp_prev"));
+        chained.conversation_history = p.conversation_history.clone();
+        assert_eq!(conversation_history_of(&chained), None);
+        let mut empty_chain = payload("继续", Some(""));
+        empty_chain.conversation_history = p.conversation_history.clone();
+        assert_eq!(conversation_history_of(&empty_chain).is_some(), true);
+        let mut resumed = payload("继续", None);
+        resumed.session_id = Some("sess_1".into());
+        resumed.conversation_history = p.conversation_history.clone();
+        assert_eq!(conversation_history_of(&resumed), None);
+        assert_eq!(conversation_history_of(&payload("继续", None)), None);
+
+        // 只带最近 20 轮，每轮正文截到 8000 字
+        let mut long = payload("继续", None);
+        long.conversation_history = history(&(1..=25).map(|_| ("user", "x")).collect::<Vec<_>>());
+        assert_eq!(
+            conversation_history_of(&long).unwrap().as_array().unwrap().len(),
+            MAX_HISTORY_TURNS
+        );
+        let mut huge = payload("继续", None);
+        huge.conversation_history = history(&[("assistant", &"长".repeat(9000))]);
+        assert_eq!(
+            conversation_history_of(&huge).unwrap()[0]["content"].as_str().unwrap().chars().count(),
+            MAX_HISTORY_CHARS
+        );
+    }
+
+    #[tokio::test]
+    async fn local_branch_history_reaches_both_transports() {
+        let runs = vec![run_frame(0, "run.completed", &run_event("run.completed", json!({ "completed": true, "output": "好" })))];
+        let responses = vec![
+            b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_h\"}}\n\n".to_vec(),
+            format!("data: {}\n\n", json!({"type":"response.completed","response":{"id":"resp_h","status":"completed"}})).into_bytes(),
+        ];
+        let (base_url, log) = spawn_mock(move |head, _| match request_target(head) {
+            (_, path) if path == "/v1/runs" => runs_node(runs.clone())(head, &[]),
+            _ => sse_reply(responses.clone()),
+        })
+        .await;
+
+        let mut p = payload("换个思路", None);
+        p.conversation_history = history(&[("user", "原问题"), ("assistant", "原回答")]);
+        let mut first = p.clone();
+        first.request_id = "req_runs".into();
+
+        let (result, _, _) = run_turn(&base_url, all_runs(), first).await;
+        assert_eq!(result, Ok(()));
+        let (result, emitted, _) = run_turn(&base_url, NodeCapabilities::default(), p).await;
+        assert_eq!(result, Ok(()), "{emitted:?}");
+
+        let posts = requests(&log)
+            .into_iter()
+            .filter(|(head, _)| request_target(head).0 == "POST")
+            .collect::<Vec<_>>();
+        assert_eq!(posts.len(), 2);
+        let expected = json!([{ "role": "user", "content": "原问题" }, { "role": "assistant", "content": "原回答" }]);
+        for request in &posts {
+            let body = body_json(request);
+            assert_eq!(body["conversation_history"], expected);
+            // 铁律：带历史时不同时带 previous_response_id，也不带会话 id
+            assert!(body.get("previous_response_id").is_none() && body.get("session_id").is_none());
+        }
     }
 
     #[test]
