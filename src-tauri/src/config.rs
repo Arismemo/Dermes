@@ -1,6 +1,9 @@
-//! `~/.config/hermes-lite/config.toml` 的读写与脱敏。
+//! `~/.config/dermes/config.toml` 的读写与脱敏。
 //!
 //! 明文 `api_key` 只留在 Rust 侧，交给前端的一律是不含密钥的 `ProfilePublic`。
+//!
+//! 产品改名前配置放在 `~/.config/hermes-lite/` 下。新位置的文件还不存在时，
+//! 把旧文件原样搬过来，节点和 API Key 都不丢；旧文件留着当备份。
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -66,12 +69,25 @@ impl ProfileConfig {
     }
 }
 
+/// 配置目录名
+const CONFIG_DIR: &str = "dermes";
+/// 改名前的配置目录名
+const LEGACY_CONFIG_DIR: &str = "hermes-lite";
+
+fn home_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub fn config_file_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config")
-        .join("hermes-lite")
-        .join("config.toml")
+    config_file_in(&home_dir())
+}
+
+fn config_file_in(home: &Path) -> PathBuf {
+    home.join(".config").join(CONFIG_DIR).join("config.toml")
+}
+
+fn legacy_config_file_in(home: &Path) -> PathBuf {
+    home.join(".config").join(LEGACY_CONFIG_DIR).join("config.toml")
 }
 
 fn default_config() -> AppConfig {
@@ -109,30 +125,34 @@ fn normalize_base_url(raw: &str) -> String {
 }
 
 pub fn load_or_init_config() -> Result<AppConfig, String> {
-    load_or_init_config_at(&config_file_path())
+    load_or_init_config_in(&home_dir())
 }
 
 /// 只保证配置文件存在（不存在就生成默认配置），不校验内容。
 /// 配置写坏时用户仍需要能打开编辑器去修。
 pub fn ensure_config_exists() -> Result<(), String> {
-    let path = config_file_path();
-    if path.exists() {
-        Ok(())
-    } else {
-        load_or_init_config_at(&path).map(|_| ())
+    if config_file_path().exists() {
+        return Ok(());
     }
+    load_or_init_config_in(&home_dir()).map(|_| ())
 }
 
 pub fn save_active_profile(profile_id: &str) -> Result<AppConfig, String> {
     save_active_profile_at(&config_file_path(), profile_id)
 }
 
-fn load_or_init_config_at(path: &Path) -> Result<AppConfig, String> {
+fn load_or_init_config_in(home: &Path) -> Result<AppConfig, String> {
+    let path = config_file_in(home);
+    // 新位置的文件还不存在：旧版本留下过配置就原样搬过来，两处都没有才生成默认配置
     if !path.exists() {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建配置目录 {}: {}", parent.display(), e))?;
-        }
+        migrate_legacy_config_in(home)?;
+    }
+    load_config_at(&path)
+}
+
+/// 读指定路径的配置。文件不存在就生成默认配置，不看旧位置。
+fn load_config_at(path: &Path) -> Result<AppConfig, String> {
+    if !path.exists() {
         let default_cfg = default_config();
         write_config(path, &default_cfg)?;
         return Ok(default_cfg);
@@ -141,6 +161,20 @@ fn load_or_init_config_at(path: &Path) -> Result<AppConfig, String> {
     let raw =
         fs::read_to_string(path).map_err(|e| format!("无法读取 {}: {}", path.display(), e))?;
     parse_config(&raw)
+}
+
+/// 把旧位置的配置文件原样复制到新位置，旧文件不动。返回有没有搬过。
+fn migrate_legacy_config_in(home: &Path) -> Result<bool, String> {
+    let legacy = legacy_config_file_in(home);
+    let bytes = match fs::read(&legacy) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(format!("无法读取旧配置 {}: {}", legacy.display(), e));
+        }
+    };
+    write_private_file(&config_file_in(home), &bytes)?;
+    Ok(true)
 }
 
 fn parse_config(raw: &str) -> Result<AppConfig, String> {
@@ -160,7 +194,7 @@ fn parse_config(raw: &str) -> Result<AppConfig, String> {
 }
 
 fn save_active_profile_at(path: &Path, profile_id: &str) -> Result<AppConfig, String> {
-    let mut cfg = load_or_init_config_at(path)?;
+    let mut cfg = load_config_at(path)?;
     if !cfg.profiles.iter().any(|p| p.id == profile_id) {
         return Err(format!(
             "config.toml 中不存在 ID 为 \"{}\" 的节点",
@@ -175,19 +209,35 @@ fn save_active_profile_at(path: &Path, profile_id: &str) -> Result<AppConfig, St
 fn write_config(path: &Path, cfg: &AppConfig) -> Result<(), String> {
     let content =
         toml::to_string_pretty(cfg).map_err(|e| format!("序列化 config.toml 失败: {}", e))?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    // 文件里有明文 api_key，新建时只给本用户读写
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    write_private_file(path, content.as_bytes())
+}
+
+/// 把内容写成一个只有本用户可读写的文件。文件里有明文 api_key。
+/// 先写同目录下的临时文件再改名，中途失败不会留下半份配置盖掉原来那份。
+fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建配置目录 {}: {}", parent.display(), e))?;
     }
-    let mut file = options
-        .open(path)
-        .map_err(|e| format!("无法写入 {}: {}", path.display(), e))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("无法写入 {}: {}", path.display(), e))
+    let staging = path.with_extension("toml.partial");
+    let write = || -> std::io::Result<()> {
+        // 上次中途失败留下的临时文件先清掉，不然它原来的权限会被带进新文件
+        let _ = fs::remove_file(&staging);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&staging)?;
+        file.write_all(content)?;
+        fs::rename(&staging, path)
+    };
+    write().map_err(|e| {
+        let _ = fs::remove_file(&staging);
+        format!("无法写入 {}: {}", path.display(), e)
+    })
 }
 
 #[cfg(test)]
@@ -197,12 +247,13 @@ mod tests {
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
+    /// 一个假的家目录，配置路径都从它下面算
     struct TempDir(PathBuf);
 
     impl TempDir {
         fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "hermes-lite-config-{tag}-{}-{}",
+                "dermes-config-{tag}-{}-{}",
                 std::process::id(),
                 SEQ.fetch_add(1, Ordering::Relaxed)
             ));
@@ -211,7 +262,19 @@ mod tests {
         }
 
         fn config_path(&self) -> PathBuf {
-            self.0.join("hermes-lite").join("config.toml")
+            config_file_in(&self.0)
+        }
+
+        fn legacy_config_path(&self) -> PathBuf {
+            legacy_config_file_in(&self.0)
+        }
+
+        /// 在家目录里放一份旧版本的配置
+        fn write_legacy_config(&self, content: &str) -> PathBuf {
+            let path = self.legacy_config_path();
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+            path
         }
     }
 
@@ -288,19 +351,42 @@ mod tests {
         assert_eq!(format!("{base}/v1/responses"), "http://127.0.0.1:8642/p/coder/v1/responses");
     }
 
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn config_lives_under_dermes_and_legacy_under_hermes_lite() {
+        let home = Path::new("/Users/me");
+        assert_eq!(
+            config_file_in(home),
+            PathBuf::from("/Users/me/.config/dermes/config.toml")
+        );
+        assert_eq!(
+            legacy_config_file_in(home),
+            PathBuf::from("/Users/me/.config/hermes-lite/config.toml")
+        );
+    }
+
     #[test]
     fn first_run_creates_single_local_profile() {
         let dir = TempDir::new("first-run");
         let path = dir.config_path();
         assert!(!path.exists());
 
-        let cfg = load_or_init_config_at(&path).unwrap();
+        let cfg = load_or_init_config_in(&dir.0).unwrap();
 
         assert_eq!(cfg.active_profile, "local");
         assert_eq!(cfg.profiles.len(), 1);
         assert_eq!(cfg.profiles[0].name, "Local Hermes");
         assert_eq!(cfg.profiles[0].base_url, "http://127.0.0.1:8642");
         assert!(path.is_file());
+        // 没有旧配置时不会凭空造出一个旧文件
+        assert!(!dir.legacy_config_path().exists());
 
         let on_disk = fs::read_to_string(&path).unwrap();
         assert!(on_disk.contains("active_profile = \"local\""));
@@ -310,12 +396,92 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn config_file_is_only_readable_by_owner() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new("perm");
         let path = dir.config_path();
-        load_or_init_config_at(&path).unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
+        load_or_init_config_in(&dir.0).unwrap();
+        assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upgrade_carries_over_legacy_config_and_keeps_the_old_file() {
+        let dir = TempDir::new("upgrade");
+        let legacy = dir.write_legacy_config(&toml::to_string_pretty(&sample_config()).unwrap());
+        // 旧文件当初可能是别的权限，搬过来之后一律只给本用户读写
+        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let cfg = load_or_init_config_in(&dir.0).unwrap();
+
+        assert_eq!(cfg.active_profile, "local");
+        assert_eq!(cfg.profiles.len(), 2);
+        // API Key 一个字符都不能丢
+        assert_eq!(cfg.profiles[0].api_key, "sk-local-secret");
+        assert_eq!(cfg.profiles[1].api_key, "sk-remote-secret");
+        assert_eq!(cfg.profiles[1].base_url, "http://127.0.0.1:18642");
+
+        let path = dir.config_path();
+        assert_eq!(mode_of(&path), 0o600);
+        assert_eq!(fs::read(&path).unwrap(), fs::read(&legacy).unwrap(), "应原样复制");
+        // 旧文件原样留着当备份
+        assert_eq!(mode_of(&legacy), 0o644);
+        // 同目录下不留临时文件
+        let leftovers: Vec<String> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .filter(|name| name != "config.toml")
+            .collect();
+        assert_eq!(leftovers, Vec::<String>::new());
+    }
+
+    #[test]
+    fn existing_config_wins_over_legacy_one() {
+        let dir = TempDir::new("both-exist");
+        let legacy = dir.write_legacy_config(
+            "active_profile = \"old\"\n\n[[profiles]]\nid = \"old\"\nname = \"Old\"\nbase_url = \"http://127.0.0.1:9999\"\napi_key = \"sk-old\"\n",
+        );
+        let path = dir.config_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        write_config(&path, &sample_config()).unwrap();
+
+        let cfg = load_or_init_config_in(&dir.0).unwrap();
+
+        // 已经在新位置安家之后，旧文件的任何变化都不再影响当前配置
+        assert_eq!(cfg.profiles[0].api_key, "sk-local-secret");
+        assert_eq!(cfg.profiles.len(), 2);
+        assert_eq!(fs::read_to_string(&legacy).unwrap().contains("sk-old"), true);
+    }
+
+    #[test]
+    fn broken_legacy_config_is_copied_as_is_so_it_can_be_fixed() {
+        let dir = TempDir::new("broken-legacy");
+        dir.write_legacy_config("active_profile = \"local\"\nthis is not toml = =\n");
+
+        let err = load_or_init_config_in(&dir.0).unwrap_err();
+
+        // 不悄悄换一份默认配置把用户的节点和密钥冲掉，而是把坏文件搬过来让人去修
+        assert!(err.contains("格式有误"), "{err}");
+        assert!(dir.config_path().is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_config_keeps_it_private_and_leaves_no_temp_file() {
+        let dir = TempDir::new("rewrite");
+        let path = dir.config_path();
+        load_or_init_config_in(&dir.0).unwrap();
+        // 模拟上次写到一半崩掉：留着一个权限过宽的临时文件
+        let stale = path.with_extension("toml.partial");
+        fs::write(&stale, "half written").unwrap();
+        fs::set_permissions(&stale, fs::Permissions::from_mode(0o644)).unwrap();
+        save_active_profile_at(&path, "local").unwrap();
+
+        // 临时文件的权限不会被带进新文件
+        assert_eq!(mode_of(&path), 0o600);
+        let names: Vec<String> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["config.toml".to_string()]);
     }
 
     #[test]
@@ -329,7 +495,7 @@ mod tests {
         )
         .unwrap();
 
-        let cfg = load_or_init_config_at(&path).unwrap();
+        let cfg = load_config_at(&path).unwrap();
 
         assert_eq!(cfg.active_profile, "a");
         assert_eq!(cfg.profiles[0].base_url, "http://127.0.0.1:8642");
@@ -364,7 +530,7 @@ mod tests {
 
         let saved = save_active_profile_at(&path, "remote-dev").unwrap();
         assert_eq!(saved.active_profile, "remote-dev");
-        assert_eq!(load_or_init_config_at(&path).unwrap().active_profile, "remote-dev");
+        assert_eq!(load_config_at(&path).unwrap().active_profile, "remote-dev");
 
         let before = fs::read_to_string(&path).unwrap();
         let err = save_active_profile_at(&path, "nope").unwrap_err();
@@ -405,11 +571,11 @@ mod tests {
         let state = BootstrapState {
             profiles: public,
             active_profile_id: cfg.active_profile.clone(),
-            config_path: "/Users/me/.config/hermes-lite/config.toml".to_string(),
+            config_path: "/Users/me/.config/dermes/config.toml".to_string(),
         };
         let state = serde_json::to_value(&state).unwrap();
         assert_eq!(state["activeProfileId"], "local");
-        assert_eq!(state["configPath"], "/Users/me/.config/hermes-lite/config.toml");
+        assert_eq!(state["configPath"], "/Users/me/.config/dermes/config.toml");
         assert_eq!(state["profiles"][1]["hasSshTunnel"], true);
 
         // 脱敏：任何明文密钥都不能出现在发给前端的内容里

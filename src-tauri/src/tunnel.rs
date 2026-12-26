@@ -226,7 +226,7 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
-                "hermes-lite-tunnel-{tag}-{}-{}",
+                "dermes-tunnel-{tag}-{}-{}",
                 std::process::id(),
                 SEQ.fetch_add(1, Ordering::Relaxed)
             ));

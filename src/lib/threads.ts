@@ -1,7 +1,7 @@
 import type { ChatMessage, ChatThread } from "../types.ts";
 
 /** 会话键的前缀：同一对话的各轮在服务端归到同一个会话名下 */
-const SESSION_KEY_PREFIX = "hermes-lite-";
+const SESSION_KEY_PREFIX = "dermes-";
 
 /** 带给服务端的历史里的一轮 */
 export interface HistoryTurn {
