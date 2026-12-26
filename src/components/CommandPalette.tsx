@@ -7,21 +7,47 @@ import {
   RefreshCw,
   Server,
   MessageSquare,
+  Clock,
+  Cpu,
+  FolderOpen,
+  GitBranch,
+  FolderX,
 } from "lucide-react";
-import { ChatThread, ConnectionStatus, ProfilePublic } from "../types";
+import {
+  ChatThread,
+  ConnectionStatus,
+  ModelOption,
+  ProfilePublic,
+} from "../types";
+import { parseSlashCommand } from "../lib/composerInput";
 
 interface CommandPaletteProps {
   open: boolean;
+  /** 打开时预填的搜索词，比如 /model 带过来的"模型" */
+  initialQuery?: string;
   onClose: () => void;
   profiles: ProfilePublic[];
   activeProfileId: string;
   connection: ConnectionStatus | null;
+  models: ModelOption[];
+  currentModelOverride: string | null;
   threads: ChatThread[];
   sidebarPinned: boolean;
+  /** 当前对话有没有可以派生的回答 */
+  canFork: boolean;
+  /** 当前节点有没有定时任务接口 */
+  jobsAvailable: boolean;
+  /** 当前对话的工作目录，设置工作目录时显示出来作参照 */
+  currentWorkingDir: string | null;
   onNewChat: () => void;
+  onOpenJobsSheet: () => void;
   onToggleSidebarPin: () => void;
   onSelectProfile: (id: string) => void;
+  onSelectModelOverride: (id: string | null) => void;
   onSelectThread: (id: string) => void;
+  onForkCurrentThread: () => void;
+  /** 传空字符串表示恢复默认 */
+  onSetWorkingDir: (dir: string) => void;
   onRefreshHealth: () => void;
   onOpenConfig: () => void;
 }
@@ -34,35 +60,172 @@ interface PaletteAction {
   run: () => void;
 }
 
+// 不带搜索词时模型和会话各最多列这么多条，免得面板被撑成长卷
+const MODEL_LIMIT = 25;
+const THREAD_LIMIT = 12;
+const SEARCH_THREAD_LIMIT = 20;
+
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
+  initialQuery = "",
   onClose,
   profiles,
   activeProfileId,
   connection,
+  models,
+  currentModelOverride,
   threads,
   sidebarPinned,
+  canFork,
+  jobsAvailable,
+  currentWorkingDir,
   onNewChat,
+  onOpenJobsSheet,
   onToggleSidebarPin,
   onSelectProfile,
+  onSelectModelOverride,
   onSelectThread,
+  onForkCurrentThread,
+  onSetWorkingDir,
   onRefreshHealth,
   onOpenConfig,
 }) => {
   const [query, setQuery] = useState("");
+  // root 是命令与搜索；cwd 是在输入工作目录路径
+  const [mode, setMode] = useState<"root" | "cwd">("root");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setSelectedIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 10);
-    }
-  }, [open]);
+    if (!open) return;
+    setQuery(initialQuery);
+    setMode("root");
+    setSelectedIndex(0);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
+    return () => window.clearTimeout(timer);
+  }, [open, initialQuery]);
+
+  // 在搜索框里直接敲 /cwd <路径>：转到输入目录的那一格，路径已经填好
+  const slash = mode === "root" ? parseSlashCommand(query) : null;
+  const slashKind = slash?.kind;
+  const slashPath = slash?.kind === "cwd" ? slash.path : "";
+  useEffect(() => {
+    if (slashKind !== "cwd") return;
+    setMode("cwd");
+    setQuery(slashPath);
+    setSelectedIndex(0);
+  }, [slashKind, slashPath]);
+
+  const enterCwdMode = () => {
+    setMode("cwd");
+    setQuery("");
+    setSelectedIndex(0);
+  };
 
   const actions = useMemo<PaletteAction[]>(() => {
-    const list: PaletteAction[] = [
+    if (mode === "cwd") return [];
+
+    const q = query.trim().toLowerCase();
+    const keywordHits = (action: PaletteAction) =>
+      !q ||
+      action.label.toLowerCase().includes(q) ||
+      (action.hint ?? "").toLowerCase().includes(q);
+    // 有搜索词时先在全量里匹配、再截断。先截断再过滤的话，排在前面的会把后面的永远挡住
+    const keep = (list: PaletteAction[], limit: number) =>
+      q
+        ? list.filter(keywordHits).slice(0, limit)
+        : list.slice(0, limit);
+
+    const modelActions = (list: ModelOption[]): PaletteAction[] =>
+      list.map((m) => ({
+        id: `model-${m.id}`,
+        label: `切换当前会话模型：${m.label}`,
+        hint: m.provider || "model",
+        icon: <Cpu className="w-4 h-4" />,
+        run: () => {
+          onSelectModelOverride(m.id);
+          onClose();
+        },
+      }));
+
+    const threadActions: PaletteAction[] = threads.map((t) => ({
+      id: `thread-${t.id}`,
+      label: `跳转对话：${t.title || "新对话"}`,
+      hint: t.source && t.source !== "local" ? t.source : "历史",
+      icon: <MessageSquare className="w-4 h-4" />,
+      run: () => {
+        onSelectThread(t.id);
+        onClose();
+      },
+    }));
+
+    const jobsAction: PaletteAction = {
+      id: "open-jobs",
+      label: "定时自动化任务 (Cron Jobs)",
+      hint: "/jobs",
+      icon: <Clock className="w-4 h-4" />,
+      run: () => {
+        onClose();
+        onOpenJobsSheet();
+      },
+    };
+    const cwdAction: PaletteAction = {
+      id: "set-cwd",
+      label: "设置当前会话工作目录 (Working Directory)...",
+      hint: "/cwd",
+      icon: <FolderOpen className="w-4 h-4" />,
+      run: enterCwdMode,
+    };
+    const forkAction: PaletteAction = {
+      id: "fork",
+      label: "复制会话分支 (Fork)",
+      hint: canFork ? "/fork" : "当前对话还没有回答",
+      icon: <GitBranch className="w-4 h-4" />,
+      run: () => {
+        onClose();
+        onForkCurrentThread();
+      },
+    };
+
+    // 搜索框里敲的是斜杠命令：只列这条命令要的东西
+    if (slashKind === "jobs") return [jobsAction];
+    if (slashKind === "fork") return [forkAction];
+    if (slashKind === "model") {
+      return [
+        ...(currentModelOverride
+          ? [
+              {
+                id: "model-reset",
+                label: "恢复节点默认模型",
+                hint: currentModelOverride,
+                icon: <Cpu className="w-4 h-4" />,
+                run: () => {
+                  onSelectModelOverride(null);
+                  onClose();
+                },
+              },
+            ]
+          : []),
+        ...modelActions(models).slice(0, MODEL_LIMIT),
+      ];
+    }
+    if (slashKind === "clear-cwd") {
+      return [
+        cwdAction,
+        {
+          id: "clear-cwd",
+          label: "恢复默认工作目录",
+          hint: currentWorkingDir || "当前是默认",
+          icon: <FolderX className="w-4 h-4" />,
+          run: () => {
+            onSetWorkingDir("");
+            onClose();
+          },
+        },
+      ];
+    }
+
+    const baseList: PaletteAction[] = [
       {
         id: "new-chat",
         label: "新建对话",
@@ -73,6 +236,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
+      ...(jobsAvailable ? [jobsAction] : []),
+      cwdAction,
       {
         id: "toggle-sidebar",
         label: sidebarPinned ? "收起历史侧边栏" : "固定显示历史侧边栏",
@@ -95,7 +260,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: "refresh-health",
-        label: "重新检测 Hermes 连接与 SSH 隧道状态",
+        label: "重新检测 Hermes 连接与能力状态",
         hint: connection?.ok
           ? `${connection.latencyMs ?? "-"}ms`
           : "未连通",
@@ -105,67 +270,82 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
-    ];
-
-    profiles.forEach((p) => {
-      const isCurrent = p.id === activeProfileId;
-      list.push({
+      ...(canFork ? [forkAction] : []),
+      ...profiles.map((p) => ({
         id: `profile-${p.id}`,
         label: `切换节点：${p.name}${p.hasSshTunnel ? " (SSH)" : ""}`,
-        hint: isCurrent ? "当前节点" : p.model,
+        hint: p.id === activeProfileId ? "当前节点" : p.model,
         icon: <Server className="w-4 h-4" />,
         run: () => {
-          if (!isCurrent) onSelectProfile(p.id);
+          if (p.id !== activeProfileId) onSelectProfile(p.id);
           onClose();
         },
-      });
-    });
+      })),
+      ...(currentModelOverride
+        ? [
+            {
+              id: "model-reset",
+              label: "恢复节点默认模型",
+              hint: currentModelOverride,
+              icon: <Cpu className="w-4 h-4" />,
+              run: () => {
+                onSelectModelOverride(null);
+                onClose();
+              },
+            },
+          ]
+        : []),
+    ];
 
-    // 有搜索词时先在全量会话里匹配、再截断；先截断再过滤的话，第 16 条之前的历史对话永远搜不到
-    const q = query.trim().toLowerCase();
-    threads
-      .filter((t) => !q || (t.title || "新对话").toLowerCase().includes(q))
-      .slice(0, q ? 20 : 15)
-      .forEach((t) => {
-        list.push({
-          id: `thread-${t.id}`,
-          label: `跳转对话：${t.title || "新对话"}`,
-          hint: "历史",
-          icon: <MessageSquare className="w-4 h-4" />,
-          run: () => {
-            onSelectThread(t.id);
-            onClose();
-          },
-        });
-      });
-
-    if (!q) return list;
-    return list.filter(
-      (a) =>
-        a.label.toLowerCase().includes(q) ||
-        (a.hint && a.hint.toLowerCase().includes(q))
-    );
+    return [
+      ...keep(baseList, Infinity),
+      ...keep(modelActions(models), MODEL_LIMIT),
+      ...keep(threadActions, q ? SEARCH_THREAD_LIMIT : THREAD_LIMIT),
+    ];
   }, [
+    mode,
     query,
+    slashKind,
+    canFork,
+    jobsAvailable,
+    currentWorkingDir,
+    currentModelOverride,
     sidebarPinned,
     connection,
     profiles,
     activeProfileId,
+    models,
     threads,
     onNewChat,
+    onOpenJobsSheet,
     onToggleSidebarPin,
-    onOpenConfig,
-    onRefreshHealth,
     onSelectProfile,
+    onSelectModelOverride,
     onSelectThread,
+    onForkCurrentThread,
+    onSetWorkingDir,
+    onRefreshHealth,
+    onOpenConfig,
     onClose,
   ]);
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [query]);
+  }, [query, mode]);
 
   if (!open) return null;
+
+  // 列表变短时高亮项不能停在列表外
+  const activeIndex = actions.length
+    ? Math.min(selectedIndex, actions.length - 1)
+    : 0;
+
+  const confirmCwd = () => {
+    const dir = query.trim();
+    if (!dir) return;
+    onSetWorkingDir(dir);
+    onClose();
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // 铁律：拦截 macOS 中文输入法候选词上屏回车，否则上屏时会直接执行高亮的命令
@@ -174,18 +354,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
     if (e.key === "Escape") {
       e.preventDefault();
-      onClose();
-    } else if (e.key === "ArrowDown") {
+      if (mode === "cwd") {
+        setMode("root");
+        setQuery("");
+      } else {
+        onClose();
+      }
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      setSelectedIndex((i) => (actions.length ? (i + 1) % actions.length : 0));
-    } else if (e.key === "ArrowUp") {
+      if (!actions.length) return;
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setSelectedIndex((i) => (i + step + actions.length) % actions.length);
+    } else if (mode === "cwd" && e.key === "Tab") {
       e.preventDefault();
-      setSelectedIndex((i) =>
-        actions.length ? (i - 1 + actions.length) % actions.length : 0
-      );
-    } else if (e.key === "Enter" && actions[selectedIndex]) {
-      e.preventDefault();
-      actions[selectedIndex].run();
+      confirmCwd();
+    } else if (e.key === "Enter") {
+      if (mode === "cwd") {
+        e.preventDefault();
+        confirmCwd();
+        return;
+      }
+      const action = actions[activeIndex];
+      if (action) {
+        e.preventDefault();
+        action.run();
+      }
     }
   };
 
@@ -200,60 +393,84 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         className="w-full max-w-lg rounded-2xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] overflow-hidden"
       >
         <div className="flex items-center gap-2.5 px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.08]">
-          <Search className="w-4 h-4 text-zinc-400 shrink-0" />
+          {mode === "cwd" ? (
+            <FolderOpen className="w-4 h-4 text-zinc-400 shrink-0" />
+          ) : (
+            <Search className="w-4 h-4 text-zinc-400 shrink-0" />
+          )}
           <input
             ref={inputRef}
             type="text"
+            spellCheck={false}
+            autoComplete="off"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索命令、切换节点或查找历史对话..."
+            placeholder={
+              mode === "cwd"
+                ? "输入工作目录路径，例如 ~/code/hermes"
+                : "搜索命令、切换节点或查找历史对话...（也可以敲 /cwd、/model、/jobs、/fork）"
+            }
             className="w-full bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
           />
         </div>
 
-        <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
-          {actions.length === 0 ? (
-            <div className="py-6 text-center text-xs text-zinc-400">
-              无匹配命令
+        {mode === "cwd" ? (
+          <div className="px-4 py-4 text-xs text-zinc-500 dark:text-zinc-400 space-y-1.5">
+            <div className="truncate">
+              当前：
+              <span className="font-mono selectable-text">
+                {currentWorkingDir || "跟随 Hermes 服务端的默认目录"}
+              </span>
             </div>
-          ) : (
-            actions.map((item, idx) => {
-              const active = idx === selectedIndex;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onMouseEnter={() => setSelectedIndex(idx)}
-                  onClick={item.run}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-[13px] transition-colors ${
-                    active
-                      ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
-                      : "text-zinc-700 dark:text-zinc-300"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 pr-3">
-                    <span className="opacity-75 shrink-0">{item.icon}</span>
-                    <span className="truncate">{item.label}</span>
-                  </div>
-                  {item.hint && (
-                    <span
-                      className={`text-[11px] font-mono shrink-0 ${
-                        active
-                          ? "text-zinc-300 dark:text-zinc-600"
-                          : "text-zinc-400 dark:text-zinc-500"
-                      }`}
-                    >
-                      {item.hint}
-                    </span>
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
+            <div>
+              之后这个对话里的终端命令和相对路径操作都会落在该目录下；~/ 指家目录。
+            </div>
+          </div>
+        ) : (
+          <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
+            {actions.length === 0 ? (
+              <div className="py-6 text-center text-xs text-zinc-400">
+                无匹配命令
+              </div>
+            ) : (
+              actions.map((item, idx) => {
+                const active = idx === activeIndex;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseEnter={() => setSelectedIndex(idx)}
+                    onClick={item.run}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-[13px] transition-colors ${
+                      active
+                        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                        : "text-zinc-700 dark:text-zinc-300"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 pr-3">
+                      <span className="opacity-75 shrink-0">{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
+                    </div>
+                    {item.hint && (
+                      <span
+                        className={`text-[11px] font-mono shrink-0 max-w-[40%] truncate ${
+                          active
+                            ? "text-zinc-300 dark:text-zinc-600"
+                            : "text-zinc-400 dark:text-zinc-500"
+                        }`}
+                      >
+                        {item.hint}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
 
         {/* 底部内聚诊断栏：平时零打扰，按需一眼看清节点健康度 */}
-        <div className="px-4 py-2 border-t border-black/[0.05] dark:border-white/[0.07] bg-black/[0.015] dark:bg-white/[0.02] flex items-center justify-between text-[11px] text-zinc-400">
+        <div className="px-4 py-2 border-t border-black/[0.05] dark:border-white/[0.07] bg-black/[0.015] dark:bg-white/[0.02] flex items-center justify-between gap-3 text-[11px] text-zinc-400">
           <span className="truncate">
             {connection?.ok
               ? `● 已连接 · ${connection.activeModel}${
@@ -263,7 +480,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 }`
               : `● 未连接 · ${connection?.error || "请检查 Hermes API Server"}`}
           </span>
-          <span className="font-mono text-[10px] shrink-0">↑↓ 选择 · ↵ 执行</span>
+          <span className="font-mono text-[10px] shrink-0">
+            {mode === "cwd" ? "↵ 保存 · Esc 返回" : "↑↓ 选择 · ↵ 执行"}
+          </span>
         </div>
       </div>
     </div>
