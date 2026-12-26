@@ -1,15 +1,29 @@
 import React, { useState } from "react";
-import { Check, Copy, AlertCircle } from "lucide-react";
-import { ChatMessage } from "../types";
+import {
+  Check,
+  Copy,
+  AlertCircle,
+  GitBranch,
+  FastForward,
+  FileText,
+} from "lucide-react";
+import { ChatMessage, PendingApproval } from "../types";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { ApprovalBanner } from "./ApprovalBanner";
 
 interface MessageItemProps {
   message: ChatMessage;
+  onDecideApproval?: (
+    approval: PendingApproval,
+    choice: "once" | "session" | "always" | "deny"
+  ) => void;
+  onForkFromHere?: (messageId: string) => void;
+  onContinueIncomplete?: () => void;
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message }) => {
+  ({ message, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
     const [copied, setCopied] = useState(false);
 
     const handleCopy = async () => {
@@ -20,10 +34,37 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
     if (message.role === "user") {
       return (
-        <div className="flex justify-end py-2.5">
-          <div className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words selectable-text">
-            {message.content}
-          </div>
+        <div className="flex flex-col items-end py-2.5 gap-1.5">
+          {message.images && message.images.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
+              {message.images.map((src, idx) => (
+                <img
+                  key={idx}
+                  src={src}
+                  alt="attachment"
+                  className="max-h-36 rounded-xl border border-black/[0.08] dark:border-white/[0.1] object-cover"
+                />
+              ))}
+            </div>
+          )}
+          {message.attachedFiles && message.attachedFiles.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1 max-w-[80%]">
+              {message.attachedFiles.map((fname, idx) => (
+                <span
+                  key={idx}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[11px] font-mono text-zinc-500 dark:text-zinc-400"
+                >
+                  <FileText className="w-3 h-3" />
+                  {fname}
+                </span>
+              ))}
+            </div>
+          )}
+          {message.content && (
+            <div className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words selectable-text">
+              {message.content}
+            </div>
+          )}
         </div>
       );
     }
@@ -37,16 +78,41 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         <ExecutionTrace
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}
+          steeredNotes={message.steeredNotes}
+          usage={message.usage}
+          approval={message.pendingApproval}
           isStreaming={message.status === "streaming"}
         />
 
+        {message.pendingApproval && onDecideApproval && (
+          <ApprovalBanner
+            approval={message.pendingApproval}
+            onDecide={onDecideApproval}
+          />
+        )}
+
         {message.content ? (
           <MarkdownRenderer content={message.content} />
-        ) : message.status === "streaming" && !hasTrace ? (
+        ) : message.status === "streaming" &&
+          !hasTrace &&
+          !message.pendingApproval ? (
           <div className="flex items-center gap-1.5 py-1 text-xs text-zinc-400">
             <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" />
           </div>
         ) : null}
+
+        {message.status === "incomplete" && onContinueIncomplete && (
+          <div className="mt-2.5">
+            <button
+              type="button"
+              onClick={onContinueIncomplete}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
+            >
+              <FastForward className="w-3.5 h-3.5" />
+              <span>已达单轮最大步数上限 · 点击继续执行</span>
+            </button>
+          </div>
+        )}
 
         {message.status === "error" && message.errorMessage && (
           <div className="mt-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs flex items-start gap-2 selectable-text">
@@ -56,7 +122,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         )}
 
         {message.content && message.status !== "streaming" && (
-          <div className="mt-1 h-5 flex items-center opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="mt-1 h-5 flex items-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity select-none">
             <button
               type="button"
               onClick={handleCopy}
@@ -74,6 +140,18 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
                 </>
               )}
             </button>
+
+            {onForkFromHere && (
+              <button
+                type="button"
+                onClick={() => onForkFromHere(message.id)}
+                title="从此处派生新对话分支 (/branch)"
+                className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+              >
+                <GitBranch className="w-3 h-3" />
+                <span>分支</span>
+              </button>
+            )}
           </div>
         )}
       </div>

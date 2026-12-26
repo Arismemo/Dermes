@@ -5,7 +5,10 @@ interface ComposerProps {
   centered: boolean;
   familiarLevel: number;
   isStreaming: boolean;
+  /** 当前节点支持运行中插话时，生成期间输入的文字可以发给正在跑的任务 */
+  canSteer: boolean;
   onSend: (text: string) => void;
+  onSteer: (text: string) => void;
   onCancel: () => void;
   onOpenCommandPalette: () => void;
 }
@@ -14,7 +17,9 @@ export const Composer: React.FC<ComposerProps> = ({
   centered,
   familiarLevel,
   isStreaming,
+  canSteer,
   onSend,
+  onSteer,
   onCancel,
   onOpenCommandPalette,
 }) => {
@@ -34,7 +39,13 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const submit = () => {
     const trimmed = input.trim();
-    if (!trimmed || isStreaming) return;
+    if (!trimmed) return;
+    if (isStreaming) {
+      if (!canSteer) return;
+      onSteer(trimmed);
+      setInput("");
+      return;
+    }
     onSend(trimmed);
     setInput("");
   };
@@ -59,9 +70,6 @@ export const Composer: React.FC<ComposerProps> = ({
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
-    } else if (e.key === "Escape" && isStreaming) {
-      e.preventDefault();
-      onCancel();
     }
   };
 
@@ -70,6 +78,15 @@ export const Composer: React.FC<ComposerProps> = ({
     familiarLevel >= 3
       ? "发消息给 Hermes... (输入 / 或按 ⌘K 唤出命令)"
       : "发消息给 Hermes...";
+
+  // 生成期间：能插话的节点保留输入，敲了字按钮就变成插话；不能插话的节点只给停止按钮
+  const steerMode = isStreaming && canSteer;
+  const showStop = isStreaming && !(steerMode && input.trim());
+  const buttonTitle = showStop
+    ? "停止生成 (Esc)"
+    : steerMode
+      ? "插话给正在运行的任务 (Enter)"
+      : "发送 (Enter)";
 
   return (
     <div className={centered ? "w-full max-w-xl mx-auto px-6" : "shrink-0 px-6 pb-5 pt-1.5"}>
@@ -81,15 +98,16 @@ export const Composer: React.FC<ComposerProps> = ({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={placeholder}
-            className="flex-1 max-h-[180px] resize-none bg-transparent text-[14.5px] leading-6 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none selectable-text"
+            disabled={isStreaming && !canSteer}
+            placeholder={steerMode ? "补充一句要求，Enter 插话给正在运行的任务..." : placeholder}
+            className="flex-1 max-h-[180px] resize-none bg-transparent text-[14.5px] leading-6 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none selectable-text disabled:opacity-60"
           />
 
-          {isStreaming ? (
+          {showStop ? (
             <button
               type="button"
               onClick={onCancel}
-              title="停止生成 (Esc)"
+              title={buttonTitle}
               className="w-7 h-7 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex items-center justify-center shrink-0 hover:opacity-90 transition-opacity"
             >
               <Square className="w-3 h-3 fill-current" />
@@ -99,8 +117,12 @@ export const Composer: React.FC<ComposerProps> = ({
               type="button"
               onClick={submit}
               disabled={!input.trim()}
-              title="发送 (Enter)"
-              className="w-7 h-7 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 flex items-center justify-center shrink-0 disabled:opacity-20 transition-opacity"
+              title={buttonTitle}
+              className={`w-7 h-7 rounded-xl text-white flex items-center justify-center shrink-0 disabled:opacity-20 transition-colors ${
+                steerMode
+                  ? "bg-amber-500 hover:bg-amber-600"
+                  : "bg-zinc-900 dark:bg-zinc-100 dark:text-zinc-900 hover:opacity-90"
+              }`}
             >
               <ArrowUp className="w-3.5 h-3.5" />
             </button>

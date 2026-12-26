@@ -1,11 +1,33 @@
 import React, { useState } from "react";
-import { ChevronRight, Check, Loader2, Terminal } from "lucide-react";
-import { ToolCallItem } from "../types";
+import { ChevronRight, Check, Loader2, Terminal, X } from "lucide-react";
+import { PendingApproval, TokenUsage, ToolCallItem } from "../types";
 
 interface ExecutionTraceProps {
   reasoning?: string;
   toolCalls?: ToolCallItem[];
+  steeredNotes?: string[];
+  usage?: TokenUsage;
+  approval?: PendingApproval;
   isStreaming: boolean;
+}
+
+/** 审批卡片收起后留在轨迹里的一行字 */
+function describeDecision(choice: string): string {
+  switch (choice) {
+    case "once":
+      return "已允许一次";
+    case "session":
+      return "本会话已允许";
+    case "always":
+      return "已始终允许";
+    case "deny":
+      return "已拒绝";
+    case "aborted":
+    case "cancelled":
+      return "随任务中断，未执行";
+    default:
+      return `审批已处理（${choice}）`;
+  }
 }
 
 function summarizeArgs(rawArgs: string): string {
@@ -32,18 +54,24 @@ function summarizeArgs(rawArgs: string): string {
 export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   reasoning,
   toolCalls,
+  steeredNotes,
+  usage,
+  approval,
   isStreaming,
 }) => {
-  // L2 开关：是否展开步骤清单
   const [listOpen, setListOpen] = useState(false);
-  // L3 开关：记录具体哪一个 tool callId 被点开查看原始 Input/Output
   const [expandedToolIds, setExpandedToolIds] = useState<
     Record<string, boolean>
   >({});
 
   const tools = toolCalls || [];
+  const steers = steeredNotes || [];
   const hasReasoning = Boolean(reasoning && reasoning.trim().length > 0);
-  if (!hasReasoning && tools.length === 0) {
+  // 审批有了结论、卡片收起之后，结论留在这里
+  const decision = approval?.resolvedChoice
+    ? describeDecision(approval.resolvedChoice)
+    : "";
+  if (!hasReasoning && tools.length === 0 && steers.length === 0 && !decision && !usage) {
     return null;
   }
 
@@ -53,7 +81,6 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     setExpandedToolIds((prev) => ({ ...prev, [callId]: !prev[callId] }));
   };
 
-  // 构建 L1 单行极简文案
   let summaryLabel = "";
   if (runningTool) {
     const argPreview = summarizeArgs(runningTool.arguments);
@@ -66,8 +93,12 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     summaryLabel = `已完成思考与 ${tools.length} 项操作`;
   } else if (tools.length > 0) {
     summaryLabel = `已执行 ${tools.length} 项操作`;
-  } else {
+  } else if (hasReasoning) {
     summaryLabel = "思考过程";
+  } else if (decision) {
+    summaryLabel = "审批记录";
+  } else {
+    summaryLabel = "执行记录";
   }
 
   const isActivelyWorking =
@@ -75,7 +106,6 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
 
   return (
     <div className="mb-2 select-none">
-      {/* L1：无边框极简微字触发器 */}
       <button
         type="button"
         onClick={() => setListOpen((v) => !v)}
@@ -93,7 +123,6 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
         <span className="truncate font-mono text-[11.5px]">{summaryLabel}</span>
       </button>
 
-      {/* L2：一阶展开——轻量时间线清单 */}
       {listOpen && (
         <div className="mt-1.5 ml-1.5 pl-3 border-l border-black/[0.08] dark:border-white/[0.1] space-y-1.5">
           {hasReasoning && (
@@ -101,6 +130,15 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
               {reasoning}
             </div>
           )}
+
+          {steers.map((note, idx) => (
+            <div
+              key={idx}
+              className="text-[11px] font-mono text-amber-600 dark:text-amber-400"
+            >
+              ↳ 插话纠偏：{note}
+            </div>
+          ))}
 
           {tools.map((tool) => {
             const detailOpen = Boolean(expandedToolIds[tool.callId]);
@@ -133,7 +171,6 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
                   />
                 </button>
 
-                {/* L3：二阶展开——原始 JSON 参数与标准输出 */}
                 {detailOpen && (
                   <div className="mt-1 mb-1.5 rounded-lg border border-black/[0.06] dark:border-white/[0.08] bg-zinc-50/80 dark:bg-black/25 px-3 py-2 space-y-2 selectable-text">
                     {tool.arguments && (
@@ -161,6 +198,30 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
               </div>
             );
           })}
+
+          {decision && (
+            <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+              {approval?.resolvedChoice === "deny" ? (
+                <X className="w-3 h-3 text-rose-500 shrink-0" />
+              ) : (
+                <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+              )}
+              <span className="shrink-0">
+                {decision}：{approval?.toolName}
+              </span>
+              {approval?.commandPreview && (
+                <span className="font-mono text-zinc-400 dark:text-zinc-500 truncate">
+                  · {approval.commandPreview}
+                </span>
+              )}
+            </div>
+          )}
+
+          {usage && (
+            <div className="pt-0.5 font-mono text-[10.5px] text-zinc-400">
+              Tokens: {usage.inputTokens} in · {usage.outputTokens} out
+            </div>
+          )}
         </div>
       )}
     </div>
