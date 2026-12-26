@@ -86,11 +86,21 @@ fn default_config() -> AppConfig {
 }
 
 /// 去掉 `base_url` 末尾多余的 `/` 和误填的 `/v1`，否则请求路径会拼成 `/v1/v1/responses`。
+/// 两种结尾可能交错出现（`//v1/`），所以要循环剥离到不再变化为止。
+/// 只动结尾：`/p/coder` 这类多代理路由前缀和 `/v1beta` 这类真实路径都原样保留。
 fn normalize_base_url(raw: &str) -> String {
-    raw.trim()
-        .trim_end_matches('/')
-        .trim_end_matches("/v1")
-        .to_string()
+    let mut s = raw.trim();
+    loop {
+        if let Some(stripped) = s.strip_suffix('/') {
+            s = stripped;
+        } else if let Some(stripped) = s.strip_suffix("/v1") {
+            // 仅当 /v1 后面已经没有其他字符（不是 /v1beta）时剥离
+            s = stripped;
+        } else {
+            break;
+        }
+    }
+    s.to_string()
 }
 
 pub fn load_or_init_config() -> Result<AppConfig, String> {
@@ -246,6 +256,29 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(normalize_base_url(input), expected, "input: {input:?}");
         }
+    }
+
+    #[test]
+    fn normalize_base_url_loops_over_interleaved_suffixes_and_keeps_agent_prefix() {
+        let cases = [
+            // 斜杠和 /v1 交错：旧实现剥完一轮后残留一个 /
+            ("http://127.0.0.1:8642//v1/", "http://127.0.0.1:8642"),
+            ("http://127.0.0.1:8642/v1//", "http://127.0.0.1:8642"),
+            ("http://127.0.0.1:8642/v1/v1/", "http://127.0.0.1:8642"),
+            ("http://127.0.0.1:8642//", "http://127.0.0.1:8642"),
+            (" http://127.0.0.1:8642/v1/ \n", "http://127.0.0.1:8642"),
+            // 多代理路由前缀 /p/<agent> 属于路径的一部分，不能被当成 /v1 一起剥掉
+            ("http://127.0.0.1:8642/p/coder/v1/", "http://127.0.0.1:8642/p/coder"),
+            ("http://127.0.0.1:8642/p/coder", "http://127.0.0.1:8642/p/coder"),
+            ("https://hermes.example.com/p/coder//v1///", "https://hermes.example.com/p/coder"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(normalize_base_url(input), expected, "input: {input:?}");
+        }
+
+        // 清洗结果直接用于拼接请求路径
+        let base = normalize_base_url("http://127.0.0.1:8642/p/coder/v1/");
+        assert_eq!(format!("{base}/v1/responses"), "http://127.0.0.1:8642/p/coder/v1/responses");
     }
 
     #[test]

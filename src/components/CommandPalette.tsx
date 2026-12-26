@@ -121,20 +121,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     });
 
-    threads.slice(0, 15).forEach((t) => {
-      list.push({
-        id: `thread-${t.id}`,
-        label: `跳转对话：${t.title || "新对话"}`,
-        hint: "历史",
-        icon: <MessageSquare className="w-4 h-4" />,
-        run: () => {
-          onSelectThread(t.id);
-          onClose();
-        },
-      });
-    });
-
+    // 有搜索词时先在全量会话里匹配、再截断；先截断再过滤的话，第 16 条之前的历史对话永远搜不到
     const q = query.trim().toLowerCase();
+    threads
+      .filter((t) => !q || (t.title || "新对话").toLowerCase().includes(q))
+      .slice(0, q ? 20 : 15)
+      .forEach((t) => {
+        list.push({
+          id: `thread-${t.id}`,
+          label: `跳转对话：${t.title || "新对话"}`,
+          hint: "历史",
+          icon: <MessageSquare className="w-4 h-4" />,
+          run: () => {
+            onSelectThread(t.id);
+            onClose();
+          },
+        });
+      });
+
     if (!q) return list;
     return list.filter(
       (a) =>
@@ -164,6 +168,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   if (!open) return null;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // 铁律：拦截 macOS 中文输入法候选词上屏回车，否则上屏时会直接执行高亮的命令
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();

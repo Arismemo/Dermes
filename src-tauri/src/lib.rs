@@ -22,19 +22,9 @@ pub struct AppState {
     active_streams: Mutex<HashMap<String, tokio::task::AbortHandle>>,
 }
 
-/// 取当前激活的节点。内存里对不上时（刚启动、或用户改过配置）从磁盘热加载一次。
+/// 每次调用都从磁盘读最新的 `config.toml`。用户在外部改了密钥、隧道或新增节点，
+/// 切回窗口后的下一次调用就要生效，所以这里不再信任内存里的旧配置。
 async fn active_profile(state: &AppState) -> Result<ProfileConfig, String> {
-    {
-        let config = state.config.lock().await;
-        if let Some(profile) = config
-            .profiles
-            .iter()
-            .find(|profile| profile.id == config.active_profile)
-        {
-            return Ok(profile.clone());
-        }
-    }
-
     let fresh = config::load_or_init_config()?;
     let profile = fresh
         .profiles
@@ -106,21 +96,31 @@ async fn send_message(
     previous_response_id: Option<String>,
     on_event: Channel<StreamEvent>,
 ) -> Result<(), String> {
-    let profile = active_profile(&state).await?;
-    state
-        .tunnel
-        .lock()
-        .await
-        .ensure_tunnel(&profile.id, profile.ssh_tunnel.as_deref(), &profile.base_url)
-        .await?;
+    let app = state.inner().clone();
+    let profile = active_profile(&app).await?;
 
-    let handle = tokio::spawn(hermes::stream_hermes_response(
-        state.http_client.clone(),
-        profile,
-        prompt,
-        previous_response_id,
-        on_event,
-    ));
+    // SSH 握手最长要等 4.5s。这段等待放进任务里做，句柄先登记：
+    // 期间按 Esc 才能立刻取消，而不是等隧道起来之后才开始生成、又拦不住。
+    let handle = tokio::spawn({
+        let client = app.http_client.clone();
+        let task_state = app.clone();
+        async move {
+            task_state
+                .tunnel
+                .lock()
+                .await
+                .ensure_tunnel(&profile.id, profile.ssh_tunnel.as_deref(), &profile.base_url)
+                .await?;
+            hermes::stream_hermes_response(
+                client,
+                profile,
+                prompt,
+                previous_response_id,
+                on_event,
+            )
+            .await
+        }
+    });
     state
         .active_streams
         .lock()
@@ -161,6 +161,34 @@ fn open_config_in_editor() -> Result<(), String> {
     Ok(())
 }
 
+/// 用系统默认浏览器打开回答里的外链。WKWebView 不会自己处理 `<a target="_blank">`，
+/// 只放行 http/https，`file:`、`javascript:` 之类的协议一律拒绝。
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持 http/https 链接".into());
+    }
+    std::process::Command::new("open")
+        .arg(&url)
+        .spawn()
+        .map_err(|err| format!("无法打开链接: {}", err))?;
+    Ok(())
+}
+
+/// 给测试进程分配互不相同的本地端口，供 mock 服务和"无人监听的端口"场景使用。
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// 不做"先绑定探测再释放"：同一个端口刚 drop 监听就立刻再绑定会偶发 EADDRINUSE。
+    /// 按 pid 和序号错开，并行跑的测试以及同时启动的多个测试进程之间都不会撞号。
+    pub(crate) fn unique_port() -> u16 {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = (SEQ.fetch_add(1, Ordering::Relaxed) % 200) as u32;
+        (20_000 + (std::process::id() % 100) * 200 + seq) as u16
+    }
+}
+
 fn new_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .tcp_keepalive(Duration::from_secs(30))
@@ -188,7 +216,8 @@ pub fn run() {
             switch_profile,
             send_message,
             cancel_stream,
-            open_config_in_editor
+            open_config_in_editor,
+            open_external_url
         ])
         .setup(|app| {
             // macOS 原生毛玻璃材质，配合窗口的 transparent 配置生效
@@ -207,9 +236,15 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let RunEvent::Exit = event {
-                // 同步收掉 SSH 隧道子进程，不给系统留孤儿进程
+                // 先掐断所有还在跑的响应流：它们可能正占着隧道，直接等隧道锁会卡住退出
                 let state = app.state::<Arc<AppState>>();
                 tauri::async_runtime::block_on(async {
+                    let handles: Vec<_> =
+                        state.active_streams.lock().await.drain().map(|(_, h)| h).collect();
+                    for handle in handles {
+                        handle.abort();
+                    }
+                    // 再同步收掉 SSH 隧道子进程，不给系统留孤儿进程
                     state.tunnel.lock().await.stop().await;
                 });
             }

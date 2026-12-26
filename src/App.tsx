@@ -15,11 +15,37 @@ import { Composer } from "./components/Composer";
 import { CommandPalette } from "./components/CommandPalette";
 
 const STORAGE_KEY = "hermes_lite_threads_v2";
+// 空闲时写盘的防抖时间
+const PERSIST_DEBOUNCE_MS = 400;
+
+// 上次异常退出时正在生成的消息会带着 streaming 状态留在磁盘上，重新打开后永远转圈。
+// 启动时统一收尾：流式中的消息标记为已中断，仍在运行的工具标记为完成；结构不对的条目直接丢掉。
+function sanitizeStoredThreads(raw: unknown): ChatThread[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as ChatThread[])
+    .filter((t) => t && typeof t === "object" && Array.isArray(t.messages))
+    .map((t) => ({
+      ...t,
+      messages: (t.messages as ChatMessage[])
+        .filter((m) => m && typeof m === "object")
+        .map((m) => ({
+          ...m,
+          status: m.status === "streaming" ? ("cancelled" as const) : m.status,
+          toolCalls: Array.isArray(m.toolCalls)
+            ? m.toolCalls
+                .filter((c) => c && typeof c === "object")
+                .map((c) =>
+                  c.status === "running" ? { ...c, status: "done" as const } : c
+                )
+            : m.toolCalls,
+        })),
+    }));
+}
 
 function loadStoredThreads(): ChatThread[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    return raw ? sanitizeStoredThreads(JSON.parse(raw)) : [];
   } catch {
     return [];
   }
@@ -43,17 +69,47 @@ export const App: React.FC = () => {
   const pendingTextRef = useRef("");
   const pendingReasoningRef = useRef("");
   const rafIdRef = useRef<number | null>(null);
+  // 已被取消的请求：之后到达的残余事件一律丢弃，不能把"已取消"的状态再改回去
+  const cancelledReqIdRef = useRef<string | null>(null);
+  // 流进行期间不写 localStorage；流一结束立即写一次，其余时候空闲 400ms 防抖写
+  const streamingRef = useRef(false);
+  const streamJustEndedRef = useRef(false);
+  const threadsRef = useRef(threads);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(threads));
-    } catch {
-      // 忽略超限写入错误
-    }
+    threadsRef.current = threads;
   }, [threads]);
 
-  const refreshHealth = useCallback(async () => {
-    setCheckingHealth(true);
+  useEffect(() => {
+    if (streamingRef.current) return;
+    const delay = streamJustEndedRef.current ? 0 : PERSIST_DEBOUNCE_MS;
+    streamJustEndedRef.current = false;
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(threads));
+      } catch {
+        // 忽略超限写入错误
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [threads]);
+
+  // 关窗前来不及触发的防抖写入在这里补上
+  useEffect(() => {
+    const persist = () => {
+      if (streamingRef.current) return;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(threadsRef.current));
+      } catch {
+        // 忽略超限写入错误
+      }
+    };
+    window.addEventListener("pagehide", persist);
+    return () => window.removeEventListener("pagehide", persist);
+  }, []);
+
+  const refreshHealth = useCallback(async (silent = false) => {
+    if (!silent) setCheckingHealth(true);
     try {
       const boot = await invoke<BootstrapState>("get_bootstrap_state");
       setProfiles(boot.profiles);
@@ -68,12 +124,23 @@ export const App: React.FC = () => {
         error: String(err),
       });
     } finally {
-      setCheckingHealth(false);
+      if (!silent) setCheckingHealth(false);
     }
   }, []);
 
   useEffect(() => {
     refreshHealth();
+  }, [refreshHealth]);
+
+  // 切回窗口时静默重读配置并刷新连接状态：config.toml 可能刚在外部改过。
+  // 不动 checkingHealth，顶栏的错误胶囊不会在刷新期间闪一下。
+  useEffect(() => {
+    const onFocus = () => {
+      if (streamingRef.current) return;
+      void refreshHealth(true);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [refreshHealth]);
 
   const handleSelectProfile = async (profileId: string) => {
@@ -118,13 +185,33 @@ export const App: React.FC = () => {
   const handleCancelStream = useCallback(async () => {
     if (!activeRequestId) return;
     const reqId = activeRequestId;
+    // 先记下这次取消，残余事件从此失效
+    cancelledReqIdRef.current = reqId;
     setActiveRequestId(null);
+    streamingRef.current = false;
+    streamJustEndedRef.current = true;
+    // 没来得及渲染的增量帧一并作废，否则下一帧会把已取消的消息继续往下写
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    pendingTextRef.current = "";
+    pendingReasoningRef.current = "";
     await invoke("cancel_stream", { requestId: reqId });
     setThreads((prev) =>
       prev.map((t) => ({
         ...t,
         messages: t.messages.map((m) =>
-          m.status === "streaming" ? { ...m, status: "cancelled" } : m
+          m.status === "streaming"
+            ? {
+                ...m,
+                status: "cancelled" as const,
+                toolCalls: (m.toolCalls || []).map((c) => ({
+                  ...c,
+                  status: "done" as const,
+                })),
+              }
+            : m
         ),
       }))
     );
@@ -220,6 +307,8 @@ export const App: React.FC = () => {
 
     const requestId = `req_${now}`;
     setActiveRequestId(requestId);
+    streamingRef.current = true;
+    cancelledReqIdRef.current = null;
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
 
@@ -258,13 +347,24 @@ export const App: React.FC = () => {
 
     const onEvent = new Channel<StreamEvent>();
     onEvent.onmessage = (ev) => {
+      // 取消之后才姗姗来迟的事件直接丢弃
+      if (cancelledReqIdRef.current === requestId) return;
       switch (ev.type) {
         case "started": {
+          // 只记在消息上。thread.lastResponseId 要等 completed 才提交：
+          // 中途按 Esc 或断网时服务端没有落库，拿半截的 response id 续聊会报 400/404。
           setThreads((prev) =>
             prev.map((t) =>
-              t.id === targetThreadId && ev.responseId
-                ? { ...t, lastResponseId: ev.responseId }
-                : t
+              t.id !== targetThreadId
+                ? t
+                : {
+                    ...t,
+                    messages: t.messages.map((m) =>
+                      m.id === assistantMsgId && ev.responseId
+                        ? { ...m, responseId: ev.responseId }
+                        : m
+                    ),
+                  }
             )
           );
           break;
@@ -354,6 +454,8 @@ export const App: React.FC = () => {
         case "completed": {
           flushPendingDeltas();
           setActiveRequestId(null);
+          streamingRef.current = false;
+          streamJustEndedRef.current = true;
           setThreads((prev) =>
             prev.map((t) => {
               if (t.id !== targetThreadId) return t;
@@ -381,6 +483,8 @@ export const App: React.FC = () => {
         case "error": {
           flushPendingDeltas();
           setActiveRequestId(null);
+          streamingRef.current = false;
+          streamJustEndedRef.current = true;
           setThreads((prev) =>
             prev.map((t) => {
               if (t.id !== targetThreadId) return t;
@@ -407,8 +511,12 @@ export const App: React.FC = () => {
         onEvent,
       });
     } catch (err) {
+      // 用户主动取消不算出错
+      if (cancelledReqIdRef.current === requestId) return;
       flushPendingDeltas();
       setActiveRequestId(null);
+      streamingRef.current = false;
+      streamJustEndedRef.current = true;
       setThreads((prev) =>
         prev.map((t) => {
           if (t.id !== targetThreadId) return t;
