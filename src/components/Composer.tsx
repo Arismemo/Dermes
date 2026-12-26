@@ -37,6 +37,7 @@ export interface ComposerProps {
   onCancel: () => void;
   onNotify: (text: string) => void;
   onOpenCommandPalette: (query: string) => void;
+  onOpenJobsSheet: () => void;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
   onSetModelOverride: (id: string | null) => void;
@@ -61,6 +62,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onCancel,
   onNotify,
   onOpenCommandPalette,
+  onOpenJobsSheet,
   onForkCurrentThread,
   onSetWorkingDir,
   onSetModelOverride,
@@ -198,6 +200,9 @@ export const Composer: React.FC<ComposerProps> = ({
     switch (command.kind) {
       case "palette":
         onOpenCommandPalette("");
+        break;
+      case "jobs":
+        onOpenJobsSheet();
         break;
       case "model":
         onOpenCommandPalette("模型");

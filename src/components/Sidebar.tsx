@@ -32,7 +32,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       onMouseLeave={isFloating ? onMouseLeaveFloating : undefined}
       className={containerClass}
     >
-      {/* 顶部栏：常驻模式避让红绿灯，悬停抽屉模式紧凑排布 */}
       <div
         data-tauri-drag-region={!isFloating ? true : undefined}
         className={`flex items-center justify-between px-3 ${
@@ -56,10 +55,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* 纯净历史列表 */}
       <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5">
         {threads.map((thread) => {
           const active = thread.id === activeThreadId;
+          const badge =
+            thread.source && thread.source !== "local" && thread.source !== "api"
+              ? thread.source.toUpperCase().slice(0, 4)
+              : null;
+
           return (
             <div
               key={thread.id}
@@ -70,7 +73,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : "text-zinc-600 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
               }`}
             >
-              <span className="truncate pr-1">{thread.title || "新对话"}</span>
+              <div className="flex items-center gap-1.5 min-w-0 pr-1">
+                <span className="truncate">{thread.title || "新对话"}</span>
+                {badge && (
+                  <span className="text-[9px] px-1 py-0.2 rounded bg-black/[0.05] dark:bg-white/[0.08] text-zinc-400 font-mono shrink-0">
+                    {badge}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={(e) => {

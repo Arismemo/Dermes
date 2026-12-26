@@ -2,12 +2,14 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import {
   BootstrapState,
-  ComposerAttachment,
   ChatMessage,
   ChatThread,
+  ComposerAttachment,
   ConnectionStatus,
   PendingApproval,
   ProfilePublic,
+  RemoteMessageItem,
+  RemoteSessionSummary,
   StreamEvent,
   WorkspaceCatalog,
 } from "./types";
@@ -27,11 +29,42 @@ import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
 import { Composer, type ComposerProps } from "./components/Composer";
 import { CommandPalette } from "./components/CommandPalette";
+import { JobsSheet } from "./components/JobsSheet";
 
 const STORAGE_KEY = "hermes_lite_threads_v2";
+// 在本地移除过、不再列出来的服务端会话
+const HIDDEN_SESSIONS_KEY = "hermes_lite_hidden_sessions_v1";
 // 空闲时写盘的防抖时间
 const PERSIST_DEBOUNCE_MS = 400;
 const TOAST_MS = 2400;
+// 从服务端会话列表点开的对话，id 用这个前缀
+const REMOTE_THREAD_PREFIX = "remote:";
+
+// 服务端会话来源的短标。侧栏里标题旁边只放得下两三个字母
+const SOURCE_LABELS: Record<string, string> = {
+  cli: "CLI",
+  tui: "CLI",
+  terminal: "CLI",
+  local: "CLI",
+  telegram: "TG",
+  cron: "CRON",
+  slack: "SLACK",
+  feishu: "FS",
+  lark: "FS",
+  discord: "DC",
+  whatsapp: "WA",
+  signal: "SG",
+  email: "MAIL",
+  web: "WEB",
+  desktop: "DESK",
+  api: "api",
+  api_server: "api",
+};
+
+function sourceLabel(source: string): string {
+  const key = source.trim().toLowerCase();
+  return SOURCE_LABELS[key] ?? key.slice(0, 4).toUpperCase();
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -41,6 +74,18 @@ function loadStoredThreads(): ChatThread[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     return raw ? sanitizeStoredThreads(JSON.parse(raw)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadHiddenSessions(): string[] {
+  try {
+    const raw = localStorage.getItem(HIDDEN_SESSIONS_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string")
+      : [];
   } catch {
     return [];
   }
@@ -68,6 +113,31 @@ function persistThreads(list: ChatThread[]) {
   }
 }
 
+/**
+ * 只是服务端会话的镜像：里面的消息全是从服务端读回来的，
+ * 用户没有在桌面端往里说过话。
+ */
+function isMirrorThread(thread: ChatThread): boolean {
+  return thread.messages.every((message) => message.id.startsWith("rm_"));
+}
+
+function remoteStubOf(
+  session: RemoteSessionSummary,
+  profileId: string
+): ChatThread {
+  return {
+    id: `${REMOTE_THREAD_PREFIX}${session.id}`,
+    title: session.title || "新对话",
+    profileId,
+    sessionKey: sessionKeyOf(`remote-${session.id}`),
+    remoteSessionId: session.id,
+    source: sourceLabel(session.source),
+    lastResponseId: null,
+    messages: [],
+    updatedAt: session.updatedAtMs || 0,
+  };
+}
+
 /** 焦点在一个有内容的输入框里时，字母键是在打字，不能当成审批快捷键 */
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -87,7 +157,7 @@ function approvalChoiceForKey(key: string): ApprovalChoice | null {
   return null;
 }
 
-/** 总是拿到最新一次渲染的值，给只注册一次的全局事件监听用 */
+/** 总是拿到最新一次渲染的值，给只注册一次的事件回调和异步流程用 */
 function useLatest<T>(value: T) {
   const ref = useRef(value);
   useEffect(() => {
@@ -96,18 +166,13 @@ function useLatest<T>(value: T) {
   return ref;
 }
 
-function appendSteer(message: ChatMessage, note: string): ChatMessage {
-  return {
-    ...message,
-    steeredNotes: [...(message.steeredNotes || []), note],
-  };
-}
-
 export const App: React.FC = () => {
   // 默认不展开常驻侧边栏，保证首屏极致纯净
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const [sidebarPeekOpen, setSidebarPeekOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [jobsOpen, setJobsOpen] = useState(false);
 
   const [profiles, setProfiles] = useState<ProfilePublic[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string>("local");
@@ -118,8 +183,15 @@ export const App: React.FC = () => {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
   // 技能、模型、服务端会话三份目录。拉不到就是空的，不影响连接状态
   const [catalog, setCatalog] = useState<WorkspaceCatalog | null>(null);
+  // 在本地移除过的服务端会话，不再混进列表
+  const [hiddenRemoteIds, setHiddenRemoteIds] = useState<string[]>(
+    loadHiddenSessions
+  );
+  // 正在读取历史的服务端会话
+  const [loadingRemoteIds, setLoadingRemoteIds] = useState<string[]>([]);
   // 还没有对话时先记着工作目录和模型，等第一条消息建出对话再落到对话上
   const [draftWorkingDir, setDraftWorkingDir] = useState<string | null>(null);
   const [draftModelOverride, setDraftModelOverride] = useState<string | null>(
@@ -142,6 +214,11 @@ export const App: React.FC = () => {
   const pendingApprovalRef = useRef<PendingApproval | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const catalogSeqRef = useRef(0);
+  // 上次看到每个服务端会话有多少条消息，用来发现别的平台上又往前聊过的会话
+  const sessionCountsRef = useRef(new Map<string, number>());
+
+  const activeProfileIdRef = useLatest(activeProfileId);
+  const catalogRef = useLatest(catalog);
 
   useEffect(() => {
     threadsRef.current = threads;
@@ -152,6 +229,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     activeThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HIDDEN_SESSIONS_KEY, JSON.stringify(hiddenRemoteIds));
+    } catch {
+      // 写不下来次最多是重新列出来，不值得打扰用户
+    }
+  }, [hiddenRemoteIds]);
 
   const showToast = useCallback((text: string) => {
     setToast(text);
@@ -179,10 +264,6 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("pagehide", persist);
   }, []);
 
-  const applyConnection = useCallback((status: ConnectionStatus) => {
-    setConnection(status);
-  }, []);
-
   const failedConnection = useCallback(
     (err: unknown): ConnectionStatus => ({
       ok: false,
@@ -193,6 +274,97 @@ export const App: React.FC = () => {
     []
   );
 
+  // 读取一个服务端会话的消息记录，第一次点开时才读。
+  // 读不出来也把这个对话留出来：服务端记得上下文，照样能接着聊。
+  const loadRemoteThread = useCallback(
+    async (sessionId: string, options: { silent?: boolean } = {}) => {
+      const threadId = `${REMOTE_THREAD_PREFIX}${sessionId}`;
+      const profileId = activeProfileIdRef.current;
+      if (!options.silent) {
+        setLoadingRemoteIds((prev) =>
+          prev.includes(sessionId) ? prev : [...prev, sessionId]
+        );
+      }
+      try {
+        const items = await invoke<RemoteMessageItem[]>("load_remote_session", {
+          sessionId,
+        });
+        // 读取期间切过节点的话，这份记录已经不属于当前节点了
+        if (activeProfileIdRef.current !== profileId) return;
+        const loaded: ChatMessage[] = items.map((item, index) => ({
+          id: `rm_${index}`,
+          role: item.role === "user" ? "user" : "assistant",
+          content: item.content,
+          status: "done",
+          createdAt: item.createdAtMs || Date.now(),
+        }));
+        setThreads((prev) => {
+          const existing = prev.find((t) => t.id === threadId);
+          if (existing) {
+            // 用户已经在这里接着聊过的对话不动：里面的工具轨迹和附件只有本地有
+            if (!isMirrorThread(existing)) return prev;
+            return prev.map((t) =>
+              t.id === threadId ? { ...t, messages: loaded } : t
+            );
+          }
+          const summary = catalogRef.current?.remoteSessions.find(
+            (s) => s.id === sessionId
+          );
+          if (!summary) return prev;
+          return [{ ...remoteStubOf(summary, profileId), messages: loaded }, ...prev];
+        });
+      } catch (err) {
+        if (activeProfileIdRef.current !== profileId) return;
+        setThreads((prev) => {
+          if (prev.some((t) => t.id === threadId)) return prev;
+          const summary = catalogRef.current?.remoteSessions.find(
+            (s) => s.id === sessionId
+          );
+          return summary ? [remoteStubOf(summary, profileId), ...prev] : prev;
+        });
+        if (!options.silent) showToast(`读取服务端会话失败：${errorText(err)}`);
+      } finally {
+        if (!options.silent) {
+          setLoadingRemoteIds((prev) => prev.filter((id) => id !== sessionId));
+        }
+      }
+    },
+    [activeProfileIdRef, catalogRef, showToast]
+  );
+
+  const applyCatalog = useCallback(
+    (result: WorkspaceCatalog) => {
+      setCatalog(result);
+      // 已经不在服务端上的会话，不用一直记着"被移除过"
+      if (result.remoteSessions.length > 0) {
+        setHiddenRemoteIds((prev) =>
+          prev.filter((id) => result.remoteSessions.some((s) => s.id === id))
+        );
+      }
+      // 别的平台上又往前聊过的会话：本地只是镜像、没插过话的，悄悄跟上
+      const grown: string[] = [];
+      for (const session of result.remoteSessions) {
+        const known = sessionCountsRef.current.get(session.id);
+        sessionCountsRef.current.set(session.id, session.messageCount);
+        const thread = threadsRef.current.find(
+          (t) => t.id === `${REMOTE_THREAD_PREFIX}${session.id}`
+        );
+        if (
+          known !== undefined &&
+          session.messageCount > known &&
+          thread &&
+          isMirrorThread(thread)
+        ) {
+          grown.push(session.id);
+        }
+      }
+      for (const sessionId of grown) {
+        void loadRemoteThread(sessionId, { silent: true });
+      }
+    },
+    [loadRemoteThread]
+  );
+
   // 技能、模型和服务端会话列表在后台静默拉取。只是锦上添花的东西：
   // 拉不到就当没有，绝不反过来动连接状态。
   const refreshCatalog = useCallback(async () => {
@@ -201,11 +373,11 @@ export const App: React.FC = () => {
     try {
       const result = await invoke<WorkspaceCatalog>("fetch_workspace_catalog");
       // 期间切过节点的话，这份目录已经不属于当前节点了
-      if (catalogSeqRef.current === seq) setCatalog(result);
+      if (catalogSeqRef.current === seq) applyCatalog(result);
     } catch {
       // 取不到目录不影响聊天
     }
-  }, []);
+  }, [applyCatalog]);
 
   const refreshHealth = useCallback(
     async (silent = false) => {
@@ -215,15 +387,15 @@ export const App: React.FC = () => {
         setProfiles(boot.profiles);
         setActiveProfileId(boot.activeProfileId);
         const status = await invoke<ConnectionStatus>("check_health");
-        applyConnection(status);
+        setConnection(status);
         if (status.ok) void refreshCatalog();
       } catch (err) {
-        applyConnection(failedConnection(err));
+        setConnection(failedConnection(err));
       } finally {
         if (!silent) setCheckingHealth(false);
       }
     },
-    [applyConnection, failedConnection, refreshCatalog]
+    [failedConnection, refreshCatalog]
   );
 
   useEffect(() => {
@@ -244,15 +416,18 @@ export const App: React.FC = () => {
   const handleSelectProfile = async (profileId: string) => {
     setActiveProfileId(profileId);
     setActiveThreadId(null);
+    // 上一个节点的会话列表不能挂在下一个节点名下
+    setCatalog(null);
+    sessionCountsRef.current.clear();
     setCheckingHealth(true);
     try {
       const status = await invoke<ConnectionStatus>("switch_profile", {
         profileId,
       });
-      applyConnection(status);
+      setConnection(status);
       if (status.ok) void refreshCatalog();
     } catch (err) {
-      applyConnection(failedConnection(err));
+      setConnection(failedConnection(err));
     } finally {
       setCheckingHealth(false);
     }
@@ -266,14 +441,36 @@ export const App: React.FC = () => {
     await invoke("open_config_in_editor");
   }, []);
 
+  const openPalette = useCallback((query = "") => {
+    setPaletteQuery(query);
+    setPaletteOpen(true);
+  }, []);
+
+  const handleSelectThread = (id: string) => {
+    setActiveThreadId(id);
+    setSidebarPeekOpen(false);
+    if (!id.startsWith(REMOTE_THREAD_PREFIX)) return;
+    // 服务端会话点开时才去读消息记录
+    if (threadsRef.current.some((t) => t.id === id)) return;
+    void loadRemoteThread(id.slice(REMOTE_THREAD_PREFIX.length));
+  };
+
   const handleDeleteThread = (id: string) => {
     if (id === streamingThreadIdRef.current) {
       showToast("这一轮还在生成，先按 Esc 停止再删除");
       return;
     }
+    const sessionId = threadsRef.current.find((t) => t.id === id)?.remoteSessionId;
     setThreads((prev) => prev.filter((t) => t.id !== id));
     if (activeThreadIdRef.current === id) {
       setActiveThreadId(null);
+    }
+    if (sessionId) {
+      // 服务端上的会话不删：别的平台可能还在用。只是从这里不再列出来
+      setHiddenRemoteIds((prev) =>
+        prev.includes(sessionId) ? prev : [...prev, sessionId]
+      );
+      showToast("已从列表移除，服务端上的会话原样保留");
     }
   };
 
@@ -328,25 +525,7 @@ export const App: React.FC = () => {
     const requestId = activeRequestIdRef.current;
     const threadId = streamingThreadIdRef.current;
     if (!requestId || !threadId) return;
-    setThreads((prev) =>
-      prev.map((thread) =>
-        thread.id !== threadId
-          ? thread
-          : {
-              ...thread,
-              messages: thread.messages.map((message) =>
-                message.status === "streaming"
-                  ? appendSteer(message, text)
-                  : message
-              ),
-            }
-      )
-    );
-    try {
-      await invoke("steer_stream", { requestId, text });
-      showToast("已向运行中的 Agent 追加指令");
-    } catch (err) {
-      // 没送到的插话要从轨迹里撤掉，不然看着像是已经生效
+    const setSteeredNotes = (map: (notes: string[]) => string[]) =>
       setThreads((prev) =>
         prev.map((thread) =>
           thread.id !== threadId
@@ -357,15 +536,20 @@ export const App: React.FC = () => {
                   message.status === "streaming"
                     ? {
                         ...message,
-                        steeredNotes: (message.steeredNotes || []).filter(
-                          (note) => note !== text
-                        ),
+                        steeredNotes: map(message.steeredNotes || []),
                       }
                     : message
                 ),
               }
         )
       );
+    setSteeredNotes((notes) => [...notes, text]);
+    try {
+      await invoke("steer_stream", { requestId, text });
+      showToast("已向运行中的 Agent 追加指令");
+    } catch (err) {
+      // 没送到的插话要从轨迹里撤掉，不然看着像是已经生效
+      setSteeredNotes((notes) => notes.filter((note) => note !== text));
       showToast(`插话没有送达：${errorText(err)}`);
     }
   };
@@ -413,8 +597,7 @@ export const App: React.FC = () => {
       showToast("等这一轮回答结束后再派生分支");
       return;
     }
-    const now = Date.now();
-    const forked = forkThreadAt(thread, messageId, `th_${now}`, now);
+    const forked = forkThreadAt(thread, messageId, `th_${Date.now()}`, Date.now());
     // 分支点就是对话末尾、而且对话挂在服务端会话上时，让服务端整份派生一份，新对话接在派生出的会话上。
     // 服务端没有这个接口就退回本地复制，新对话和原对话共用同一个会话。
     const atThreadEnd =
@@ -432,6 +615,7 @@ export const App: React.FC = () => {
         if (forkedSessionId) {
           forked.remoteSessionId = forkedSessionId;
           forked.lastResponseId = null;
+          void refreshCatalog();
         }
       } catch (err) {
         showToast(`服务端派生没有成功，改为在本地复制：${errorText(err)}`);
@@ -464,33 +648,26 @@ export const App: React.FC = () => {
 
   // 工作目录和模型跟着对话走。还没有对话时先记成草稿，
   // 第一条消息建出对话时带过去，之后新开的对话又回到默认
-  const handleSetWorkingDir = (dir: string | null) => {
-    const value = dir?.trim() || null;
+  const overrideFor = (value: string | null, field: "workingDir" | "modelOverride") => {
     const threadId = activeThreadIdRef.current;
     if (threadId && threadsRef.current.some((t) => t.id === threadId)) {
       setThreads((prev) =>
         prev.map((thread) =>
-          thread.id === threadId ? { ...thread, workingDir: value } : thread
+          thread.id === threadId ? { ...thread, [field]: value } : thread
         )
       );
-    } else {
+    } else if (field === "workingDir") {
       setDraftWorkingDir(value);
-    }
-  };
-
-  const handleSetModelOverride = (id: string | null) => {
-    const value = id?.trim() || null;
-    const threadId = activeThreadIdRef.current;
-    if (threadId && threadsRef.current.some((t) => t.id === threadId)) {
-      setThreads((prev) =>
-        prev.map((thread) =>
-          thread.id === threadId ? { ...thread, modelOverride: value } : thread
-        )
-      );
     } else {
       setDraftModelOverride(value);
     }
   };
+
+  const handleSetWorkingDir = (dir: string | null) =>
+    overrideFor(dir?.trim() || null, "workingDir");
+
+  const handleSetModelOverride = (id: string | null) =>
+    overrideFor(id?.trim() || null, "modelOverride");
 
   const handleForkCurrentThread = () => {
     const thread = threadsRef.current.find(
@@ -510,10 +687,11 @@ export const App: React.FC = () => {
     cancel: () => void handleCancelStream(),
     newChat: handleNewChat,
     openConfig: () => void handleOpenConfig(),
+    openPalette: () => openPalette(),
     decide: (approval: PendingApproval, choice: ApprovalChoice) =>
       void handleDecideApproval(approval, choice),
   });
-  const overlaysRef = useLatest({ paletteOpen, sidebarPeekOpen });
+  const overlaysRef = useLatest({ paletteOpen, jobsOpen, sidebarPeekOpen });
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -521,7 +699,11 @@ export const App: React.FC = () => {
         const key = e.key.toLowerCase();
         if (e.metaKey && key === "k") {
           e.preventDefault();
-          setPaletteOpen((v) => !v);
+          if (overlaysRef.current.paletteOpen) {
+            setPaletteOpen(false);
+          } else {
+            keysRef.current.openPalette();
+          }
         } else if (e.metaKey && key === "b") {
           e.preventDefault();
           setSidebarPeekOpen(false);
@@ -539,8 +721,12 @@ export const App: React.FC = () => {
       if (e.altKey) return;
 
       if (e.key === "Escape") {
-        // 命令面板自己处理 Esc；悬停抽屉开着时先收抽屉
+        // 命令面板自己处理 Esc；其余的浮层从上往下，一下关一层
         if (overlaysRef.current.paletteOpen) return;
+        if (overlaysRef.current.jobsOpen) {
+          setJobsOpen(false);
+          return;
+        }
         if (activeRequestIdRef.current) {
           e.preventDefault();
           keysRef.current.cancel();
@@ -560,7 +746,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [keysRef, overlaysRef]);
 
   const handleSend = async (
     text: string,
@@ -580,7 +766,11 @@ export const App: React.FC = () => {
     const existing = threads.find(
       (t) => t.id === selectedId && t.profileId === activeProfileId
     );
-    if (selectedId && !existing && selectedId.startsWith("remote:")) {
+    if (
+      selectedId &&
+      !existing &&
+      selectedId.startsWith(REMOTE_THREAD_PREFIX)
+    ) {
       // 服务端会话的历史还在读取。这会儿发消息，读回来的记录会把新消息盖掉
       showToast("正在读取这段会话的历史，稍等一下再发送");
       return;
@@ -722,11 +912,11 @@ export const App: React.FC = () => {
       return true;
     };
 
-    const markFailed = (errorMessage: string, status: ChatMessage["status"]) =>
+    const markFailed = (errorMessage: string) =>
       setThreads((prev) =>
         patchMessage(prev, (message) => ({
           ...message,
-          status,
+          status: "error",
           errorMessage,
           toolCalls: (message.toolCalls || []).map((call) =>
             call.status === "running" ? { ...call, status: "done" as const } : call
@@ -916,7 +1106,7 @@ export const App: React.FC = () => {
         }
         case "error": {
           if (!finish()) return;
-          markFailed(ev.message, "error");
+          markFailed(ev.message);
           break;
         }
       }
@@ -943,23 +1133,45 @@ export const App: React.FC = () => {
       // 用户主动取消不算出错
       if (cancelledReqIdRef.current === requestId) return;
       if (!finish()) return;
-      markFailed(errorText(err), "error");
+      markFailed(errorText(err));
     }
   };
 
+  // 本地对话和还没点开的服务端会话合成一份列表，按时间排。
+  // 已经点开过的服务端会话在 threads 里，按会话 id 去重，不再重复列出。
   const localThreads = threads.filter((t) => t.profileId === activeProfileId);
+  const knownSessionIds = new Set(
+    localThreads
+      .map((t) => t.remoteSessionId)
+      .filter((id): id is string => Boolean(id))
+  );
+  const remoteSessions = (catalog?.remoteSessions ?? []).filter(
+    (session) =>
+      !knownSessionIds.has(session.id) && !hiddenRemoteIds.includes(session.id)
+  );
+  const visibleThreads: ChatThread[] = [
+    ...localThreads,
+    ...remoteSessions.map((session) => remoteStubOf(session, activeProfileId)),
+  ].sort((a, b) => b.updatedAt - a.updatedAt);
+
   const currentThread =
     localThreads.find((t) => t.id === activeThreadId) || null;
   const currentMessages = currentThread?.messages || [];
   const isStageZeroEmpty = currentMessages.length === 0;
-  const canUnlockHistoryNav = localThreads.length >= 2 || sidebarPinned;
+  const isReadingRemoteThread =
+    activeThreadId !== null &&
+    activeThreadId.startsWith(REMOTE_THREAD_PREFIX) &&
+    loadingRemoteIds.includes(activeThreadId.slice(REMOTE_THREAD_PREFIX.length));
+  const canUnlockHistoryNav = visibleThreads.length >= 2 || sidebarPinned;
   const canSteer = Boolean(connection?.capabilities?.supportsSteer);
+  const jobsAvailable = Boolean(connection?.capabilities?.supportsJobsApi);
   const activeWorkingDir = currentThread
     ? currentThread.workingDir ?? null
     : draftWorkingDir;
   const activeModelOverride = currentThread
     ? currentThread.modelOverride ?? null
     : draftModelOverride;
+
   const composerProps: Omit<ComposerProps, "centered"> = {
     familiarLevel: threads.length,
     isStreaming: Boolean(activeRequestId),
@@ -978,7 +1190,8 @@ export const App: React.FC = () => {
     onSteer: handleSteer,
     onCancel: handleCancelStream,
     onNotify: showToast,
-    onOpenCommandPalette: () => setPaletteOpen(true),
+    onOpenCommandPalette: openPalette,
+    onOpenJobsSheet: () => setJobsOpen(true),
     onForkCurrentThread: handleForkCurrentThread,
     onSetWorkingDir: handleSetWorkingDir,
     onSetModelOverride: handleSetModelOverride,
@@ -990,16 +1203,16 @@ export const App: React.FC = () => {
       {sidebarPinned && (
         <Sidebar
           mode="pinned"
-          threads={localThreads}
+          threads={visibleThreads}
           activeThreadId={currentThread?.id || null}
-          onSelectThread={setActiveThreadId}
+          onSelectThread={handleSelectThread}
           onDeleteThread={handleDeleteThread}
           onTogglePin={() => setSidebarPinned(false)}
         />
       )}
 
       {/* 左边缘 10px 隐形悬停感应区：满 2 条历史会话后自动激活边缘抽屉 */}
-      {!sidebarPinned && localThreads.length >= 2 && (
+      {!sidebarPinned && visibleThreads.length >= 2 && (
         <div
           onMouseEnter={() => setSidebarPeekOpen(true)}
           className="fixed left-0 top-11 bottom-0 w-2.5 z-30"
@@ -1007,15 +1220,12 @@ export const App: React.FC = () => {
       )}
 
       {/* 悬停态浮动毛玻璃抽屉 */}
-      {!sidebarPinned && sidebarPeekOpen && localThreads.length >= 2 && (
+      {!sidebarPinned && sidebarPeekOpen && visibleThreads.length >= 2 && (
         <Sidebar
           mode="floating"
-          threads={localThreads}
+          threads={visibleThreads}
           activeThreadId={currentThread?.id || null}
-          onSelectThread={(id) => {
-            setActiveThreadId(id);
-            setSidebarPeekOpen(false);
-          }}
+          onSelectThread={handleSelectThread}
           onDeleteThread={handleDeleteThread}
           onTogglePin={() => {
             setSidebarPeekOpen(false);
@@ -1040,15 +1250,21 @@ export const App: React.FC = () => {
           checkingHealth={checkingHealth}
           hasActiveMessages={!isStageZeroEmpty}
           onNewChat={handleNewChat}
-          onOpenCommandPalette={() => setPaletteOpen(true)}
+          onOpenCommandPalette={() => openPalette()}
         />
 
         {isStageZeroEmpty ? (
           /* Stage 0：究极简洁居中聚焦态 */
           <div className="flex-1 flex flex-col items-center justify-center pb-[12vh] select-none">
-            <h1 className="text-xl font-medium tracking-tight text-zinc-800 dark:text-zinc-200 mb-6">
-              Hermes
-            </h1>
+            {isReadingRemoteThread ? (
+              <p className="text-sm text-zinc-400 dark:text-zinc-500 mb-6">
+                正在读取服务端会话...
+              </p>
+            ) : (
+              <h1 className="text-xl font-medium tracking-tight text-zinc-800 dark:text-zinc-200 mb-6">
+                Hermes
+              </h1>
+            )}
             <Composer centered={true} {...composerProps} />
           </div>
         ) : (
@@ -1068,18 +1284,35 @@ export const App: React.FC = () => {
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
       <CommandPalette
         open={paletteOpen}
+        initialQuery={paletteQuery}
         onClose={() => setPaletteOpen(false)}
         profiles={profiles}
         activeProfileId={activeProfileId}
         connection={connection}
-        threads={localThreads}
+        models={catalog?.models ?? []}
+        currentModelOverride={activeModelOverride}
+        threads={visibleThreads}
         sidebarPinned={sidebarPinned}
+        canFork={Boolean(currentThread?.messages.length)}
+        jobsAvailable={jobsAvailable}
+        currentWorkingDir={activeWorkingDir}
         onNewChat={handleNewChat}
+        onOpenJobsSheet={() => setJobsOpen(true)}
         onToggleSidebarPin={() => setSidebarPinned((v) => !v)}
         onSelectProfile={handleSelectProfile}
-        onSelectThread={setActiveThreadId}
-        onRefreshHealth={refreshHealth}
+        onSelectModelOverride={handleSetModelOverride}
+        onSelectThread={handleSelectThread}
+        onForkCurrentThread={handleForkCurrentThread}
+        onSetWorkingDir={handleSetWorkingDir}
+        onRefreshHealth={() => void refreshHealth()}
         onOpenConfig={handleOpenConfig}
+      />
+
+      {/* 定时任务：一周才碰两次的东西，只在叫它的时候出现 */}
+      <JobsSheet
+        open={jobsOpen}
+        available={jobsAvailable}
+        onClose={() => setJobsOpen(false)}
       />
 
       {/* 轻提示：插话送达、分支派生、请求没送达之类的一句话 */}

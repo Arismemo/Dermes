@@ -78,6 +78,7 @@ export function skillHintOf(
 export type SlashCommand =
   | { kind: "cwd"; path: string }
   | { kind: "clear-cwd" }
+  | { kind: "jobs" }
   | { kind: "model" }
   | { kind: "fork" }
   | { kind: "palette" };
@@ -91,6 +92,7 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (trimmed === "/") return { kind: "palette" };
   const [head, ...rest] = trimmed.split(/\s+/);
   const command = head.toLowerCase();
+  if (command === "/jobs") return { kind: "jobs" };
   if (command === "/model") return { kind: "model" };
   if (command === "/fork" || command === "/branch") return { kind: "fork" };
   if (command === "/cwd") {
