@@ -73,12 +73,22 @@ function errorText(err: unknown): string {
 }
 
 function loadStoredThreads(): ChatThread[] {
-  for (const key of [STORAGE_KEY, ...LEGACY_STORAGE_KEYS]) {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) return sanitizeStoredThreads(JSON.parse(raw));
+  } catch {
+    // 新键下的数据读不出来，退回旧键
+  }
+  for (const key of LEGACY_STORAGE_KEYS) {
     try {
       const raw = localStorage.getItem(key);
-      if (raw) return sanitizeStoredThreads(JSON.parse(raw));
+      if (!raw) continue;
+      const threads = sanitizeStoredThreads(JSON.parse(raw));
+      // 顺手搬到新键下，旧键原样留着
+      persistThreads(threads);
+      return threads;
     } catch {
-      // 这一份读不出来就试下一个
+      // 这一份也读不出来就试下一个
     }
   }
   return [];
@@ -259,8 +269,11 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [threads]);
 
-  // 关窗前来不及触发的防抖写入在这里补上
+  // 启动时清洗过的对话马上写回去，别让"还在生成"的旧状态一直留在磁盘上。
+  // 还没有任何对话时不写：新键一有内容，下次启动就不再去读旧键了。
+  // 关窗前来不及触发的防抖写入也在这里补上
   useEffect(() => {
+    if (threads.length > 0) persistThreads(threads);
     const persist = () => {
       if (streamingRef.current) return;
       persistThreads(threadsRef.current);
@@ -1314,11 +1327,7 @@ export const App: React.FC = () => {
       />
 
       {/* 定时任务：一周才碰两次的东西，只在叫它的时候出现 */}
-      <JobsSheet
-        open={jobsOpen}
-        available={jobsAvailable}
-        onClose={() => setJobsOpen(false)}
-      />
+      <JobsSheet open={jobsOpen} onClose={() => setJobsOpen(false)} />
 
       {/* 轻提示：插话送达、分支派生、请求没送达之类的一句话 */}
       {toast && (
