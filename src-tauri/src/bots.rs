@@ -70,6 +70,8 @@ pub struct UpdateBotInput {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotsWorkspaceState {
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub canonical_sessions: std::collections::BTreeMap<String, String>,
     pub bots: Vec<BotSummary>,
     pub is_local_gateway: bool,
     pub multiplex_enabled: bool,
@@ -579,7 +581,7 @@ fn prose_line_in(soul: &str) -> String {
         .unwrap_or_default()
 }
 
-fn description_in(profile_yaml: &str, soul: &str) -> String {
+pub(crate) fn description_in(profile_yaml: &str, soul: &str) -> String {
     yaml_scalar(profile_yaml, &["description"])
         .map(|description| {
             description
@@ -844,6 +846,7 @@ pub async fn list_bots_workspace_in(
     }
 
     BotsWorkspaceState {
+        canonical_sessions: Default::default(),
         bots,
         is_local_gateway: is_local,
         multiplex_enabled,

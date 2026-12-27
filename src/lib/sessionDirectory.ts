@@ -6,6 +6,8 @@ export type Directory = {
   status?: SessionsPageResult["status"];
   loading: boolean;
   nextOffset: number;
+  nextCursor?: string;
+  canonicalSessionId?: string;
   retryOffset: number;
   hasMore: boolean;
   error: string;
@@ -55,6 +57,8 @@ export function mergePage(previous: Directory, page: SessionsPageResult, offset:
     const old = rows.get(row.id);
     if (!old || row.updatedAtMs >= old.updatedAtMs) rows.set(row.id, row);
   }
+  const mainId = offset ? previous.canonicalSessionId : page.canonicalSessionId;
   return { ...emptyDirectory, status: "ok", rows: [...rows.values()],
-    hasMore: page.hasMore, nextOffset: page.nextOffset };
+    ...(mainId && { canonicalSessionId: mainId }),
+    hasMore: page.hasMore, nextOffset: page.nextOffset, ...(page.nextCursor && { nextCursor: page.nextCursor }) };
 }

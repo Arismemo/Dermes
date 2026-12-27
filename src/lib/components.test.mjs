@@ -590,3 +590,16 @@ test("折叠执行记录时仍能直接看到已接收与未处理的插话", ()
   assert.equal(html.split("第一条补充").length, 2);
   assert.match(html, /本轮未处理/);
 });
+
+test("挂起恢复条只提供显式解锁，审批仅显示服务端允许的选项", () => {
+  const { SessionRecovery } = components("SessionRecovery.tsx");
+  const show = thread => render(React.createElement(SessionRecovery, {thread, onRefresh() {}}));
+  const paused = show({pausedUnknown:{sessionId:"s",admissionId:"a",executionGeneration:1}});
+  assert.match(paused,/执行结果未知/);
+  assert.match(paused,/丢弃未决状态并解锁队列/);
+  assert.equal((paused.match(/<button/g) || []).length,1);
+  const prompt = show({ recoveredApprovals:[approval("q",{choices:["once","deny"]})] });
+  assert.match(prompt,/允许一次/);
+  assert.match(prompt,/拒绝/);
+  assert.doesNotMatch(prompt,/始终允许|本会话允许/);
+});

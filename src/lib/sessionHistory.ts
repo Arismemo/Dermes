@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatThread, RemoteMessageItem, RemoteSessionSummary } from "../types.ts";
+import type { ChatMessage, ChatThread, LoadedSessionDetail, RemoteMessageItem, RemoteSessionSummary } from "../types.ts";
 import { knownReadOnly, sessionKeyOf } from "./threads.ts";
 
 export type SessionPage = { sessions: RemoteSessionSummary[]; nextOffset: number | null };
@@ -29,21 +29,21 @@ export function scopeKey(profile: string, bot: string, id: string) {
   return JSON.stringify([profile, bot, id]);
 }
 
-export function sessionThread(profileId: string, botId: string, row: RemoteSessionSummary): ChatThread {
+export function sessionThread(profileId: string, botId: string, row: RemoteSessionSummary, native = false): ChatThread {
   const key = scopeKey(profileId, botId, row.id);
   return {
     id: "remote:" + key, profileId, botId, remoteSessionId: row.id,
     sessionKey: sessionKeyOf(encodeURIComponent(key)), title: row.title || "新会话",
     source: row.source, sessionModel: row.model, updatedAt: row.updatedAtMs, lastResponseId: null, messages: [],
     // Hermes gateway/session_api_turn.py 在接收输入前检查原会话的来源。
-    readOnly: knownReadOnly(row.source, row.archived),
+    readOnly: native ? Boolean(row.archived) : knownReadOnly(row.source, row.archived),
     archived: row.archived,
   };
 }
 
 export function historyRows(
   profileId: string, botId: string, rows: RemoteSessionSummary[],
-  threads: ChatThread[], hidden: string[]
+  threads: ChatThread[], hidden: string[], native = false
 ) {
   const removed = new Set(hidden);
   const visible = (id: string) => !removed.has(id) && !removed.has(scopeKey(profileId, botId, id));
@@ -53,9 +53,9 @@ export function historyRows(
   for (const row of rows) {
     if (!visible(row.id)) continue;
     const thread = byId.get(row.id);
-    const stub = sessionThread(profileId, botId, row);
+    const stub = sessionThread(profileId, botId, row, native);
     result.push(thread ? {
-      ...thread, sessionModel: row.model ?? thread.sessionModel, source: stub.source, archived: stub.archived, readOnly: stub.readOnly || thread.readOnly,
+      ...thread, sessionModel: row.model ?? thread.sessionModel, source: stub.source, archived: stub.archived, readOnly: stub.readOnly || (!native && thread.readOnly),
       title: row.title === "新对话" ? thread.title : row.title,
       updatedAt: Math.max(thread.updatedAt, row.updatedAtMs),
     } : stub);
@@ -127,4 +127,23 @@ export function refusedQuestion(source: ChatThread) {
   const last = source.messages[source.messages.length - 1];
   const previous = source.messages[source.messages.length - 2];
   return last?.status === "error" && previous?.role === "user" && !previous.steer ? previous.content : "";
+}
+
+// Only a successful native mount can supersede a cached HTTP source restriction.
+// Recovery controls belong to this snapshot and never consume the composer's draft.
+export function applySessionDetail(thread: ChatThread, result: LoadedSessionDetail | RemoteMessageItem[]): ChatThread {
+  const detail = Array.isArray(result) ? { messages: result } : result;
+  const messages = refreshedMessages(thread.messages, detail.messages, thread.isCanonicalBotChat);
+  const native = Boolean(detail.sessionId);
+  return {
+    ...thread, messages,
+    remoteSessionId: detail.sessionId || thread.remoteSessionId,
+    sessionModel: detail.model ?? thread.sessionModel,
+    sessionProvider: detail.provider ?? null,
+    pausedUnknown: detail.pausedUnknown ?? null,
+    recoveredApprovals: detail.approvals ?? [],
+    readOnly: native ? Boolean(detail.readOnly || thread.archived)
+      : thread.readOnly || knownReadOnly(thread.source, thread.archived),
+    lastResponseId: native || messages.length > thread.messages.length ? null : thread.lastResponseId,
+  };
 }

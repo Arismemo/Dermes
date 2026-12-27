@@ -44,6 +44,7 @@ export interface BotSummary {
 }
 
 export interface BotsWorkspaceState {
+  canonicalSessions?: Record<string, string>;
   bots: BotSummary[];
   /** 当前节点是不是本机直连的网关：只有这种节点能在这里建分身、改 SOUL.md */
   isLocalGateway: boolean;
@@ -84,6 +85,8 @@ export interface MentionCandidate {
 }
 
 export interface ModelOption {
+  supportsReasoning?: boolean;
+  reasoningEfforts?: string[];
   id: string;
   label: string;
   provider?: string | null;
@@ -137,7 +140,26 @@ export interface ComposerAttachment {
   textContent?: string;
 }
 
+export interface PausedUnknown {
+  sessionId: string;
+  admissionId: string;
+  executionGeneration: number;
+}
+
+export interface LoadedSessionDetail {
+  messages: RemoteMessageItem[];
+  sessionId?: string | null;
+  pausedUnknown?: PausedUnknown | null;
+  approvals?: RecoveredApproval[];
+  readOnly?: boolean | null;
+  model?: string | null;
+  provider?: string | null;
+}
+
+export type RecoveredApproval = Omit<PendingApproval, "runId"> & { executionGeneration: number };
+
 export interface PendingApproval {
+  choices?: string[];
   requestId?: string;
   runId: string;
   approvalId: string;
@@ -156,6 +178,7 @@ export interface TokenUsage {
 export type Activity = { name: "compact" | "memory" | "skill_manage"; running: boolean; failed: boolean };
 
 export type StreamEvent =
+  | { type: "paused_unknown"; admission: PausedUnknown }
   | ({ type: "activity" } & Activity)
   | { type: "queue_state"; queued: boolean }
   | { type: "pending_steer"; text: string }
@@ -177,6 +200,7 @@ export type StreamEvent =
   | { type: "tool_call_finished"; callId: string; output: string }
   | {
       type: "approval_requested";
+      choices?: string[];
       runId: string;
       approvalId: string;
       toolName: string;
@@ -238,6 +262,9 @@ export interface ChatMessage {
 }
 
 export interface ChatThread {
+  pausedUnknown?: PausedUnknown | null;
+  recoveredApprovals?: RecoveredApproval[];
+  sessionProvider?: string | null;
   readOnly?: boolean;
   sessionModel?: string | null;
   archived?: boolean;
@@ -270,5 +297,7 @@ export interface SessionsPageResult {
   sessions: RemoteSessionSummary[];
   hasMore: boolean;
   nextOffset: number;
+  nextCursor?: string;
+  canonicalSessionId?: string;
   error?: string | null;
 }

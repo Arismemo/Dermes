@@ -18,7 +18,7 @@ use tokio::sync::Mutex;
 
 use crate::config::{AppConfig, BootstrapState, ProfileConfig};
 use crate::hermes::{ApiFailure, SendMessagePayload, StreamEvent};
-use crate::management::{CronJobItem, RemoteMessageItem, WorkspaceCatalog};
+use crate::management::{CronJobItem, WorkspaceCatalog};
 use crate::tunnel::TunnelManager;
 
 /// 一条正在进行的响应流。run_id 由流任务在服务端受理后填入，
@@ -99,9 +99,10 @@ async fn local_gateway(state: &AppState, expected: &str) -> Result<BackendTransp
 async fn fetch_workspace_catalog(
     profile_id: String,
     include_sessions: Option<bool>,
+    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<WorkspaceCatalog, String> {
-    backend(&state, Some(&profile_id), None)
+    backend(&state, Some(&profile_id), bot_id.as_deref())
         .await?
         .catalog(include_sessions.unwrap_or(true))
         .await
@@ -125,11 +126,12 @@ async fn fetch_sessions_page(
     bot_id: Option<String>,
     limit: u32,
     offset: u32,
+    cursor: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<management::SessionsPageResult, String> {
     let bot = bot_id.as_deref().unwrap_or("default");
     let route = backend(&state, Some(&profile_id), Some(bot)).await?;
-    route.sessions(limit, offset).await
+    route.sessions(limit, offset, cursor.as_deref()).await
 }
 
 #[tauri::command]
@@ -159,9 +161,55 @@ async fn load_remote_session(
     profile_id: String,
     bot_id: String,
     state: State<'_, Arc<AppState>>,
-) -> Result<Vec<RemoteMessageItem>, String> {
+) -> Result<native_gateway::LoadedSessionDetail, String> {
     let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
     route.messages(session_id.trim()).await
+}
+
+#[tauri::command]
+async fn resolve_unknown_session_turn(
+    profile_id: String,
+    bot_id: Option<String>,
+    session_id: String,
+    admission_id: String,
+    execution_generation: i64,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    backend(&state, Some(&profile_id), bot_id.as_deref())
+        .await?
+        .resolve_unknown(&session_id, &admission_id, execution_generation)
+        .await
+}
+
+#[tauri::command]
+async fn compact_bot_session(
+    profile_id: String,
+    bot_id: Option<String>,
+    session_id: String,
+    request_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    backend(&state, Some(&profile_id), bot_id.as_deref())
+        .await?
+        .compact(&session_id, &request_id)
+        .await
+}
+
+#[tauri::command]
+async fn respond_pending_approval(
+    profile_id: String,
+    bot_id: String,
+    session_id: String,
+    approval_id: String,
+    execution_generation: i64,
+    choice: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    validate_choice(&choice)?;
+    backend(&state, Some(&profile_id), Some(&bot_id))
+        .await?
+        .recover_approval(&session_id, &approval_id, execution_generation, &choice)
+        .await
 }
 
 #[tauri::command]
@@ -353,8 +401,25 @@ async fn send_message(
     profile_id: String,
     payload: SendMessagePayload,
     on_event: Channel<StreamEvent>,
+    expected_transport: Option<String>,
 ) -> Result<(), ApiFailure> {
-    let app = state.inner().clone();
+    send_turn(
+        state.inner().clone(),
+        profile_id,
+        payload,
+        on_event,
+        expected_transport,
+    )
+    .await
+}
+
+async fn send_turn(
+    app: Arc<AppState>,
+    profile_id: String,
+    payload: SendMessagePayload,
+    on_event: Channel<StreamEvent>,
+    expected_transport: Option<String>,
+) -> Result<(), ApiFailure> {
     let profile = active_profile(&app).await?;
     if profile.id != profile_id {
         return Err("节点已切换，消息没有发出".to_string().into());
@@ -381,6 +446,7 @@ async fn send_message(
                         .await
                 })
                 .await?;
+            transport.require_engine(expected_transport.as_deref())?;
             transport.execute(payload, run_id, on_event).await
         }
     });
@@ -409,21 +475,29 @@ async fn send_message(
 
 #[tauri::command]
 async fn cancel_stream(request_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    // 同一个 requestId 可能被全局快捷键和输入框各取消一次，重复调用按空操作处理
-    let entry = state.active_streams.lock().await.remove(&request_id);
-    let Some(entry) = entry else {
+    cancel_turn(&state, &request_id).await
+}
+
+async fn cancel_turn(state: &AppState, request_id: &str) -> Result<(), String> {
+    // 从表内只领取一次停止权。提交中的原生轮次先等回执，再按 admission_id 精确停止。
+    let Some(entry) = state.active_streams.lock().await.remove(request_id) else {
         return Ok(());
     };
+    let run = entry.run_id.lock().await;
     entry.abort_handle.abort();
-    if let (Some(route), Some(run)) = (
-        entry.backend.get().cloned(),
-        entry.run_id.lock().await.clone(),
-    ) {
-        tokio::spawn(async move {
-            let _ = route.stop(&run).await;
-        });
+    let Some((route, id)) = entry.backend.get().cloned().zip(run.clone()) else {
+        return Ok(());
+    };
+    drop(run);
+    match route {
+        BackendTransport::Gateway(_) => route.stop(&id).await,
+        BackendTransport::Api(_) => {
+            tokio::spawn(async move {
+                let _ = route.stop(&id).await;
+            });
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 async fn active_turn(
@@ -868,6 +942,9 @@ pub fn run() {
             fetch_sessions_page,
             create_bot_session,
             load_remote_session,
+            resolve_unknown_session_turn,
+            respond_pending_approval,
+            compact_bot_session,
             fork_session,
             delete_session_remote,
             fetch_jobs,

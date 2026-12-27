@@ -1,9 +1,13 @@
 //! Hermes 1.1.1 原生网关。连接只能由该分身的一次性 attach 签发。
 //! 票据和 CLI 输出只在拨号期间存在，不参与日志、错误、池键或重连。
+mod business;
+mod turn;
+
 use crate::bots;
 use crate::config::ProfileConfig;
 use crate::tunnel::GatewaySsh;
 use crate::AppState;
+pub(crate) use business::{LoadedSessionDetail, PausedUnknown};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -324,10 +328,6 @@ async fn dial(
 }
 
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "M6 按 RPC 错误字段区分业务拒绝")
-)]
 pub(crate) enum RpcError {
     Disconnected,
     Timeout,
@@ -358,7 +358,6 @@ impl Drop for Pending<'_> {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "M6 的会话事件订阅句柄"))]
 pub(crate) struct Subscription {
     connection: Arc<GatewayConnection>,
     session: String,
@@ -427,7 +426,13 @@ impl GatewayConnection {
         // 取消等待或超时也要注销。每次只进当前连接的发送队列一次。
         let _pending = Pending(self, id);
         let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        timeout(RPC_TIMEOUT, async {
+        // 压缩包含一次服务端模型推理，普通控制 RPC 的十秒期限不适用。
+        let deadline = if method == "session.mutate" && params["operation"] == "compress" {
+            Duration::from_secs(300)
+        } else {
+            RPC_TIMEOUT
+        };
+        timeout(deadline, async {
             self.outbound
                 .send((id, Message::Text(request.to_string())))
                 .await
@@ -438,7 +443,6 @@ impl GatewayConnection {
         .unwrap_or(Err(RpcError::Timeout))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "M6 提交前订阅会话"))]
     pub(crate) fn subscribe(self: &Arc<Self>, session: &str) -> Result<Subscription, &'static str> {
         let mut state = self.dispatch.lock().unwrap();
         if state.closed {
@@ -470,7 +474,15 @@ impl GatewayConnection {
             "error":{"code":-32601,"message":"Method not found"}}));
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "M6 接入用户审批决定"))]
+    fn reject_approval(&self, session: &str, id: &Value) {
+        self.dispatch
+            .lock()
+            .unwrap()
+            .approvals
+            .retain(|(sid, _), raw| sid != session || raw != id);
+        self.reject(id);
+    }
+
     pub(crate) fn answer(
         &self,
         session: &str,
@@ -677,6 +689,9 @@ pub(crate) struct GatewayPool {
 pub(crate) struct NativeGatewayTransport {
     pub(crate) connection: Arc<GatewayConnection>,
     pub(crate) bot: String,
+    local_home: Option<PathBuf>,
+    // 只在同一轮及它的控制句柄之间共享。池只缓存连接，不缓存轮次。
+    turn: Arc<Mutex<Option<turn::ActiveTurn>>>,
 }
 
 impl Drop for NativeGatewayTransport {
@@ -703,15 +718,22 @@ impl GatewayPool {
             .entry(bot.into())
             .or_default()
             .clone();
+        let bind = |connection| NativeGatewayTransport {
+            connection,
+            bot: bot.into(),
+            turn: Default::default(),
+            local_home: if bots::is_direct_local_profile(profile) {
+                app.gateway.local_cli().map(|(_, home)| home)
+            } else {
+                None
+            },
+        };
         let mut current = slot.lock().await;
         if *exit.borrow() {
             return Err(Refused(CLOSED));
         }
         if let Some(conn) = current.as_ref().filter(|c| c.live()) {
-            return Ok(NativeGatewayTransport {
-                connection: conn.clone(),
-                bot: bot.into(),
-            });
+            return Ok(bind(conn.clone()));
         }
         *current = None;
         // 同一 bot 的并发调用共享这次握手，其他 bot 的取票和 RPC 不占这把锁。
@@ -759,10 +781,7 @@ impl GatewayPool {
                 IDLE,
             ));
         }
-        Ok(NativeGatewayTransport {
-            connection,
-            bot: bot.into(),
-        })
+        Ok(bind(connection))
     }
 
     async fn evict(slot: Weak<Slot>, connection: Weak<GatewayConnection>, idle: Duration) {
@@ -798,6 +817,7 @@ impl GatewayPool {
 
 #[cfg(test)]
 mod tests {
+    mod flow;
     use super::*;
     use crate::config::AppConfig;
     use crate::transport::{BackendTransport, TransportRouter};
@@ -813,7 +833,7 @@ mod tests {
 
     struct Fixture {
         home: PathBuf,
-        app: AppState,
+        app: Arc<AppState>,
         profile: ProfileConfig,
         listener: TcpListener,
         used: Mutex<std::collections::HashSet<String>>,
@@ -881,7 +901,7 @@ JSON"#
                 transport: Some("gateway".into()),
             };
             Self {
-                app,
+                app: Arc::new(app),
                 profile,
                 home,
                 listener,
@@ -1020,7 +1040,7 @@ JSON"#
 
     fn description(profile: PathBuf) -> Value {
         json!({"instance_id":"inst","profile_id":profile,"authority_epoch":4,"capabilities":["client-identity-v1"],
-            "session_create":{"parameters":["client","source"],"sources":["tui"]}})
+            "session_create":{"parameters":["client","source","request_id","title","cwd","follow_profile_config"],"sources":["tui"]}})
     }
 
     #[tokio::test]
@@ -1441,7 +1461,7 @@ exit 7"#,
         let mut f = Fixture::new().await;
         f.profile.ssh_tunnel =
             Some("ssh -i 'a key' -p 2222 -N -L 18642:127.0.0.1:8642 user@mock".into());
-        f.app.gateway.mock_cli = None;
+        Arc::get_mut(&mut f.app).unwrap().gateway.mock_cli = None;
         let addr = f.listener.local_addr().unwrap();
         // mock-ssh 只执行测试目录的模拟 hermes。nc 仅桥接测试监听器。
         script(
