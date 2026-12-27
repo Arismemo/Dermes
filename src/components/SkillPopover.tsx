@@ -3,6 +3,7 @@ import { Sparkles } from "lucide-react";
 import { MentionCandidate } from "../types";
 
 interface SkillPopoverProps {
+  onOpenSkills?: () => void;
   candidates: MentionCandidate[];
   selectedIndex: number;
   onSelect: (candidate: MentionCandidate) => void;
@@ -10,11 +11,11 @@ interface SkillPopoverProps {
 
 /** 敲 @ 时浮出来的补全：有专家分身时先列分身，再列技能 */
 export const SkillPopover: React.FC<SkillPopoverProps> = ({
-  candidates,
+  onOpenSkills, candidates,
   selectedIndex,
   onSelect,
 }) => {
-  if (candidates.length === 0) return null;
+  if (!onOpenSkills && candidates.length === 0) return null;
 
   const hasBots = candidates.some((c) => c.kind === "bot");
   const hasSkills = candidates.some((c) => c.kind === "skill");
@@ -100,6 +101,12 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
           </React.Fragment>
         );
       })}
+      {onOpenSkills && <button type="button"
+        onMouseDown={e => {e.preventDefault(); onOpenSkills();}}
+        onClick={e => {if (!e.detail) onOpenSkills();}}
+        className="sticky bottom-0 w-full bg-white dark:bg-zinc-900 border-t border-zinc-500/15 py-1.5 px-2.5 text-left text-[11px] text-zinc-500 hover:underline">
+        ⚙ 管理与安装技能 (/skills)
+      </button>}
     </div>
   );
 };

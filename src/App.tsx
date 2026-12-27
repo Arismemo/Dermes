@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { AgentInspectorModal, type InspectorEntry } from "./components/AgentInspectorModal";
+import { ProjectSkillsTrustBar, useSkillCatalog } from "./components/inspector/SkillsTab";
+import { appendSkillDraft, composeLearnDraft, type SkillEntry, type SkillScope } from "./lib/skills";
+import { completeSkill } from "./lib/composerInput";
 import { SessionRecovery } from "./components/SessionRecovery";
 import { Users } from "lucide-react";
 import {
@@ -41,15 +45,16 @@ import {
   ensureCanonicalBotThread,
   isRoundtableThread,
   runRoundtable,
-  showBotRoster,
   type RoundtableStop,
 } from "./lib/bots";
 import { buildPrompt, imagesOf } from "./lib/attachments";
-import { ResizableColumn, SessionSidebar } from "./components/SessionSidebar";
+import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import {
-  beginDirectoryRequest, draftSlotKeyOf, initialNavState, narrowViewOf, reduceNav, resolveActualTargetBotId,
-  shouldShowSecondaryBotPane, type NavAction,
-} from "./lib/navigation";
+  beginDirectoryRequest, draftSlotKeyOf, initialWorkspaceNav, reduceWorkspaceNav, resolveActualTargetBotId,
+  shouldShowL1SpaceRail, botForSpace, spaceForBot, filterThreadsForSpace, defaultWidths, workspaceLayout,
+  WIDTH_KEY, type WorkspaceNavAction,
+} from "./lib/workspaceNav";
+import { workspaceThreads } from "./lib/workspaceThreads";
 import {
   consumeDraft, continuationDraft, DRAFTS_KEY, emptyDraft, restoreDraftsFromStorage, returnDraft,
   serializeDraftsForStorage, type ComposerDraft, type Drafts,
@@ -61,17 +66,13 @@ import {
   apiFailure, classifyApiFailure, completedPairs, failureNotice, prepareReadonlyContinuation,
   requestId as newRequestId, type ApiFailureKind,
 } from "./lib/apiErrors";
-import { refusedQuestion, defaults, historyRows, applySessionDetail, scopeKey, sidebarLayout } from "./lib/sessionHistory";
+import { refusedQuestion, historyRows, applySessionDetail, scopeKey } from "./lib/sessionHistory";
 import { accessDenied, directoryFailure, emptyDirectory, hiddenIds, mergePage, PAGE_SIZE, type Directory } from "./lib/sessionDirectory";
-import { SessionFooter } from "./components/SessionFooter";
 import { SidebarMotion } from "./components/SidebarMotion";
-import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
 import { Composer, type ComposerProps } from "./components/Composer";
 import { CommandPalette } from "./components/CommandPalette";
-import { JobsSheet } from "./components/JobsSheet";
-import { BotsSheet } from "./components/BotsSheet";
 import { RoundtableModal } from "./components/RoundtableModal";
 
 const STORAGE_KEY = "dermes_threads_v1";
@@ -82,14 +83,12 @@ const HIDDEN_SESSIONS_KEY = "dermes_hidden_sessions_v1";
 // 空闲时写盘的防抖时间
 const PERSIST_DEBOUNCE_MS = 400;
 const TOAST_MS = 2400;
-const WIDTH_KEY = "dermes_sidebar_widths_v1";
-
 function storedWidths() {
   try {
     const widths = JSON.parse(localStorage.getItem(WIDTH_KEY) || "null");
-    if (Number.isFinite(widths?.bots) && Number.isFinite(widths?.sessions)) return widths as typeof defaults;
+    if (Object.keys(defaultWidths).every(key => Number.isFinite(widths?.[key]))) return widths as typeof defaultWidths;
   } catch { /* 使用默认宽度 */ }
-  return defaults;
+  return defaultWidths;
 }
 
 function errorText(err: unknown): string {
@@ -230,12 +229,23 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<"root" | "compute">("root");
   const [paletteQuery, setPaletteQuery] = useState("");
-  const [jobsOpen, setJobsOpen] = useState(false);
-
+  const [inspector, setInspector] = useState<InspectorEntry | null>(null);
+  const openSkills = (entry: SkillEntry) => setInspector({ tab: "skills", entry });
+  const openIdentity = () => setInspector({ tab: "identity" });
+  const openRoutines = () => setInspector({ tab: "routines" });
+  const openMemory = () => setInspector({ tab: "memory" });
+  const inspectorRef = useLatest(inspector);
+  const [focusVersion, setFocusVersion] = useState(0);
+  const [skillRevision, setSkillRevision] = useState(0);
+  const ignoredProjects = useRef(new Set<string>());
   const [profiles, setProfiles] = useState<ProfilePublic[]>([]);
-  const [nav, setNav] = useState(() => initialNavState());
+  const [nav, setNav] = useState(() => initialWorkspaceNav());
   const navRef = useRef(nav);
-  const { activeProfileId, activeThreadId, inspectedBotId } = nav;
+  const { activeProfileId, activeThreadId, activeSpaceId } = nav;
+  const scopedBotId = botForSpace(activeSpaceId) ?? "default";
+  const round = activeSpaceId === "roundtables";
+  const restoreLanding = useRef(false);
+  const remembered = useRef(new Map<string, ChatThread>());
   const [draftsBySlot, setDraftsBySlot] = useState<Drafts>(() => {
     try { return restoreDraftsFromStorage(localStorage.getItem(DRAFTS_KEY)); }
     catch { return {}; }
@@ -264,46 +274,41 @@ export const App: React.FC = () => {
   const selection = useRef(0);
   const [confirmCopy, setConfirmCopy] = useState<ReturnType<typeof prepareReadonlyContinuation> | null>(null);
   const askToCopy = (source: ChatThread) => setConfirmCopy(prepareReadonlyContinuation(source, "th_" + crypto.randomUUID()));
-  const navigate = useCallback((action: NavAction) => {
-    const next = reduceNav(navRef.current, action);
+  const navigate = useCallback((action: WorkspaceNavAction) => {
+    const activeSpaceIdBefore = navRef.current.activeSpaceId;
+    const next = reduceWorkspaceNav(navRef.current, action);
     if (next === navRef.current) return;
     navRef.current = next;
     setNav(next);
-    setSidebarPeekOpen(false);
-    // 仅切换视图时保留当前快照、在途读取及手动收起意愿。
-    if (action.type === "NARROW_BACK" || action.type === "OPEN_NARROW_PRIMARY" ||
-        action.type === "SHOW_CHAT" || action.type === "COLLAPSE_BOT_PANE") return;
+    if (action.type === "BOT_DELETED" && next.activeSpaceId === activeSpaceIdBefore) return;
+    if (action.type === "NARROW_BACK" || action.type === "NARROW_GO") return;
+    restoreLanding.current = !!next.activeThreadId && (
+      action.type === "SELECT_SPACE" || action.type === "SWITCH_PROFILE" ||
+      action.type === "BOT_DELETED" || action.type === "ACTIVE_THREAD_DELETED");
     selection.current++;
     setConfirmCopy(null);
     setPreview(null);
     setReading(false);
     setReadError("");
   }, []);
-  const [media] = useState(() => window.matchMedia("(max-width: 859px)"));
-  const [narrow, setNarrow] = useState(media.matches);
-  useEffect(() => {
-    const change = () => {
-      setNarrow(media.matches);
-      setSidebarPeekOpen(false);
-    };
-    media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, [media]);
   const [botsWorkspace, setBotsWorkspace] = useState<BotsWorkspaceState | null>(null);
   const bots = botsWorkspace?.bots ?? [];
-  const secondary = shouldShowSecondaryBotPane(nav, bots);
-  const view = narrowViewOf(nav, secondary);
-  const showPrimary = narrow ? view === "primary" : sidebarPinned;
-  const showSessions = secondary && (narrow ? view === "secondary" : sidebarPinned);
-  const showChat = !narrow || view === "chat";
-  const toggleSidebar = () => {
-    setSidebarPeekOpen(false);
-    if (narrow) navigate({ type: showChat ? "OPEN_NARROW_PRIMARY" : "SHOW_CHAT" });
-    else setSidebarPinned(v => !v);
-  };
+  const roundtables = threads.filter(t => t.profileId === activeProfileId && isRoundtableThread(t))
+    .sort((a,b) => b.updatedAt - a.updatedAt);
+  const hasL1 = shouldShowL1SpaceRail(bots, !!roundtables.length);
   const [widths, setWidths] = useState(storedWidths);
   const [viewport, setViewport] = useState(window.innerWidth);
-  const layout = sidebarLayout(viewport, widths, showSessions);
+  const layout = workspaceLayout(viewport, widths, hasL1);
+  const { narrow } = layout;
+  const missingSpace = !!botsWorkspace && scopedBotId !== "default" && !bots.some(b => b.id === scopedBotId);
+  const showChat = !narrow || nav.narrowPane === "chat" || (!hasL1 && missingSpace);
+  const toggleSidebar = () => {
+    setSidebarPeekOpen(false);
+    if (narrow && missingSpace && !hasL1) { selectSpace("default"); return; }
+    if (narrow) navigate({ type: "NARROW_GO", pane: showChat ? "threads" : "chat" });
+    else setSidebarPinned(v => !v);
+  };
+  useEffect(() => { if (narrow) setSidebarPeekOpen(false); }, [narrow]);
   useEffect(() => {
     const resize = () => setViewport(window.innerWidth);
     window.addEventListener("resize", resize);
@@ -313,7 +318,7 @@ export const App: React.FC = () => {
     try { localStorage.setItem(WIDTH_KEY, JSON.stringify(widths)); } catch { /* 只在本次窗口生效 */ }
   }, [widths]);
   const resizeColumn = (key: keyof typeof widths, value: number) => {
-    const next = sidebarLayout(viewport, { ...widths, [key]: value }, showSessions);
+    const next = workspaceLayout(viewport, { ...widths, [key]: value }, hasL1);
     setWidths(prev => ({ ...prev, [key]: next[key] }));
   };
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
@@ -321,14 +326,13 @@ export const App: React.FC = () => {
 
   // 技能、模型、服务端会话三份目录。拉不到就是空的，不影响连接状态
   const [catalogResult, setCatalog] = useState<{ key: string; data: WorkspaceCatalog } | null>(null);
-  const catalogKey = scopeKey(activeProfileId, nav.draftTargetBotId, connection?.activeTransport ?? "api");
+  const catalogKey = scopeKey(activeProfileId, scopedBotId, connection?.activeTransport ?? "api");
   const catalog = catalogResult?.key === catalogKey ? catalogResult.data : null;
   const models = React.useMemo(() => uniqueModels(catalog?.models ?? []), [catalog]);
   // 在本地移除过的服务端会话，不再混进列表
   const [hiddenRemoteIds, setHiddenRemoteIds] = useState<string[]>(
     loadHiddenSessions
   );
-  const [botsSheetOpen, setBotsSheetOpen] = useState(false);
   const [roundtableOpen, setRoundtableOpen] = useState(false);
   // 正在生成的这一轮属于哪位分身，侧栏花名册里它的色点会呼吸
   const [streamingBotId, setStreamingBotId] = useState<string | null>(null);
@@ -353,7 +357,7 @@ export const App: React.FC = () => {
   const healthSeqRef = useRef(0);
   const switchingProfileRef = useRef(false);
   const botsSeqRef = useRef(0);
-  const botsEscapeGuardRef = useRef<() => boolean>(() => false);
+
   // 正在进行的这一场圆桌。Esc 之后记下"用户叫停了"，调度器在请下一位发言之前看到就收场。
   // 给各位成员看的讨论记录也记在这里
   const roundtableRef = useRef<{
@@ -431,13 +435,11 @@ export const App: React.FC = () => {
   );
 
   const [revision, refreshSessions] = React.useReducer((n: number) => n + 1, 0);
-  const scope = scopeKey(activeProfileId, inspectedBotId ?? "default", "");
+  const scope = scopeKey(activeProfileId, scopedBotId, "");
   const botSessionsReqSeqRef = useRef(new Map<string, number>());
   const [directories, setDirectories] = useState<Record<string, Directory>>({});
   const directoryRef = useRef<Record<string, Directory>>({});
-  const primaryScope = scopeKey(activeProfileId, "default", "");
-  const primaryListing = directories[primaryScope];
-  const listing = directories[scope];
+  const listing = round ? undefined : directories[scope];
   // 在创建完成与首帧受理之间保存返回的 id，切走不发送，也不重复 POST。
   const reservations = useRef(new Map<string, string>());
   const cacheDirectory = useCallback((key: string, entry: Directory) => {
@@ -488,6 +490,7 @@ export const App: React.FC = () => {
       if (JSON.parse(key)[0] !== activeProfileId) continue;
       beginDirectoryRequest(botSessionsReqSeqRef.current, key);
       delete entries[key];
+      remembered.current.delete(key);
       reservations.current.delete(key);
     }
     directoryRef.current = entries;
@@ -497,8 +500,14 @@ export const App: React.FC = () => {
     if (connection?.ok) void loadPage(activeProfileId, "default");
   }, [activeProfileId, connection?.ok, connection?.activeTransport, revision, loadPage]);
   useEffect(() => {
-    if (connection?.ok && inspectedBotId) void loadPage(activeProfileId, inspectedBotId);
-  }, [activeProfileId, inspectedBotId, connection?.ok, connection?.activeTransport, revision, loadPage]);
+    if (connection?.ok && !round && scopedBotId !== "default" && !directoryRef.current[scope]?.status) {
+      void loadPage(activeProfileId, scopedBotId);
+    }
+  }, [activeProfileId, scopedBotId, scope, round, connection?.ok, connection?.activeTransport, loadPage]);
+  useEffect(() => {
+    if (!revision || !connection?.ok || round || scopedBotId === "default") return;
+    void loadPage(activeProfileId, scopedBotId);
+  }, [revision]);
 
   // 同步历史只能替换当前快照。后台刷新不派发任何导航事件。
   const readThread = useCallback((thread: ChatThread) => {
@@ -508,6 +517,9 @@ export const App: React.FC = () => {
         streamingThreadIdRef.current === thread.id) return;
     const seq = ++selection.current;
     if (!sessionId && !thread.isCanonicalBotChat) return;
+    if (sessionId && !thread.isCanonicalBotChat) {
+      remembered.current.set(scopeKey(profileId, botId, ""), { ...thread, messages: [] });
+    }
     setPreview(thread);
     const key = scopeKey(profileId, botId, "");
     if (!sessionId || accessDenied(directoryRef.current[key])) { setReading(false); return; }
@@ -532,9 +544,9 @@ export const App: React.FC = () => {
       .finally(() => { if (seq === selection.current) setReading(false); });
   }, [recordDenial]);
 
-  const openThread = (thread: ChatThread, fromPalette = false) => {
+  const openThread = (thread: ChatThread) => {
     if (thread.profileId !== navRef.current.activeProfileId) return;
-    navigate({ type: "SELECT_THREAD", thread, fromPalette });
+    navigate({ type: "SELECT_THREAD", thread });
     readThread(thread);
   };
 
@@ -543,14 +555,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!connection?.ok) return;
     const seq = ++catalogSeqRef.current;
-    const botId = nav.draftTargetBotId;
+    const botId = scopedBotId;
     const publish = (data: WorkspaceCatalog) => {
       if (catalogSeqRef.current === seq) setCatalog({ key: catalogKey, data });
     };
     invoke<WorkspaceCatalog>("fetch_workspace_catalog", { profileId: activeProfileId, botId, includeSessions: false })
       .then(publish).catch(() => publish({ skills: [], models: [], remoteSessions: [] }));
     return () => { catalogSeqRef.current++; };
-  }, [activeProfileId, nav.draftTargetBotId, catalogKey, connection]);
+  }, [activeProfileId, scopedBotId, catalogKey, connection]);
 
   // 专家分身表和目录一起在后台取。取不到就当这个节点只有 default，聊天照常
   const refreshBots = useCallback(async () => {
@@ -618,6 +630,7 @@ export const App: React.FC = () => {
 
   const switchProfile = useCallback((profileId: string) => {
     navigate({ type: "SWITCH_PROFILE", profileId });
+    setToast(null);
     setCatalog(null);
     setBotsWorkspace(null);
     setConnection(null);
@@ -636,7 +649,7 @@ export const App: React.FC = () => {
         if (profileId) switchProfile(profileId);
         else {
           const boot = await invoke<BootstrapState>("get_bootstrap_state");
-          if (seq !== healthSeqRef.current) return;
+          if (seq !== healthSeqRef.current || inspectorRef.current) return;
           setProfiles(boot.profiles);
           if (boot.activeProfileId !== navRef.current.activeProfileId) {
             if (streamingRef.current) return;
@@ -671,28 +684,27 @@ export const App: React.FC = () => {
   // 不动 checkingHealth，顶栏的错误胶囊不会在刷新期间闪一下。
   useEffect(() => {
     const onFocus = () => {
+      if (inspectorRef.current) return;
       // 活动轮次仍由原连接处理。刷新下一轮的通道，但不覆盖流中的历史。
       if (!streamingRef.current) refreshSessions();
       void refreshHealth(true);
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshHealth]);
+  }, [refreshHealth, inspectorRef]);
 
   const handleSelectProfile = (profileId: string) => refreshHealth(false, profileId);
-  const handleNewChat = () => navigate({ type: "NEW_DEFAULT_CHAT" });
-
-  // 浏览分身只发 GET。没有绑定的主对话在首次发送时才创建。
-  const handleSelectBot = (botId: string) => {
-    if (navRef.current.activeProfileId !== activeProfileId) return;
-    const { thread } = ensureCanonicalBotThread(threadsRef.current, activeProfileId, { id: botId });
-    if (!narrow) setSidebarPinned(true);
-    if (botId === "default" || inspectedBotId === botId) void loadPage(activeProfileId, botId);
-    navigate({ type: "SELECT_BOT_ROSTER", botId });
-    const sid = directoryRef.current[scopeKey(activeProfileId, botId, "")]?.canonicalSessionId
-      ?? botsWorkspace?.canonicalSessions?.[botId];
-    readThread(sid && !thread.remoteSessionId ? { ...thread, remoteSessionId: sid } : thread);
+  const handleNewChat = () => {
+    if (round) openRoundtable();
+    else navigate({ type: "NEW_CHAT_IN_ACTIVE_SPACE" });
   };
+  const handleDefaultChat = () => navigate({ type: "NEW_DEFAULT_HERMES_CHAT" });
+  const selectSpace = (spaceId: string) => {
+    if (navRef.current.activeProfileId !== activeProfileId) return;
+    navigate({ type: "SELECT_SPACE", spaceId,
+      fallbackThreadId: spaceId === "roundtables" ? roundtables[0]?.id : undefined });
+  };
+  const handleSelectBot = (botId: string) => selectSpace(spaceForBot(botId));
 
   const handleBotDeleted = (botId: string) => {
     const threadId = canonicalThreadId(activeProfileId, botId);
@@ -704,7 +716,9 @@ export const App: React.FC = () => {
     directoryRef.current = copy;
     setDirectories(copy);
     reservations.current.delete(deletedScope);
-    if (navRef.current.activeProfileId === activeProfileId) navigate({ type: "BOT_DELETED_FALLBACK", deletedBotId: botId });
+    remembered.current.delete(deletedScope);
+    setBotsWorkspace(old => old && { ...old, bots: old.bots.filter(b => b.id !== botId) });
+    if (navRef.current.activeProfileId === activeProfileId) navigate({ type: "BOT_DELETED", deletedBotId: botId });
   };
 
   // 发起一场圆桌：建一段记着与会分身的空对话，把问题发进去讨论就开始
@@ -739,19 +753,12 @@ export const App: React.FC = () => {
   }, []);
 
   const openCompute = (query = "") => openPalette(query, "compute");
-  const openBotsSheet = useCallback(() => setBotsSheetOpen(true), []);
-
   const openRoundtable = () => {
     if (activeRequestIdRef.current) {
       showToast("等这一轮回答结束后再发起圆桌");
       return;
     }
     setRoundtableOpen(true);
-  };
-
-  const handleSelectThread = (id: string) => {
-    const thread = visibleThreads.find(t => t.id === id);
-    if (thread) openThread(thread);
   };
 
   const handleDeleteThread = (id: string) => {
@@ -763,9 +770,10 @@ export const App: React.FC = () => {
     const sessionId = thread?.remoteSessionId && scopeKey(activeProfileId, thread.botId ?? "default", thread.remoteSessionId);
     setThreads((prev) => prev.filter((t) => t.id !== id));
     if (navRef.current.activeThreadId === id) {
-      navigate({ type: "ACTIVE_THREAD_DELETED", deletedThreadBotId: thread && resolveActualTargetBotId(nav, thread) });
+      navigate({ type: "ACTIVE_THREAD_DELETED", nextRoundtableId: roundtables.find(t => t.id !== id)?.id });
     }
     if (sessionId) {
+      if (remembered.current.get(scope)?.id === id) remembered.current.delete(scope);
       // 服务端上的会话不删：别的平台可能还在用。只是从这里不再列出来
       setHiddenRemoteIds((prev) =>
         hiddenIds(prev, sessionId)
@@ -958,7 +966,7 @@ export const App: React.FC = () => {
     setThreads((prev) => [forked, ...prev]);
     if (origin !== selection.current || navRef.current.activeThreadId !== thread.id) return;
     refreshSessions();
-    navigate({ type: "SELECT_THREAD", thread: forked, fromPalette: true });
+    navigate({ type: "SELECT_THREAD", thread: forked });
     showToast("已派生出新的对话分支");
   };
 
@@ -1031,7 +1039,11 @@ export const App: React.FC = () => {
   // Esc 停止生成，以及审批卡片上的 Y / S / A / N
   const keysRef = useLatest({
     cancel: () => void handleCancelStream(),
-    newChat: handleNewChat,
+    newChat: handleNewChat, defaultChat: handleDefaultChat, openIdentity,
+    selectNumber: (n: number) => {
+      const id = n === 1 ? "default" : bots.filter(b => b.id !== "default")[n - 2]?.id;
+      if (id) handleSelectBot(id);
+    },
     toggleSidebar,
     openConfig: () => void handleOpenConfig(),
     openPalette,
@@ -1039,20 +1051,12 @@ export const App: React.FC = () => {
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({
-    confirmCopy,
-    paletteOpen, paletteMode,
-    botsSheetOpen,
-    roundtableOpen,
-    jobsOpen,
-    sidebarPeekOpen,
+    inspector, confirmCopy, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
   });
-  // 定时任务面板的新建栏、确认删除要先于面板本身收起；专家分身面板的编辑表单也是。
-  // 面板把判断登记在这里，全局 Esc 来问一声
-  const jobsEscapeGuardRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     const togglePalette = (mode: "compute" | "root") => {
-      if (overlaysRef.current.confirmCopy) return;
+      if (overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
       if (overlaysRef.current.paletteOpen && overlaysRef.current.paletteMode === mode) {
         setPaletteOpen(false);
       } else {
@@ -1062,19 +1066,24 @@ export const App: React.FC = () => {
     const nativeCompute = () => togglePalette("compute");
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (overlaysRef.current.inspector) return;
+      if (overlaysRef.current.roundtableOpen) {
+        if (e.key === "Escape") setRoundtableOpen(false);
+        return;
+      }
       if (overlaysRef.current.confirmCopy) { if (e.key === "Escape") setConfirmCopy(null); return; }
       if (e.metaKey || e.ctrlKey) {
         const key = e.key.toLowerCase();
         if (e.metaKey && !e.altKey && !e.shiftKey && (key === "k" || key === "m")) {
           e.preventDefault();
           togglePalette(key === "m" ? "compute" : "root");
-        } else if (e.metaKey && key === "b") {
-          e.preventDefault();
-          keysRef.current.toggleSidebar();
-        } else if (e.metaKey && key === "n") {
+        } else if (e.metaKey && !e.altKey && (key === "n" || !e.shiftKey && /^[bi1-9]$/.test(key))) {
           e.preventDefault();
           setPaletteOpen(false);
-          keysRef.current.newChat();
+          if (key === "n") e.shiftKey ? keysRef.current.defaultChat() : keysRef.current.newChat();
+          else if (key === "b") keysRef.current.toggleSidebar();
+          else if (key === "i") keysRef.current.openIdentity();
+          else keysRef.current.selectNumber(Number(key));
         } else if (e.metaKey && e.key === ",") {
           e.preventDefault();
           keysRef.current.openConfig();
@@ -1086,22 +1095,6 @@ export const App: React.FC = () => {
       if (e.key === "Escape") {
         // 命令面板自己处理 Esc；其余的浮层从上往下，一下关一层
         if (overlaysRef.current.paletteOpen) return;
-        if (overlaysRef.current.botsSheetOpen) {
-          // 编辑表单还开着：这一下只退回列表
-          if (botsEscapeGuardRef.current()) return;
-          setBotsSheetOpen(false);
-          return;
-        }
-        if (overlaysRef.current.roundtableOpen) {
-          setRoundtableOpen(false);
-          return;
-        }
-        if (overlaysRef.current.jobsOpen) {
-          // 新建栏或确认删除还开着：这一下只收起它们
-          if (jobsEscapeGuardRef.current()) return;
-          setJobsOpen(false);
-          return;
-        }
         if (activeRequestIdRef.current) {
           e.preventDefault();
           keysRef.current.cancel();
@@ -1147,6 +1140,7 @@ export const App: React.FC = () => {
     streamSupportsSteer.current = Boolean(connection?.capabilities?.supportsSteer);
     streamingRef.current = true;
     setAdmitted(false);
+    let mayChangeSkills = /^\s*\/learn\s/.test(request.prompt);
     let accepted = false;
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
@@ -1301,6 +1295,7 @@ export const App: React.FC = () => {
           break;
         }
         case "tool_call_started": {
+          if (ev.name === "skill_manage") mayChangeSkills = true;
           flushPendingDeltas();
           setThreads((prev) =>
             patchMessage(prev, (message) => {
@@ -1404,6 +1399,8 @@ export const App: React.FC = () => {
         }
         case "completed": {
           if (!finish()) return;
+          if (mayChangeSkills && navRef.current.activeProfileId === activeProfileId &&
+              (botForSpace(navRef.current.activeSpaceId) ?? "default") === (request.botId ?? "default")) setSkillRevision(v => v+1);
           setThreads((prev) =>
             prev.map((thread) => {
               if (thread.id !== threadId) return thread;
@@ -1597,7 +1594,7 @@ export const App: React.FC = () => {
 
       const member = memberCatalogs.get(speaker.id);
       const choice = resolveEffectiveCompute({
-        activeBot: speaker, activeProfile, models: member?.models ?? [],
+        activeBot: speaker, explicitDefault: botsWorkspace?.isLocalGateway, activeProfile, models: member?.models ?? [],
         activeModelFromHealth: member?.runtimeModel, runtimeProvider: member?.runtimeProvider,
         sessionModelOverride: activeModelOverride, sessionReasoningEffort: draft.reasoningEffort,
         effortSource: draft.effortSource,
@@ -1690,7 +1687,7 @@ export const App: React.FC = () => {
       const textFiles = attachments.filter((item) => item.kind === "text");
       const now = Date.now();
       const origin = selection.current;
-      if (draftSlotKeyOf(navRef.current) !== draftKey || isReadingRemoteThread || readError ||
+      if (missingSpace || draftSlotKeyOf(navRef.current) !== draftKey || isReadingRemoteThread || readError ||
           currentThread?.readOnly || blockedByRecovery || draft.hold || checkingCompute || (activeThreadId && !currentThread)) return;
       if (!connection?.ok) {
         showToast(connection?.error || "节点尚未连接，草稿已保留");
@@ -1830,12 +1827,15 @@ export const App: React.FC = () => {
           return;
         }
         reservations.current.delete(destination);
-        const action = { type: "BIND_NEW_THREAD_CREATED", threadId: targetThreadId, botId } as const;
+        const action = { type: "BIND_CREATED_THREAD", threadId: targetThreadId, spaceId: spaceForBot(botId) } as const;
         appendTurn();
-        consume(draftSlotKeyOf(reduceNav(nav, action)));
+        const boundSlot = draftSlotKeyOf(reduceWorkspaceNav(nav, action));
+        const ignored = JSON.stringify([draftKey, workingDir]);
+        if (ignoredProjects.current.delete(ignored)) ignoredProjects.current.add(JSON.stringify([boundSlot, workingDir]));
+        consume(boundSlot);
         forgetLegacyEffort(activeProfileId, botId, "");
         // 等待首帧时可能已经切走了。只写原槽和原会话，不切回、不抢焦点。
-        if (selection.current === origin && navRef.current.narrowView === nav.narrowView) navigate(action);
+        if (selection.current === origin && navRef.current.narrowPane === nav.narrowPane) navigate(action);
       };
 
       const stream = streamTurn({
@@ -1858,7 +1858,7 @@ export const App: React.FC = () => {
       sendPendingRef.current = null;
       const outcome = await stream;
       // 这一轮出错：多半是这位分身这会儿路由不过去。顺手刷新分身表，面板里的提示条才是最新的
-      if (navRef.current.activeProfileId === activeProfileId && navRef.current.draftTargetBotId === botId) {
+      if (navRef.current.activeProfileId === activeProfileId && (botForSpace(navRef.current.activeSpaceId) ?? "default") === botId) {
         if (outcome.error !== null) void refreshBots();
         refreshSessions();
       }
@@ -1867,33 +1867,27 @@ export const App: React.FC = () => {
     }
   };
 
-  // 本地对话和还没点开的服务端会话合成一份列表，按时间排。
-  // 已经点开过的服务端会话在 threads 里，按会话 id 去重，不再重复列出。
-  const localThreads = threads.filter((t) => t.profileId === activeProfileId);
-  const knownSessionIds = new Set(localThreads.filter(t => !t.botId || t.botId === "default").map(t => t.remoteSessionId));
-  const summaries = (primaryListing?.rows ?? []).filter(row => !knownSessionIds.has(row.id));
-  const visibleThreads = [
-    ...localThreads,
-    ...historyRows(activeProfileId, "default", summaries, [], hiddenRemoteIds, native),
-  ].sort((a, b) => b.updatedAt - a.updatedAt);
+  const localThreads = React.useMemo(() => threads.filter(t => t.profileId === activeProfileId), [threads, activeProfileId]);
+  const visibleThreads = React.useMemo(() => workspaceThreads(activeProfileId, [...bots.map(b => b.id), scopedBotId],
+    localThreads, directories, botsWorkspace?.canonicalSessions, hiddenRemoteIds, reservations.current,
+    native, [...remembered.current.values()], nav.lastThreadBySpace.default === canonicalThreadId(activeProfileId, "default")),
+    [activeProfileId, bots, scopedBotId, localThreads, directories, botsWorkspace, hiddenRemoteIds, native, nav.lastThreadBySpace]);
+  const rows = filterThreadsForSpace(visibleThreads, activeSpaceId);
+  const main = rows.find(t => t.isCanonicalBotChat);
+  const selectedRow = rows.find(t => t.id === activeThreadId);
   const currentThread = preview?.profileId === activeProfileId && preview.id === activeThreadId
-    ? preview : localThreads.find(t => t.id === activeThreadId) ?? null;
-  const activeBotId = resolveActualTargetBotId(nav, currentThread) ?? "default";
-  const denied = !currentThread?.participantBotIds && accessDenied(listing);
-  const rows = denied
-    ? localThreads.filter(t => (t.botId ?? "default") === activeBotId && !t.participantBotIds && !t.isCanonicalBotChat)
-    : historyRows(activeProfileId, activeBotId,
-        (listing?.rows ?? []).filter(r => r.id !== reservations.current.get(scope)), threads, hiddenRemoteIds, native);
-  const storedMain = ensureCanonicalBotThread(localThreads, activeProfileId, { id: activeBotId }).thread;
-  const mainId = storedMain.remoteSessionId || listing?.canonicalSessionId || botsWorkspace?.canonicalSessions?.[activeBotId];
-  const canonical = mainId ? { ...storedMain, remoteSessionId: mainId } : storedMain;
-  const mainRow = !denied && rows.find(t => canonical.remoteSessionId ? t.remoteSessionId === canonical.remoteSessionId : t.title === "Bot Chat");
-  const main = mainRow ? { ...canonical, remoteSessionId: mainRow.remoteSessionId, readOnly: mainRow.readOnly } : canonical;
+    ? preview : selectedRow ?? null;
+  const activeBotId = scopedBotId;
+  const denied = accessDenied(listing);
+  React.useLayoutEffect(() => {
+    if (!restoreLanding.current || !selectedRow || !connection?.ok) return;
+    restoreLanding.current = false;
+    readThread(selectedRow);
+  }, [selectedRow, connection?.ok, readThread]);
   useEffect(() => {
-    if (listing?.status === "ok" && main.remoteSessionId && activeThreadId === main.id && preview && !preview.remoteSessionId && !sendPendingRef.current) {
-      readThread(main);
-    }
-  }, [listing, activeThreadId, main.remoteSessionId, preview?.remoteSessionId, readThread]);
+    if (listing?.status === "ok" && main?.remoteSessionId && activeThreadId === main.id &&
+      preview && !preview.remoteSessionId && !sendPendingRef.current) readThread(main);
+  }, [listing, activeThreadId, main?.remoteSessionId, preview?.remoteSessionId, readThread]);
 
   const previousAccess = useRef({ scope, denied });
   useEffect(() => {
@@ -1908,7 +1902,7 @@ export const App: React.FC = () => {
   const lastSync = useRef(new Map<string, number>());
   useEffect(() => {
     const syncMirror = () => {
-      if (denied || !currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
+      if (inspectorRef.current || denied || !currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
       if (currentThread.messages.every(m => m.id.startsWith("rm_"))) readThread(currentThread);
     };
     window.addEventListener("focus", syncMirror);
@@ -1921,20 +1915,15 @@ export const App: React.FC = () => {
   const blockedByRecovery = Boolean(currentThread?.pausedUnknown || currentThread?.recoveredApprovals?.length);
   const isReadingRemoteThread = reading;
   const showStageZero = !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
-  const rosterShown = showBotRoster(bots);
   const activeBot =
     activeBotId === "default"
       ? botById(bots, "default")
       : bots.find((bot) => bot.id === activeBotId);
-  // 花名册列出来之后，各分身的永久主对话由"切换至专家"代表，不再在对话列表里重复一行
-  const paletteThreads = rosterShown
-    ? visibleThreads.filter((t) => !t.isCanonicalBotChat)
-    : visibleThreads;
-  // 节点上有两位以上分身时侧栏也值得打开：花名册在那里面
-  const sidebarReachable = visibleThreads.length >= 2 || bots.length > 0;
-  const canUnlockHistoryNav = narrow || sidebarReachable || sidebarPinned;
+  const paletteThreads = visibleThreads.filter(t => !t.isCanonicalBotChat || t.messages.length || t.remoteSessionId);
+  const sidebarReachable = !!visibleThreads.length || hasL1;
+  const canUnlockHistoryNav = narrow ? sidebarReachable : sidebarPinned ? !hasL1 : sidebarReachable;
   const canSteer = streamSupportsSteer.current;
-  const jobsAvailable = Boolean(connection?.capabilities?.supportsJobsApi);
+  const jobsAvailable = native || Boolean(connection?.capabilities?.supportsJobsApi);
   const draftKey = draftSlotKeyOf(nav);
   const draft = draftsBySlot[draftKey] ?? {
     ...emptyDraft(currentThread), ...legacyEffort(activeProfileId, activeBotId, activeThreadId ?? ""),
@@ -1952,14 +1941,14 @@ export const App: React.FC = () => {
   const runtimeModel = sessionModel || catalog?.runtimeModel || (activeBotId === "default" ? connection?.activeModel : null);
   const runtimeProvider = sessionModel ? currentThread?.sessionProvider : catalog?.runtimeProvider;
   const [baseCompute, compute] = React.useMemo(() => {
-    const params = { activeProfile, activeBot, models, activeModelFromHealth: runtimeModel, runtimeProvider };
+    const params = { activeProfile, activeBot, explicitDefault: botsWorkspace?.isLocalGateway, models, activeModelFromHealth: runtimeModel, runtimeProvider };
     const base = resolveEffectiveCompute({ ...params, sessionModelOverride: null, sessionReasoningEffort: null });
     const selected = draft.modelOverride || draft.reasoningEffort ? resolveEffectiveCompute({ ...params,
       sessionModelOverride: activeModelOverride,
       sessionReasoningEffort: draft.reasoningEffort, effortSource: draft.effortSource }) : base;
     return [base, selected];
-  }, [activeProfile, activeBot, models, runtimeModel, runtimeProvider, activeModelOverride, draft.reasoningEffort, draft.effortSource]);
-  const checkingCompute = !catalog && Boolean(draft.reasoningEffort || (activeBotId !== "default" && activeBot?.model) || activeBot?.reasoningEffort ||
+  }, [activeProfile, activeBot, botsWorkspace?.isLocalGateway, models, runtimeModel, runtimeProvider, activeModelOverride, draft.reasoningEffort, draft.effortSource]);
+  const checkingCompute = !catalog && Boolean(draft.reasoningEffort || ((activeBotId !== "default" || botsWorkspace?.isLocalGateway) && activeBot?.model) || activeBot?.reasoningEffort ||
     activeProfile?.reasoningEffort || activeProfile?.model && activeProfile.model !== "hermes-agent");
   useEffect(() => {
     if (!draft.reasoningEffort || compute.hasEffortOverride || !models.length || reading || readError ||
@@ -1974,8 +1963,8 @@ export const App: React.FC = () => {
         activeProfileId !== confirmCopy.targetProfileId || activeBotId !== confirmCopy.targetBotId ||
         draftSlotKeyOf(navRef.current) !== draftKey) return;
     const thread = confirmCopy.newThread;
-    const action = { type: "BIND_NEW_THREAD_CREATED", threadId: thread.id, botId: confirmCopy.targetBotId } as const;
-    const target = draftSlotKeyOf(reduceNav(nav, action));
+    const action = { type: "BIND_CREATED_THREAD", threadId: thread.id, spaceId: spaceForBot(confirmCopy.targetBotId) } as const;
+    const target = draftSlotKeyOf(reduceWorkspaceNav(nav, action));
     // navigate 同步更新 navRef，第二次点击无法再通过原槽校验。
     navigate(action);
     setDraftsBySlot(prev => ({
@@ -1985,14 +1974,38 @@ export const App: React.FC = () => {
     showToast("已创建本地会话。确认内容后再发送");
   };
 
+  const skillScope: SkillScope = {profileId:activeProfileId, botId:activeBotId, transport:native?"gateway":"api",
+    sessionId:native ? currentThread?.remoteSessionId : null, workingDir:activeWorkingDir};
+  const skillKey = JSON.stringify([draftKey, skillScope]);
+  const skills = useSkillCatalog(skillScope, !!connection?.ok && !denied, skillRevision);
+  const refreshSkills = (scope:SkillScope) => {
+    const now = navRef.current;
+    if (scope.profileId === now.activeProfileId && scope.botId === (botForSpace(now.activeSpaceId) ?? "default"))
+      setSkillRevision(v => v+1);
+  };
+  const insertSkill = (text:string) => {
+    if (draftSlotKeyOf(navRef.current) !== draftKey) return;
+    const caret = inspector?.entry?.mentionCaret;
+    updateDraft(d => {
+      if (caret != null && text.startsWith("@") && d.text === draft.text) {
+        const result = completeSkill(d.text, caret, text.slice(1).trim());
+        if (result.text !== d.text) return {...d, text:result.text, textVersion:(d.textVersion ?? 0)+1};
+      }
+      return appendSkillDraft(d,text);
+    });
+    setInspector(null);
+    navigate({type:"NARROW_GO", pane:"chat"});
+    setFocusVersion(v => v+1);
+  };
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
-    visible: showChat && !paletteOpen && !botsSheetOpen && !roundtableOpen && !jobsOpen && !confirmCopy,
+    focusVersion, onOpenSkills: openSkills,
+    visible: showChat && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
-    sendBlocked: blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
+    sendBlocked: missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
     canSteer: admitted && canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
-    skills: catalog?.skills ?? [],
+    skills,
     bots,
     activeBotId,
     isCanonicalBotChat: Boolean(currentThread?.isCanonicalBotChat),
@@ -2003,67 +2016,33 @@ export const App: React.FC = () => {
     onCancel: handleCancelStream,
     onNotify: showToast,
     onOpenCommandPalette: openPalette,
-    onOpenJobsSheet: () => setJobsOpen(true),
-    onOpenBotsSheet: openBotsSheet,
+    onOpenRoutines: openRoutines, onOpenMemory: openMemory, onOpenIdentity: openIdentity,
     onOpenRoundtable: openRoundtable,
     onNewChat: handleNewChat,
     onForkCurrentThread: handleForkCurrentThread,
     onSetWorkingDir: handleSetWorkingDir,
   };
 
-  const primary = (mode: "pinned" | "floating") => (
-    <Sidebar mode={mode} bots={bots} inspectedBotId={inspectedBotId}
-      onReturnToChat={narrow ? toggleSidebar : undefined}
-      activeBotId={activeBotId} streamingBotId={streamingBotId}
-      threads={visibleThreads} activeThreadId={activeThreadId}
-      cached={t => !t.participantBotIds && accessDenied(directories[scopeKey(activeProfileId, t.botId ?? "default", "")])}
-      footer={<SessionFooter entry={primaryListing} onLoad={offset => void loadPage(activeProfileId, "default", offset, true)}/>}
-      onSelectThread={handleSelectThread} onDeleteThread={handleDeleteThread}
-      onSelectBot={handleSelectBot} onOpenBotsSheet={openBotsSheet}/>
-  );
-  const sessions = secondary && inspectedBotId && (
-    <SessionSidebar key={scope} bot={activeBot?.name ?? inspectedBotId}
-      rows={rows.filter(t => t !== mainRow && !t.isCanonicalBotChat)} main={main}
-      entry={listing} activeId={activeThreadId}
-      onLoad={offset => void loadPage(activeProfileId, inspectedBotId, offset, true)}
-      onBack={() => navigate({ type: "COLLAPSE_BOT_PANE" })}
-      onReturnAll={narrow ? () => navigate({ type: "NARROW_BACK" }) : undefined}
-      onCreate={() => navigate({ type: "NEW_BOT_CHAT", botId: inspectedBotId })}
-      onOpen={openThread}
-      onRefresh={() => {
-        void loadPage(activeProfileId, inspectedBotId, 0, true);
-        if (currentThread?.remoteSessionId && !denied) readThread(currentThread);
-      }}/>
+  const sidebar = (mode: "pinned" | "floating") => (
+    <WorkspaceSidebar mode={mode} bots={bots} nav={nav} layout={layout} streamingBotId={streamingBotId}
+      spaceName={round ? "圆桌讨论" : activeBot?.name ?? scopedBotId} roundtables={roundtables.length}
+      rows={rows.filter(t => !t.isCanonicalBotChat)} main={main} entry={listing}
+      onLoad={offset => void loadPage(activeProfileId, scopedBotId, offset, true)}
+      onRefresh={() => void loadPage(activeProfileId, scopedBotId, 0, true)}
+      onSelectSpace={selectSpace} onToggle={toggleSidebar} onResize={resizeColumn}
+      onOpen={openThread} onDelete={handleDeleteThread} onNewChat={handleNewChat}
+      onInspector={openIdentity} onBack={() => navigate({ type: "NARROW_BACK", hasL1Rail: hasL1 })}
+      onCreateBot={botsWorkspace?.isLocalGateway ? () => setInspector({tab:"identity", creating:true}) : undefined}/>
   );
 
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-transparent text-zinc-900 dark:text-zinc-100">
-      {/* 常驻态毛玻璃侧边栏（仅用户主动固定时占宽） */}
-      {narrow ? showPrimary && primary("pinned") : (
-        <SidebarMotion open={showPrimary}>
-          <ResizableColumn width={layout.bots} label="调整分身栏宽度" onResize={width => resizeColumn("bots", width)}>
-            {primary("pinned")}
-          </ResizableColumn>
-        </SidebarMotion>
-      )}
-      {narrow ? showSessions && sessions : (
-        <SidebarMotion open={showSessions}>
-          <ResizableColumn width={layout.sessions} label="调整会话栏宽度" onResize={width => resizeColumn("sessions", width)}>
-            {sessions}
-          </ResizableColumn>
-        </SidebarMotion>
-      )}
-
-      {/* 触发区和抽屉共用离开事件，快速越过抽屉时也能收起。 */}
-      {!narrow && !sidebarPinned && sidebarReachable && (
-        <div
-          onMouseEnter={() => setSidebarPeekOpen(true)}
-          onMouseLeave={() => setSidebarPeekOpen(false)}
-          className="fixed left-0 top-11 bottom-0 w-2.5 z-30"
-        >
-          <SidebarMotion floating open={sidebarPeekOpen}>
-            {primary("floating")}
-          </SidebarMotion>
+      {narrow ? !showChat && sidebar("pinned") :
+        <SidebarMotion open={sidebarPinned}>{sidebar("pinned")}</SidebarMotion>}
+      {!narrow && !sidebarPinned && (
+        <div onMouseEnter={() => setSidebarPeekOpen(true)} onMouseLeave={() => setSidebarPeekOpen(false)}
+          className="fixed left-0 top-11 bottom-0 w-2.5 z-30">
+          <SidebarMotion floating open={sidebarPeekOpen}>{sidebar("floating")}</SidebarMotion>
         </div>
       )}
 
@@ -2072,18 +2051,18 @@ export const App: React.FC = () => {
         <TitleBar
           canShowSidebarToggle={canUnlockHistoryNav}
           sidebarPinned={!narrow && sidebarPinned}
-          backToSessions={narrow && secondary}
-          onToggleSidebar={narrow && secondary ? () => navigate({ type: "NARROW_BACK" }) : toggleSidebar}
+          backToSessions={narrow}
+          onToggleSidebar={toggleSidebar}
           profiles={profiles}
           activeProfileId={activeProfileId}
           connection={connection}
           checkingHealth={checkingHealth}
-          canStartNewChat={!!activeThreadId || !!inspectedBotId}
-          activeBot={activeBot}
+          canStartNewChat={!!activeThreadId && (narrow || !sidebarPinned)}
+          activeBot={round ? undefined : activeBot} roundtable={round}
           totalBotsCount={bots.length}
           onNewChat={handleNewChat}
           onOpenCommandPalette={() => openPalette()}
-          onOpenBotsSheet={openBotsSheet}
+          onOpenIdentity={openIdentity}
         />
 
         {/* 整个应用只有这一个输入框实例。空状态、读取中和对话状态之间切换时它不卸载，
@@ -2095,6 +2074,9 @@ export const App: React.FC = () => {
               : "flex-1 min-h-0 flex flex-col"
           }
         >
+          {missingSpace && <div role="alert" className="text-xs text-amber-600 p-2">
+            当前节点未列出 @{scopedBotId}，草稿已保留，请刷新分身或切换至其他身份。
+          </div>}
           {readError ? (
             <div role="alert" className="m-auto p-6 text-sm break-words">{readError} <button className="underline" onClick={() => currentThread && readThread(currentThread)}>重试</button></div>
           ) : showStageZero ? (
@@ -2144,6 +2126,7 @@ export const App: React.FC = () => {
               key={activeThreadId}
               messages={currentMessages}
               onDecideApproval={handleDecideApproval}
+              onLearnFromMessage={() => insertSkill(composeLearnDraft())}
               onForkFromHere={handleForkFromHere}
               onContinueIncomplete={draft.hold || currentThread?.readOnly ? undefined : handleContinueIncomplete}
             />
@@ -2186,15 +2169,18 @@ export const App: React.FC = () => {
           {activeRequestId && streamingThreadIdRef.current !== activeThreadId &&
             <p className="text-center text-xs mb-2">其他会话正在生成，结束后可发送</p>}
           {denied && <p role="alert" className="text-xs text-center px-3 text-amber-700 dark:text-amber-300">
-            {listing.error} <button className="underline" onClick={() => void loadPage(activeProfileId, activeBotId, 0, true)}>重试</button>
+            {listing?.error} <button className="underline" onClick={() => void loadPage(activeProfileId, activeBotId, 0, true)}>重试</button>
           </p>}
           {draft.reasoningEffort && !compute.hasEffortOverride && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{checkingCompute ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
+          {activeWorkingDir && botsWorkspace?.isLocalGateway && !currentThread?.participantBotIds &&
+            <ProjectSkillsTrustBar key={skillKey} slot={draftKey} scope={skillScope} ignored={ignoredProjects} onChanged={refreshSkills}/>}
           <Composer centered={showStageZero} {...composerProps} />
         </div>
       </main>
 
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
       <CommandPalette
+        onOpenSkills={openSkills}
         initialMode={paletteMode}
         effectiveCompute={compute}
         scope={computeScope}
@@ -2209,13 +2195,13 @@ export const App: React.FC = () => {
         models={models}
         threads={paletteThreads}
         bots={bots}
-        sidebarPinned={showPrimary}
+        sidebarPinned={sidebarPinned && !narrow}
         canFork={Boolean(currentThread?.messages.length)}
         jobsAvailable={jobsAvailable}
         currentWorkingDir={activeWorkingDir}
         onNewChat={handleNewChat}
-        onOpenJobsSheet={() => setJobsOpen(true)}
-        onOpenBotsSheet={openBotsSheet}
+        onOpenRoutines={openRoutines} onOpenMemory={openMemory} onDefaultChat={handleDefaultChat}
+        onOpenIdentity={openIdentity}
         onOpenRoundtable={openRoundtable}
         onSelectBot={(botId) => void handleSelectBot(botId)}
         onToggleSidebarPin={toggleSidebar}
@@ -2223,7 +2209,7 @@ export const App: React.FC = () => {
         onApplyComputeOverride={applyCompute}
         onSelectThread={id => {
           const thread = paletteThreads.find(t => t.id === id);
-          if (thread) openThread(thread, true);
+          if (thread) openThread(thread);
         }}
         onForkCurrentThread={handleForkCurrentThread}
         onSetWorkingDir={handleSetWorkingDir}
@@ -2231,37 +2217,20 @@ export const App: React.FC = () => {
         onOpenConfig={handleOpenConfig}
       />
 
-      {/* 定时任务：一周才碰两次的东西，只在叫它的时候出现 */}
-      <JobsSheet
-        profileId={activeProfileId}
-        open={jobsOpen}
-        onClose={() => setJobsOpen(false)}
-        escapeGuardRef={jobsEscapeGuardRef}
-        bots={bots}
-        defaultBotId={activeBotId}
-      />
-
-      {/* 专家分身：花名册、新建、改 SOUL.md。单分身时这里是唯一能建第二位的入口 */}
-      <BotsSheet
-        key={activeProfileId}
-        activeProfile={activeProfile}
-        profileId={activeProfileId}
-        open={botsSheetOpen}
-        onClose={() => setBotsSheetOpen(false)}
-        escapeGuardRef={botsEscapeGuardRef}
-        bots={bots}
-        activeBotId={activeBotId}
-        isLocalGateway={Boolean(botsWorkspace?.isLocalGateway)}
-        multiplexEnabled={Boolean(botsWorkspace?.multiplexEnabled)}
-        models={models}
-        onSelectBot={botId => {
-          if (overlaysRef.current.botsSheetOpen) handleSelectBot(botId);
+      {inspector && activeProfile && <AgentInspectorModal key={activeProfileId}
+        initial={inspector} profile={activeProfile} scope={skillScope} bots={bots} jobsAvailable={jobsAvailable}
+        local={!!botsWorkspace?.isLocalGateway} multiplex={!!botsWorkspace?.multiplexEnabled}
+        onClose={() => setInspector(null)} onChanged={refreshSkills} onInsert={insertSkill}
+        onNotify={showToast} onRefreshBots={refreshBots} onDeleted={handleBotDeleted}
+        onCreated={bot => {
+          setBotsWorkspace(old => old && { ...old, bots: [...old.bots.filter(b => b.id !== bot.id), bot] });
+          handleSelectBot(bot.id);
         }}
-        onBotDeleted={handleBotDeleted}
-        onRefreshBots={refreshBots}
-        onNotify={showToast}
-      />
-
+        onOpenMain={id => {
+          const stored = ensureCanonicalBotThread(localThreads, activeProfileId, { id }).thread;
+          openThread(visibleThreads.find(t => t.id === stored.id) ?? stored);
+          setInspector(null);
+        }}/>}
       {/* 多专家圆桌的发起器：勾 2 到 4 位分身 */}
       <RoundtableModal
         open={roundtableOpen}

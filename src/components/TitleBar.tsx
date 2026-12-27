@@ -1,5 +1,5 @@
 import React from "react";
-import { ChevronLeft, PanelLeft, Plus, AlertCircle, ChevronDown } from "lucide-react";
+import { ChevronLeft, PanelLeft, Plus, AlertCircle, ChevronDown, Users } from "lucide-react";
 import { BotSummary, ConnectionStatus, ProfilePublic } from "../types";
 import { botAccentHex } from "../lib/bots";
 
@@ -15,11 +15,12 @@ interface TitleBarProps {
   canStartNewChat: boolean;
   /** 当前对话发给哪个专家分身 */
   activeBot?: BotSummary;
+  roundtable?: boolean;
   /** 当前节点上一共有几位专家分身。至少两位时，顶栏才显示分身身份胶囊 */
   totalBotsCount?: number;
   onNewChat: () => void;
   onOpenCommandPalette: () => void;
-  onOpenBotsSheet?: () => void;
+  onOpenIdentity?: () => void;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -32,11 +33,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   connection,
   checkingHealth,
   canStartNewChat,
-  activeBot,
+  activeBot, roundtable,
   totalBotsCount = 0,
   onNewChat,
   onOpenCommandPalette,
-  onOpenBotsSheet,
+  onOpenIdentity,
 }) => {
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) || profiles[0];
@@ -45,14 +46,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     !checkingHealth && connection !== null && !connection.ok;
   const hasMultipleProfiles = profiles.length >= 2;
   // 只有一位 default 时不显示，顶栏和以前一模一样
-  const showBotCapsule = totalBotsCount >= 2 && Boolean(activeBot);
+  const showBotCapsule = !sidebarPinned && totalBotsCount >= 2 && activeBot && !activeBot.isDefault && activeBot.id !== "default";
 
   return (
     <header
       data-tauri-drag-region
       className="h-11 shrink-0 flex items-center justify-between px-3 select-none z-20"
     >
-      {/* 左侧区域：仅在会话数 >= 2 时解锁侧栏按钮；仅在多节点或断连异常时显影胶囊 */}
+      {/* 左侧区域：在有会话或身份空间时解锁侧栏按钮；仅在多节点或断连异常时显影胶囊 */}
       <div
         data-tauri-drag-region
         className={`flex items-center gap-1.5 ${
@@ -64,7 +65,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onMouseDown={e => e.preventDefault()}
             onClick={onToggleSidebar}
-            title={backToSessions ? "返回分身会话" : "历史对话侧栏 (⌘B)"}
+            title={backToSessions ? "返回会话" : "切换侧栏 (⌘B)"}
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 dark:text-zinc-500 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
           >
             {backToSessions ? <ChevronLeft size={16}/> : <PanelLeft className="w-4 h-4" />}
@@ -97,11 +98,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         ) : null}
 
         {/* 分身身份胶囊：一眼看出现在是在跟哪位专家说话，点一下进分身管理 */}
+        {roundtable && !sidebarPinned && <span className="flex items-center gap-1.5 text-zinc-500 text-xs">
+          <Users size={14}/>圆桌讨论
+        </span>}
         {showBotCapsule && activeBot && (
           <button
             type="button"
-            onClick={onOpenBotsSheet}
-            title={`${activeBot.name} (@${activeBot.id}) · 管理专家分身`}
+            onClick={onOpenIdentity}
+            title={`${activeBot.name} (@${activeBot.id}) · 智能体档案台`}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
           >
             <span

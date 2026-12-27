@@ -69,15 +69,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .column-motion > div, .drawer-motion > aside, aside *, header * {
+  .column-motion > div, .drawer-motion > aside, aside *, nav *, header * {
     transition: none !important;
     animation: none !important;
   }
-}
-.column-motion > div[data-dragging] {
-  transition: none;
-}
-/* 两栏相邻时，分隔线右半边也要接收拖拽。 */
-.column-motion:first-child {
-  z-index: 3;
 }

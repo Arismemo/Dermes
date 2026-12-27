@@ -84,7 +84,7 @@ test("审批卡片上有始终允许，而且四个按钮都能点", () => {
 });
 
 test("侧栏高亮的是传进来的那个对话，刚点开的服务端会话也算", () => {
-  const { Sidebar } = components("Sidebar.tsx");
+  const { WorkspaceSidebar: Sidebar } = components("WorkspaceSidebar.tsx");
   const thread = (id, title, extra = {}) => ({
     id,
     title,
@@ -100,19 +100,15 @@ test("侧栏高亮的是传进来的那个对话，刚点开的服务端会话�
     // 还没点开过的服务端会话，侧栏里只是一个占位
     thread("remote:sess_9", "CLI 里的对话", { remoteSessionId: "sess_9", source: "CLI" }),
   ];
-  const props = { threads, onSelectThread() {}, onDeleteThread() {} };
-
-  // 选中态写在每一行的开头；行内删除按钮的悬停底色是另一个值，不能拿来判断
-  const highlighted = (html) => [...html.matchAll(/<div class="group([^"]*)"/g)].map(([, classes]) =>
-    classes.split(/\s+/).includes("bg-black/[0.07]")
-  );
+  const props = { rows: threads, layout: {spaces:0,threads:224}, bots: [], spaceName: "Hermes" };
+  const highlighted = html => [...html.matchAll(/data-thread="[^"]+" aria-current="(true|false)"/g)].map(m=>m[1]==="true");
 
   for (const mode of ["pinned", "floating"]) {
     // 以前这里传的是"当前已经读回来的对话"，刚点开的会话要等历史读完才高亮
-    const html = render(React.createElement(Sidebar, { ...props, mode, activeThreadId: "remote:sess_9" }));
+    const html = render(React.createElement(Sidebar, { ...props, mode, nav:{activeThreadId: "remote:sess_9"} }));
     assert.deepEqual(highlighted(html), [false, true], mode);
     // 没有选中任何对话时都不高亮
-    const none = render(React.createElement(Sidebar, { ...props, mode, activeThreadId: null }));
+    const none = render(React.createElement(Sidebar, { ...props, mode, nav:{activeThreadId: null} }));
     assert.deepEqual(highlighted(none), [false, false], mode);
     // 侧栏里不再有别针按钮，展开收起走顶栏和 ⌘B
     assert.ok(!/lucide-pin|固定侧边栏|收起侧边栏/.test(html), mode);
@@ -182,7 +178,7 @@ test("消息上的审批历史会交给执行轨迹显示", () => {
 });
 
 test("暂停中的定时任务显示恢复图标，不和运行中的暂停图标混在一起", () => {
-  const { JobRow, JobsSheet } = components("JobsSheet.tsx");
+  const { JobRow } = components("inspector/RoutinesTab.tsx");
   const job = (extra) => ({ id: "job_1", name: "每日巡检", schedule: "0 9 * * *", prompt: "看一眼服务状态", paused: false, ...extra });
   const props = { onAction() {}, onDelete() {} };
 
@@ -204,12 +200,6 @@ test("暂停中的定时任务显示恢复图标，不和运行中的暂停图�
   const confirming = render(React.createElement(JobRow, { ...props, confirming: true, job: job({ paused: true }) }));
   assert.ok(confirming.includes("确认删除") && confirming.includes('title="再点一下确认删除"'));
 
-  // 面板没打开时什么都不渲染
-  const escapeGuardRef = { current: () => false };
-  assert.equal(
-    render(React.createElement(JobsSheet, { open: false, onClose() {}, escapeGuardRef })),
-    ""
-  );
 });
 
 const bots = [
@@ -268,82 +258,30 @@ test("@ 补全浮层先列专家分身再列技能，只有技能时和以前一
   assert.equal(render(React.createElement(SkillPopover, { candidates: [], selectedIndex: 0, onSelect() {} })), "");
 });
 
-test("侧栏的花名册只在两位以上分身时出现，出现后也不带标题和别针", () => {
-  const { Sidebar } = components("Sidebar.tsx");
-  const props = { onSelectThread() {}, onDeleteThread() {} };
-  const threads = [
-    chatThread("t1", "本地对话"),
-    chatThread("botchat:local:coder", "Bot Chat", { botId: "coder", isCanonicalBotChat: true }),
-    chatThread("t2", "圆桌：@coder · @reviewer", { participantBotIds: ["coder", "reviewer"] }),
-    chatThread("t3", "给 coder 的普通对话", { botId: "coder" }),
-  ];
-
-  // 只有一位 default：和 v0.3.1 一模一样，没有花名册，永久 Bot Chat 当普通对话列出来
-  const single = render(
-    React.createElement(Sidebar, { ...props, mode: "pinned", threads, bots: [bots[0]], activeBotId: "default" })
-  );
-  assert.equal(single.includes("专家分身"), false);
-  assert.deepEqual(textsOf(single), ["本地对话", "Bot Chat", "圆桌：@coder · @reviewer", "给 coder 的普通对话"]);
-  assert.equal((single.match(/title="这段对话发给 @coder"/g) || []).length, 0);
-
-  // 两位以上：顶部出现花名册。永久 Bot Chat 由花名册那一行代表，不再在列表里重复占一行
-  const roster = render(
-    React.createElement(Sidebar, {
-      ...props,
-      mode: "pinned",
-      threads,
-      bots,
-      activeBotId: "coder",
-      onSelectBot() {},
-      onOpenBotsSheet() {},
-    })
-  );
-  assert.deepEqual(textsOf(roster), [
-    "专家分身",
-    "Hermes",
-    "@default",
-    "Rust 架构师",
-    "@coder",
-    "挑刺员",
-    "@reviewer",
-    "本地对话",
-    "圆桌：@coder · @reviewer",
-    "给 coder 的普通对话",
-    "@coder",
-  ]);
-  assert.ok(roster.includes('title="管理专家分身 (/bots)"'), "花名册旁有进入管理的入口");
-  // 圆桌对话带图标；发给分身的普通对话带 @ 标记，default 的不带
-  assert.equal((roster.match(/lucide-users/g) || []).length, 1);
-  assert.equal((roster.match(/title="这段对话发给 @coder"/g) || []).length, 1);
-
-  // 用户确认过不要的东西没有回来：侧栏标题、别针按钮
-  assert.ok(!/历史对话|工作区|lucide-pin|固定侧边栏|收起侧边栏/.test(roster));
-  // 常驻模式给红绿灯留的拖动条还在，悬停抽屉里没有
-  assert.ok(roster.includes('data-tauri-drag-region="true" class="h-11 shrink-0"'));
-
-  // 高亮：停在 coder 的 Bot Chat 上，或者还没开普通对话时，亮的都是花名册里的 coder
-  const floating = (extra) =>
-    render(React.createElement(Sidebar, { ...props, mode: "floating", threads, bots, activeBotId: "coder", ...extra }));
-  const litBots = (html) =>
-    [...html.matchAll(/<button[^>]*class="([^"]*)"/g)].filter(([, classes]) => classes.split(/\s+/).includes("bg-black/[0.07]")).length;
-  assert.ok(!floating({}).includes("data-tauri-drag-region"));
-  assert.equal(litBots(floating({ activeThreadId: "botchat:local:coder" })), 1);
-  assert.equal(litBots(floating({ activeThreadId: null })), 1);
-  assert.equal(litBots(floating({ activeThreadId: null, activeBotId: "default", inspectedBotId: null })), 0);
-  assert.equal(litBots(floating({ activeThreadId: "t3", inspectedBotId: "coder" })), 1);
-  // 停在普通对话上时，亮的是那一行对话，不是分身
-  assert.equal(litBots(floating({ activeThreadId: "t1" })), 0);
-  // 花名册在两种侧栏形态里都排在对话列表前面
-  assert.ok(floating({}).indexOf("Rust 架构师") < floating({}).indexOf("本地对话"));
-  const threadsLit = (html) =>
-    [...html.matchAll(/<div class="group([^"]*)"/g)].filter(([, classes]) => classes.split(/\s+/).includes("bg-black/[0.07]")).length;
-  assert.equal(threadsLit(floating({ activeThreadId: "t1" })), 1);
-
-  // 正在生成的分身（coder）和网关报了忙碌的分身（reviewer），色点外面有一圈呼吸环
-  assert.equal((floating({ activeThreadId: "t1", streamingBotId: "coder" }).match(/animate-ping/g) || []).length, 2);
-  assert.equal((floating({ activeThreadId: "t1" }).match(/animate-ping/g) || []).length, 1);
-  // 色点用的是各自的身份色
-  assert.ok(roster.includes(`background-color:${botAccentHex("coder")}`));
+test("W01/02 身份栏只列空间，会话仅出现一次，忙碌环与身份高亮独立", () => {
+  const { WorkspaceSidebar } = components("WorkspaceSidebar.tsx");
+  const renderSide = (mode, spaces, activeThreadId, streamingBotId) => render(React.createElement(WorkspaceSidebar, {
+    mode, bots, roundtables: spaces ? 1 : 0, spaceName: "Rust 架构师", streamingBotId,
+    nav:{activeSpaceId:"coder",activeThreadId}, layout:{spaces,threads:220},
+    main:chatThread("main","Bot Chat"), rows:[chatThread("t","会话标题")],
+  }));
+  for (const mode of ["pinned","floating"]) {
+    assert.doesNotMatch(renderSide(mode,0,null), /data-space|身份空间|历史对话|lucide-pin/);
+    for (const id of [null,"t","main"]) {
+      const html = renderSide(mode,152,id,"coder");
+      const [l1,l2] = html.split("</nav>");
+      assert.doesNotMatch(l1,/data-thread|会话标题|Bot Chat/);
+      assert.doesNotMatch(l2,/data-space|历史对话|lucide-pin/);
+      assert.match(l1,/aria-current="true" data-space="coder"/);
+      assert.equal((l1.match(/aria-current="true"/g) || []).length,1);
+      assert.equal((l1.match(/animate-pulse/g) || []).length,2);
+      assert.equal((l2.match(/aria-current="true"/g) || []).length,id ? 1 : 0);
+      assert.equal((html.match(/data-thread="t"/g) || []).length,1);
+      assert.match(l2,/主对话 · Bot Chat/);
+      assert.match(l1,/圆桌讨论/);
+      assert.ok(l1.includes(`background-color:${botAccentHex("coder")}`));
+    }
+  }
 });
 
 test("顶栏的分身身份胶囊只在两位以上分身时出现", () => {
@@ -363,13 +301,18 @@ test("顶栏的分身身份胶囊只在两位以上分身时出现", () => {
   const narrow = render(React.createElement(TitleBar, {
     ...props, canStartNewChat: true, canShowSidebarToggle: true, backToSessions: true,
   }));
-  assert.match(narrow, /返回分身会话/);
+  assert.match(narrow, /返回会话/);
   assert.match(narrow, /新建对话 \(⌘N\)/);
   // 只有一位分身：顶栏和以前一模一样
   assert.equal(render(React.createElement(TitleBar, { ...props, activeBot: bots[1], totalBotsCount: 1 })), render(React.createElement(TitleBar, props)));
 
-  const capsule = render(React.createElement(TitleBar, { ...props, activeBot: bots[1], totalBotsCount: 3, onOpenBotsSheet() {} }));
-  assert.ok(capsule.includes('title="Rust 架构师 (@coder) · 管理专家分身"'), capsule);
+  for (const sidebarPinned of [true, false]) {
+    const defaultBar = { ...props, sidebarPinned, totalBotsCount: 3, canShowSidebarToggle: true };
+    assert.equal(render(React.createElement(TitleBar,{...defaultBar, activeBot:bots[0]})),
+      render(React.createElement(TitleBar,defaultBar)));
+  }
+  const capsule = render(React.createElement(TitleBar, { ...props, activeBot: bots[1], totalBotsCount: 3, onOpenIdentity() {} }));
+  assert.ok(capsule.includes('title="Rust 架构师 (@coder) · 智能体档案台"'), capsule);
   assert.ok(capsule.includes(`background-color:${botAccentHex("coder")}`));
   assert.deepEqual(textsOf(capsule), ["Rust 架构师"]);
 });
@@ -411,7 +354,7 @@ test("圆桌里的发言在回答上方写明是哪位专家说的", () => {
 });
 
 test("分身名下的定时任务标题不带前缀，改成一个小标记", () => {
-  const { JobRow } = components("JobsSheet.tsx");
+  const { JobRow } = components("inspector/RoutinesTab.tsx");
   const job = (extra) => ({ id: "job_1", name: "每日巡检", schedule: "0 9 * * *", prompt: "看一眼服务状态", paused: false, ...extra });
   const row = (extra) => textsOf(render(React.createElement(JobRow, { onAction() {}, onDelete() {}, confirming: false, job: job(extra) })));
   // 合并列表时记下了归属
@@ -446,7 +389,7 @@ test("命令面板里常驻分身管理，两位以上分身才有圆桌和按�
     jobsAvailable: true,
     currentWorkingDir: null,
     onNewChat: noop,
-    onOpenJobsSheet: noop,
+    onOpenRoutines: noop, onOpenMemory: noop, onDefaultChat: noop,
     onToggleSidebarPin: noop,
     onSelectProfile: noop,
     onSelectModelOverride: noop,
@@ -462,7 +405,7 @@ test("命令面板里常驻分身管理，两位以上分身才有圆桌和按�
     );
 
   const alone = labels(render(React.createElement(CommandPalette, { ...props, bots: [bots[0]] })));
-  assert.ok(alone.includes("专家分身管理 (Hermes Bots)..."));
+  assert.ok(alone.includes("智能体档案台 · 人设与算力 (Hermes Bots)"));
   assert.ok(!alone.some((label) => label.includes("圆桌") || label.startsWith("切换至专家")));
 
   const team = labels(render(React.createElement(CommandPalette, { ...props, bots })));
@@ -472,67 +415,34 @@ test("命令面板里常驻分身管理，两位以上分身才有圆桌和按�
     ["切换至专家：Hermes (@default)", "切换至专家：Rust 架构师 (@coder)", "切换至专家：挑刺员 (@reviewer)"]
   );
   // 这几项排在"新建对话"和定时任务之后，别把日常用的挤到下面去
-  assert.ok(team.indexOf("专家分身管理 (Hermes Bots)...") < team.indexOf("编辑 config.toml 节点与密钥配置"));
+  assert.ok(team.indexOf("智能体档案台 · 人设与算力 (Hermes Bots)") < team.indexOf("编辑 config.toml 节点与密钥配置"));
 
   // 搜索框里敲的是斜杠命令：只列这条命令要的东西
   const slash = (query, list = bots) => labels(render(React.createElement(CommandPalette, { ...props, bots: list, initialQuery: query })));
-  assert.deepEqual(slash("/bots"), ["专家分身管理 (Hermes Bots)..."]);
+  assert.deepEqual(slash("/bots"), ["智能体档案台 · 人设与算力 (Hermes Bots)"]);
   assert.deepEqual(slash("/group"), ["发起多专家圆桌讨论 (Roundtable)..."]);
   // 只有一位分身时开不了圆桌：转去分身管理
-  assert.deepEqual(slash("/group", [bots[0]]), ["专家分身管理 (Hermes Bots)..."]);
+  assert.deepEqual(slash("/group", [bots[0]]), ["智能体档案台 · 人设与算力 (Hermes Bots)"]);
   assert.deepEqual(slash("/new"), ["新建对话"]);
 });
 
-test("分身管理面板：本机网关才能新建和改文件，网关没在路由分身时才提示", () => {
-  const { BotsSheet } = components("BotsSheet.tsx");
-  const escapeGuardRef = { current: () => false };
-  const props = {
-    onClose() {},
-    escapeGuardRef,
-    bots,
-    activeBotId: "default",
-    models: [],
-    onSelectBot() {},
-    async onRefreshBots() {},
-    onNotify() {},
-  };
-  const sheet = (extra) => render(React.createElement(BotsSheet, { ...props, open: true, ...extra }));
-
-  // 没打开时什么都不渲染
-  assert.equal(render(React.createElement(BotsSheet, { ...props, open: false, isLocalGateway: true, multiplexEnabled: true })), "");
-
-  const local = sheet({ isLocalGateway: true, multiplexEnabled: true });
-  assert.deepEqual(textsOf(local).slice(0, 10), [
-    "专家分身 (Hermes Bots)",
-    "新建分身",
-    "Hermes",
-    "@default",
-    "gpt-x",
-    "默认主控 Agent",
-    "Rust 架构师",
-    "@coder",
-    "glm-5.3-flash",
-    "负责并发安全审计",
-  ]);
-  // 点名字进它的永久 Bot Chat；主分身不能删
-  assert.equal((local.match(/title="[^"]* · 进入永久 Bot Chat"/g) || []).length, 3);
-  assert.equal((local.match(/title="编辑 SOUL.md 与模型"/g) || []).length, 3);
-  assert.equal((local.match(/title="删除分身"/g) || []).length, 2);
-  // 网关已经在路由分身：不提示
-  assert.ok(!local.includes("网关还没有路由各分身"));
-
-  // 已有多位分身、网关却没在路由：给出原因和一键写入
-  const unrouted = sheet({ isLocalGateway: true, multiplexEnabled: false });
-  assert.ok(unrouted.includes("网关还没有路由各分身") && unrouted.includes("写入配置"));
-
-  // 远端节点：分身目录不在本机，不能在这里建分身、改文件，也不提示多路复用
-  const remote = sheet({ isLocalGateway: false, multiplexEnabled: false });
-  assert.deepEqual(textsOf(remote).slice(0, 6), ["专家分身 (Hermes Bots)", "Hermes", "@default", "gpt-x", "默认主控 Agent", "Rust 架构师"]);
-  assert.ok(!remote.includes("新建分身") && !remote.includes("网关还没有路由各分身"));
-  assert.ok(!remote.includes('title="编辑 SOUL.md 与模型"') && !remote.includes('title="删除分身"'));
-
-  // 只有一位 default 时即使没开多路复用也不提示：没有第二个分身要路由
-  assert.ok(!sheet({ isLocalGateway: true, multiplexEnabled: false, bots: [bots[0]] }).includes("网关还没有路由各分身"));
+test("W06/08 只有一条身份栏与四个档案标签，本机才开放创建和路由配置", () => {
+  const { AgentInspectorModal } = components("AgentInspectorModal.tsx");
+  const panel = extra => render(React.createElement(AgentInspectorModal, {
+    bots, local:true, profile:{id:"local"}, scope:{botId:"default"}, initial:{tab:"identity"}, ...extra,
+  }));
+  const local = panel({});
+  assert.equal((local.match(/role="dialog"/g)||[]).length,1);
+  assert.equal((local.match(/role="tab"/g)||[]).length,4);
+  assert.equal((local.match(/data-identity=/g)||[]).length,3);
+  assert.match(local,/新建分身/);
+  assert.match(local,/写入配置/);
+  assert.doesNotMatch(panel({multiplex:true}),/写入配置/);
+  assert.doesNotMatch(panel({bots:[bots[0]]}),/写入配置/);
+  const remote = panel({local:false});
+  assert.doesNotMatch(remote,/新建分身|写入配置|删除分身|textarea/);
+  assert.match(remote,/打开主对话/);
+  assert.match(remote,/默认主控 Agent/);
 });
 
 test("圆桌发起器没打开时什么都不渲染，打开时列出全部分身", () => {
@@ -556,25 +466,23 @@ test("圆桌发起器没打开时什么都不渲染，打开时列出全部分�
 });
 
 
-test("二级栏始终可返回、可新建和进入主对话，失败与空结果分开", () => {
-  const { SessionSidebar } = components("SessionSidebar.tsx");
-  const html = extra => render(React.createElement(SessionSidebar, {
-    bot: "Coder", rows: [], entry: {status:"ok"}, main: { id: "m", title: "Bot Chat", messages: [] }, activeId: "m", ...extra,
+test("L2 窄屏可返回、可新建和进入主对话，失败与空结果分开", () => {
+  const { WorkspaceSidebar } = components("WorkspaceSidebar.tsx");
+  const html = extra => render(React.createElement(WorkspaceSidebar, {
+    mode:"pinned", nav:{activeSpaceId:"coder",narrowPane:"threads"}, layout:{narrow:true,spaces:680,threads:680},
+    spaceName:"Coder",rows:[],entry:{status:"ok"}, main:chatThread("m","Bot Chat"), ...extra,
   }));
   const empty = html({});
-  assert.match(empty, /新建会话/);
-  assert.match(empty, /返回分身列表/);
-  const narrow = html({ onReturnAll() {} });
-  assert.match(narrow, /返回全部/);
-  assert.match(narrow, /收起会话栏/);
+  assert.match(empty, /新建对话/);
+  assert.match(empty, /返回身份空间/);
   assert.match(empty, /主对话 · Bot Chat/);
-  assert.match(empty, /暂无历史对话/);
+  assert.match(empty, /暂无会话/);
   assert.doesNotMatch(empty, />历史对话<|lucide-pin/);
   const denied = html({entry: {status:"unauthorized",error:"未获 API 授权"}, rows:[{id:"a",title:"old"}]});
   assert.match(denied, /重试/);
   assert.match(denied, /仅本地缓存/);
-  assert.doesNotMatch(denied, /暂无历史对话/);
-  assert.doesNotMatch(html({entry:{status:"unrouted",error:"404"}}), /暂无历史对话/);
+  assert.doesNotMatch(denied, /暂无会话/);
+  assert.doesNotMatch(html({entry:{status:"unrouted",error:"404"}}), /暂无会话/);
   assert.match(html({entry:{status:"ok",hasMore:true}}), /加载更多/);
   assert.match(html({ rows: [{ id: "a", source: "cron", readOnly: true, title: "任务" }] }), /自动任务/);
 });

@@ -138,11 +138,12 @@ fn is_unsupported(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 404 | 405 | 501)
 }
 
-fn parse_skills(value: &Value) -> Vec<SkillSummary> {
+pub(crate) fn parse_skills(value: &Value) -> Vec<SkillSummary> {
     extract_array(value, &["skills", "data", "items"])
         .map(|items| {
             items
                 .iter()
+                .filter(|item| item["enabled"] != false && item["disabled"] != true)
                 .map(|item| SkillSummary {
                     name: first_str(item, &["name", "id"]).unwrap_or_default().to_string(),
                     description: non_empty(&item["description"]).unwrap_or_default().to_string(),
@@ -356,7 +357,7 @@ pub(crate) fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
         .collect()
 }
 
-fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
+pub(crate) fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
     extract_array(value, &["jobs", "data", "items"])
         .map(|items| {
             items
@@ -366,7 +367,7 @@ fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
                         Value::String(text) if !text.is_empty() => text.clone(),
                         _ => first_str(item, &["job_id", "job_uuid"])?.to_string(),
                     };
-                    let prompt = non_empty(&item["prompt"]).unwrap_or_default().to_string();
+                    let prompt = first_str(item, &["prompt", "prompt_preview"]).unwrap_or_default().to_string();
                     let schedule = non_empty(&item["schedule"])
                         .or_else(|| non_empty(&item["schedule"]["expr"]))
                         .or_else(|| non_empty(&item["schedule"]["display"]))
@@ -384,7 +385,7 @@ fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
                         });
                     Some(CronJobItem {
                         name: first_str(item, &["name"])
-                            .map(|name| clip(name, 28))
+                            .map(|name| if name.starts_with("[bot:") { name.to_string() } else { clip(name, 28) })
                             .filter(|name| !name.is_empty())
                             .unwrap_or_else(|| {
                                 if prompt.is_empty() {

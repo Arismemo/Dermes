@@ -4,7 +4,7 @@ import {
 } from "../lib/computeLens";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
-  Search,
+  Sparkles, Search,
   Plus,
   PanelLeft,
   Bot,
@@ -57,9 +57,12 @@ interface CommandPaletteProps {
   currentWorkingDir: string | null;
   /** 当前节点上的专家分身。至少两个时才有圆桌和按分身跳转 */
   bots?: BotSummary[];
+  onDefaultChat: () => void;
   onNewChat: () => void;
-  onOpenJobsSheet: () => void;
-  onOpenBotsSheet?: () => void;
+  onOpenSkills?: (entry: import("../lib/skills").SkillEntry) => void;
+  onOpenMemory: () => void;
+  onOpenRoutines: () => void;
+  onOpenIdentity?: () => void;
   onOpenRoundtable?: () => void;
   onSelectBot?: (botId: string) => void;
   onToggleSidebarPin: () => void;
@@ -102,9 +105,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   jobsAvailable,
   currentWorkingDir,
   bots = [],
-  onNewChat,
-  onOpenJobsSheet,
-  onOpenBotsSheet,
+  onNewChat, onDefaultChat,
+  onOpenSkills, onOpenRoutines, onOpenMemory,
+  onOpenIdentity,
   onOpenRoundtable,
   onSelectBot,
   onToggleSidebarPin,
@@ -214,7 +217,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const threadActions: PaletteAction[] = threads.map((t) => ({
       id: `thread-${t.id}`,
       label: `跳转对话：${t.title || "新对话"}`,
-      hint: t.source && t.source !== "local" ? t.source : "历史",
+      hint: [t.participantBotIds ? "圆桌" : "@" + (t.botId || "default"), t.source && t.source !== "local" ? t.source : "历史"].join(" · "),
       icon: <MessageSquare className="w-4 h-4" />,
       run: () => {
         onSelectThread(t.id);
@@ -222,6 +225,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     }));
 
+    const skillsAction: PaletteAction = {
+      id: "skills", label: "技能库管理 (Hermes Skills)...", hint: "/skills", icon: <Sparkles size={16}/>,
+      run: () => {
+        onClose();
+        onOpenSkills?.({learn: slash?.kind === "learn-sheet",
+          installTarget: slash?.kind === "skills" ? slash.installTarget : undefined});
+      },
+    };
     const jobsAction: PaletteAction = {
       id: "open-jobs",
       label: "定时自动化任务 (Cron Jobs)",
@@ -229,7 +240,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: <Clock className="w-4 h-4" />,
       run: () => {
         onClose();
-        onOpenJobsSheet();
+        onOpenRoutines();
       },
     };
     const cwdAction: PaletteAction = {
@@ -249,14 +260,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onClose();
       },
     };
+    const memoryAction: PaletteAction = {
+      id: "memory", label: "长期记忆 (Memory)", hint: "/memory", icon: <Sparkles size={16}/>,
+      run: () => { onClose(); onOpenMemory(); },
+    };
     const botsAction: PaletteAction = {
       id: "open-bots",
-      label: "专家分身管理 (Hermes Bots)...",
-      hint: "/bots",
+      label: "智能体档案台 · 人设与算力 (Hermes Bots)",
+      hint: "⌘I · /bots",
       icon: <Bot className="w-4 h-4" />,
       run: () => {
         onClose();
-        onOpenBotsSheet?.();
+        onOpenIdentity?.();
       },
     };
     const roundtableAction: PaletteAction = {
@@ -302,6 +317,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
 
     // 搜索框里敲的是斜杠命令：只列这条命令要的东西
+    if (slashKind === "skills" || slashKind === "learn-sheet") return [skillsAction];
+    if (slashKind === "memory") return [memoryAction];
     if (slashKind === "jobs") return [jobsAction];
     if (slashKind === "bots") return [botsAction];
     // 只有一位分身时开不了圆桌：先去建分身
@@ -345,7 +362,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       computeAction,
       newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
-      botsAction,
+      botsAction, skillsAction, memoryAction,
+      { ...newChatAction, id: "default-chat", label: "新建默认 Hermes 对话", hint: "⌘⇧N",
+        run: () => { onClose(); onDefaultChat(); } },
       ...(hasRoster ? [roundtableAction] : []),
       cwdAction,
       {
@@ -414,9 +433,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     models,
     threads,
     bots,
-    onNewChat,
-    onOpenJobsSheet,
-    onOpenBotsSheet,
+    onNewChat, onDefaultChat,
+    onOpenSkills, onOpenRoutines, onOpenMemory,
+    onOpenIdentity,
     onOpenRoundtable,
     onSelectBot,
     onToggleSidebarPin,

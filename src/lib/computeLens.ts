@@ -146,6 +146,7 @@ type ComputeParams = {
   models: ModelOption[];
   activeProfile?: ProfilePublic | null;
   activeBot?: BotSummary | null;
+  explicitDefault?: boolean;
   sessionModelOverride: ModelOption | null;
   sessionReasoningEffort: string | null;
   effortSource?: { model: string; provider: string };
@@ -156,7 +157,7 @@ type ComputeParams = {
 // hermes-agent 是服务端入口，不把它当成 Gateway 可以直接运行的模型。
 export function resolveEffectiveCompute(params: ComputeParams): EffectiveCompute {
   const { models, activeProfile: node, sessionModelOverride: override, effortSource } = params;
-  const bot = params.activeBot?.isDefault ? null : params.activeBot;
+  const bot = params.activeBot?.isDefault && !(params.explicitDefault && (params.activeBot.model || params.activeBot.reasoningEffort)) ? null : params.activeBot;
   const nodeId = node?.model?.trim();
   const bound = bot?.model?.trim() || (nodeId !== "hermes-agent" && nodeId) || null;
   const baseId = bound ?? (params.activeModelFromHealth || "hermes-agent");

@@ -9,6 +9,7 @@ interface MessageListProps {
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
   ) => void;
+  onLearnFromMessage?: () => void;
   onForkFromHere: (messageId: string) => void;
   onContinueIncomplete?: () => void;
 }
@@ -16,7 +17,7 @@ interface MessageListProps {
 export const MessageList: React.FC<MessageListProps> = ({
   messages,
   onDecideApproval,
-  onForkFromHere,
+  onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -104,6 +105,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               key={msg.id}
               message={msg}
               onDecideApproval={onDecideApproval}
+              onLearnFromMessage={onLearnFromMessage}
               onForkFromHere={onForkFromHere}
               onContinueIncomplete={onContinueIncomplete}
             />

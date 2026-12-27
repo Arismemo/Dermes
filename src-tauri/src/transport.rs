@@ -133,6 +133,14 @@ impl NodeRoute {
 pub struct TransportRouter<'a>(pub &'a AppState);
 
 impl TransportRouter<'_> {
+    // Memory capability messaging must never acquire a gateway ticket or start a session.
+    pub async fn known_gateway(&self, profile: &ProfileConfig) -> bool {
+        let node = self.node(profile).await;
+        let cached = node.resolution.lock().await;
+        matches!(profile.transport_mode(), TransportMode::Gateway)
+            || matches!(&*cached, Some(Ok(route)) if matches!(route.engine, ResolvedEngine::Gateway))
+    }
+
     async fn node(&self, profile: &ProfileConfig) -> Arc<NodeRoute> {
         let mut nodes = self.0.capabilities.lock().await;
         if let Some(node) = nodes.get(&profile.id).filter(|node| node.matches(profile)) {
@@ -237,6 +245,19 @@ pub struct ApiServerTransport {
     bot: String,
     capabilities: Arc<std::sync::OnceLock<NodeCapabilities>>,
     _lease: crate::tunnel::TunnelLease,
+}
+
+impl ApiServerTransport {
+    pub(crate) async fn published_skills(&self) -> Result<Vec<management::SkillSummary>, String> {
+        let response = self.client.get(format!("{}/v1/skills", self.profile.base_url))
+            .bearer_auth(&self.profile.api_key).timeout(std::time::Duration::from_secs(5))
+            .send().await.map_err(|_| "无法连接技能目录")?;
+        if !response.status().is_success() {
+            return Err(format!("技能目录不可用 · HTTP {}", response.status().as_u16()));
+        }
+        let body = response.json().await.map_err(|_| "技能目录格式错误")?;
+        Ok(management::parse_skills(&body))
+    }
 }
 
 /// 活动轮次始终持有原来的传输句柄。
@@ -441,7 +462,7 @@ impl BackendTransport {
 
     pub async fn jobs(&self) -> Result<Vec<CronJobItem>, String> {
         match self {
-            Self::Gateway(_) => Err(UNAVAILABLE.into()),
+            Self::Gateway(g) => g.jobs().await,
             Self::Api(a) => management::list_cron_jobs(&a.client, &a.profile).await,
         }
     }
@@ -453,7 +474,7 @@ impl BackendTransport {
         prompt: String,
     ) -> Result<(), String> {
         match self {
-            Self::Gateway(_) => Err(UNAVAILABLE.into()),
+            Self::Gateway(g) => g.create_job(name, schedule, prompt).await,
             Self::Api(a) => {
                 management::create_cron_job(&a.client, &a.profile, name, schedule, prompt).await
             }
@@ -462,7 +483,7 @@ impl BackendTransport {
 
     pub async fn control_job(&self, id: &str, action: &str) -> Result<(), String> {
         match self {
-            Self::Gateway(_) => Err(UNAVAILABLE.into()),
+            Self::Gateway(g) => g.control_job(id, action).await,
             Self::Api(a) => management::control_cron_job(&a.client, &a.profile, id, action).await,
         }
     }

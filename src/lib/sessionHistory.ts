@@ -227,15 +227,6 @@ export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem
   return extra.length ? [...local, ...extra] : local;
 }
 
-export const defaults = { bots: 212, sessions: 236 };
-export function sidebarLayout(width: number, requested: typeof defaults, open: boolean) {
-  const available = width - 480;
-  const single = open && available < 380;
-  const bots = Math.min(Math.max(176, requested.bots), 360, Math.max(176, available - (open && !single ? 204 : 0)));
-  const sessions = Math.min(Math.max(204, requested.sessions), 420, Math.max(204, available - (single ? 0 : bots)));
-  return { bots, sessions, single };
-}
-
 /** 旧版拒绝续聊只留下失败气泡，迁移时可回填该问题。 */
 export function refusedQuestion(source: ChatThread) {
   const last = source.messages[source.messages.length - 1];
