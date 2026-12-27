@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from playwright.sync_api import sync_playwright, expect
-from workspace_browser import WORKSPACE, Quiet
+from workspace_browser import WORKSPACE, Quiet, attach
 
 REFS = WORKSPACE + r"""
 const previous = window.__TAURI_INTERNALS__.invoke;
@@ -21,7 +21,7 @@ window.__TAURI_INTERNALS__.invoke=async (cmd,args={})=>{
     if(window.pauseRefs) await new Promise(r=>window.resumeRefs=r);
     return args.workingDir;
   }
-  if(window.sshMode && cmd==="send_message"){
+  if(window.sshMode && cmd==="send_message" && args.payload.sshRefs){
     const emit=args.onEvent.onmessage;
     args.onEvent.onmessage=ev=>{
       emit(ev);
@@ -76,6 +76,29 @@ def check(page, url, mode):
     expect(text).to_have_value("@src/App.tsx ")
     expect(page.get_by_text("@old.ts",exact=True)).to_have_count(0)
     assert not page.evaluate("refs.some(r=>r.query==='s')")
+    if mode in ("gateway", "ssh"):
+        # Even a successful workspace preflight can be superseded by a managed
+        # create/resume snapshot. No accepted frame means no visible turn.
+        page.evaluate("""window.apiError={message:"当前托管会话不支持工作区引用，消息未发送。请移除引用或在普通会话中发送，草稿和附件已保留。"};window.rejectOnly=true""")
+        for first in (True, False):
+            prompt = "blocked @src/App.tsx @diff now"
+            text.fill(prompt)
+            attach(text)
+            text.press("Enter")
+            expect(page.get_by_text("当前托管会话不支持", exact=False)).to_be_visible()
+            expect(text).to_have_value(prompt)
+            expect(page.locator("main").get_by_title("移除", exact=True)).to_have_count(2)
+            assert page.locator("main").get_by_text(prompt, exact=True).evaluate_all("els => els.every(el => el.tagName === 'TEXTAREA')")
+            assert "blocked @" not in page.evaluate("localStorage.dermes_threads_v1 || ''")
+            for _ in range(2):
+                page.locator("main").get_by_title("移除", exact=True).first.click()
+            if first:
+                page.evaluate("window.apiError=null")
+                text.fill("plain message")
+                text.press("Enter")
+                expect(page.locator("main")).to_contain_text("answer plain message")
+                page.evaluate('window.apiError={message:"当前托管会话不支持工作区引用"}')
+        page.evaluate("window.apiError=null;calls.length=0")
     text.fill("检查 @src/App.tsx @diff 变更")
     text.press("Enter")
     expect(page.get_by_text("@diff",exact=True)).to_be_visible()

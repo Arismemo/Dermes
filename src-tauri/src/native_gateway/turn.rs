@@ -364,6 +364,11 @@ impl NativeGatewayTransport {
                 code: Some("session_read_only".into()),
             });
         }
+        // Creation and resume are authoritative even after successful preflight.
+        // Reject before reading SSH content, uploading images or admitting a turn.
+        if p.workspace_context.is_some() || p.ssh_refs.is_some() {
+            Self::check_workspace_input(&snapshot["info"])?;
+        }
         if p.workspace_context.is_some() && (self.local_home.is_none() || snapshot["info"]["terminal_backend"] != "local") {
             return Err("会话未确认使用本机终端，未发送工作区引用".to_owned().into());
         }

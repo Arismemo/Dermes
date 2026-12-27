@@ -840,6 +840,8 @@ async fn workspace_completion_and_single_literal_expansion_on_bot_socket() {
     let (tx, _) = channel();
     let (outcome, ()) = tokio::join!(route.execute(p, Default::default(), tx), async {
         let mut snap = snapshot();
+        snap["info"]["tool_count"] = json!(0);
+        snap["info"]["launch_request"] = json!({"provider":"custom","base_url":"https://mock.invalid","safe_mode":false,"toolsets":[]});
         snap["info"]["terminal_backend"] = json!("local");
         reply(&mut ws, "session.resume", snap).await;
         let req = read(&mut ws).await;
@@ -1087,6 +1089,24 @@ exit 1"#,
     silent(&mut ws).await;
     let mut snap = snapshot();
     snap["info"] = info;
+    let mut managed = snap.clone();
+    managed["info"]["launch_request"] = json!({"ignore_user_config":true});
+    let (preflight, _) = tokio::join!(
+        native.verify_remote_dir(Some("desk"), dir, ""),
+        reply(&mut ws, "session.info", managed["info"].clone())
+    );
+    assert!(preflight.unwrap_err().contains("托管会话"));
+    for session in [Some("desk"), None] {
+        let method = if session.is_some() { "session.resume" } else { "session.create" };
+        let (tx, mut rx) = channel();
+        let (result, _) = tokio::join!(
+            crate::send_turn(f.app.clone(), "local".into(), make(session), tx, Some("gateway".into())),
+            reply(&mut ws, method, managed.clone())
+        );
+        assert!(result.unwrap_err().message.contains("托管会话"));
+        assert!(rx.try_recv().is_err());
+        silent(&mut ws).await;
+    }
     for field in ["session_id", "cwd", "terminal_backend"] {
         let mut bad = snap.clone();
         if field == "session_id" {
@@ -1181,4 +1201,53 @@ exit 1"#,
         next(&mut rx, "completed").await;
     }
     f.app.gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_workspace_rejected_before_upload_or_submit_then_plain_turn_works() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let profile = native.meta()["profile_id"].clone();
+    let mut snap = snapshot();
+    snap["info"]["terminal_backend"] = json!("local");
+    for launch in [
+        json!({"source":"kanban"}),
+        json!({"ignore_user_config":true}),
+        json!({"safe_mode":true}),
+    ] {
+        snap["info"]["launch_request"] = launch;
+        let (preflight, _) = tokio::join!(
+            native.workspace_cwd("desk"),
+            reply(&mut ws, "session.info", snap["info"].clone())
+        );
+        assert!(preflight.unwrap_err().contains("托管会话"));
+        for session in [None, Some("desk")] {
+            let method = if session.is_some() { "session.resume" } else { "session.create" };
+            let mut p = payload(session);
+            p.workspace_context = Some("private".into());
+            p.images = vec![hermes_image()];
+            let (tx, mut rx) = channel();
+            let (outcome, _) = tokio::join!(
+                native.execute(p, Default::default(), tx),
+                reply(&mut ws, method, snap.clone())
+            );
+            assert!(outcome.unwrap_err().message.contains("草稿和附件已保留"));
+            assert!(rx.try_recv().is_err());
+            silent(&mut ws).await;
+        }
+    }
+    let (tx, mut rx) = channel();
+    let (outcome, ()) = tokio::join!(
+        native.execute(payload(Some("desk")), Default::default(), tx),
+        async {
+            reply(&mut ws, "session.resume", snap).await;
+            let params = reply(&mut ws, "prompt.submit", receipt(&profile, "started")).await;
+            assert_eq!(params["text"], "hello");
+            send(&mut ws, event("message.complete", json!({"text":"ok"}))).await;
+        }
+    );
+    outcome.unwrap();
+    next(&mut rx, "started").await;
+    next(&mut rx, "text_delta").await;
+    next(&mut rx, "completed").await;
 }

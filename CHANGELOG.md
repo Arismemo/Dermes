@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added on-demand context estimates via `/ctx`, `/context`, the token row and the command palette. Idle Gateway sessions can compress with revision and generation checks.
 - Added local Markdown export via `/export`, `⌘⇧E` and the command palette, with private exclusive file creation in Downloads and Finder reveal.
 - Added bounded workspace references and `@diff` for local API and eligible Gateway workspaces, including SSH.
+- Blocked workspace references in known managed Gateway sessions before submission, preserving drafts and attachments.
 
 - Added an inline Gateway subagent trace with on-demand logs, individual steering and interruption. HTTP connections show the available delegation tool input and output only.
 
