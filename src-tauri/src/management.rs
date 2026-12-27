@@ -195,9 +195,12 @@ fn parse_models(value: &Value) -> Vec<ModelOption> {
 
 /// 服务端会话列表里混着不是"人在聊"的会话：工具自动起的、一次性的命令行调用、评测跑出来的。
 /// 它们在侧栏里只是噪音。
-fn is_internal_session(item: &Value) -> bool {
-    let source = first_str(item, &["source", "platform"]).unwrap_or_default();
+fn is_internal_source(source: &str) -> bool {
     matches!(source, "oneshot" | "tool" | "subagent" | "eval" | "eval-factory" | "eval_factory")
+}
+
+fn is_internal_session(item: &Value) -> bool {
+    is_internal_source(first_str(item, &["source", "platform"]).unwrap_or_default())
         || item["is_internal_child"].as_bool() == Some(true)
         || item["hidden"].as_bool() == Some(true)
         || item["archived"].as_bool() == Some(true)
@@ -209,6 +212,11 @@ fn parse_sessions(value: &Value) -> Vec<RemoteSessionSummary> {
 
 fn flag(value: &Value) -> bool {
     value == true || value == 1
+}
+
+fn session_activity(item: &Value) -> u64 {
+    ["updated_at", "updated_at_ms", "last_active", "last_active_at", "ended_at", "started_at"]
+        .iter().map(|key| to_epoch_ms(&item[*key])).max().unwrap_or(0)
 }
 
 fn parse_session_rows(value: &Value, full: bool) -> Vec<RemoteSessionSummary> {
@@ -238,11 +246,7 @@ fn parse_session_rows(value: &Value, full: bool) -> Vec<RemoteSessionSummary> {
                         model: non_empty(&item["model"]).map(str::to_string),
                         archived: flag(&item["archived"]),
                         message_count,
-                        updated_at_ms: ["updated_at", "updated_at_ms", "last_active", "last_active_at", "ended_at", "started_at"]
-                            .iter()
-                            .map(|key| to_epoch_ms(&item[*key]))
-                            .max()
-                            .unwrap_or(0),
+                        updated_at_ms: session_activity(item),
                     })
                 })
                 .collect()
@@ -445,11 +449,11 @@ fn effort_options(value: &Value, model: &str) -> EffortOptions {
 }
 
 pub async fn fetch_efforts(client: &Client, profile: &ProfileConfig, model: Option<&str>) -> Result<EffortOptions, String> {
-    let capabilities = session_json(request(client, profile, Method::GET, "/v1/capabilities", None).await?).await?;
+    let capabilities = session_json(profile, request(client, profile, Method::GET, "/v1/capabilities", None).await?).await?;
     if capabilities["features"]["model_options"] != true {
         return Err("节点未声明思考强度设置能力".into());
     }
-    let options = session_json(request(client, profile, Method::GET, "/api/model/options", None).await?).await?;
+    let options = session_json(profile, request(client, profile, Method::GET, "/api/model/options", None).await?).await?;
     let selected = model.unwrap_or(&profile.model);
     let actual = if selected == "hermes-agent" || capabilities["model"] == selected {
         non_empty(&options["model"]).ok_or("无法识别当前模型")?
@@ -465,11 +469,11 @@ async fn fetch_sessions(client: &Client, profile: &ProfileConfig) -> Vec<RemoteS
 }
 
 /// 技能、模型、服务端会话三份目录并行拉取，任何一份失败都不影响另外两份。
-pub async fn fetch_catalog(client: &Client, profile: &ProfileConfig) -> WorkspaceCatalog {
+pub async fn fetch_catalog(client: &Client, profile: &ProfileConfig, include_sessions: bool) -> WorkspaceCatalog {
     let (skills, models, remote_sessions) = tokio::join!(
         fetch_skills(client, profile),
         fetch_models(client, profile),
-        fetch_sessions(client, profile),
+        async { if include_sessions { fetch_sessions(client, profile).await } else { vec![] } },
     );
     WorkspaceCatalog {
         skills,
@@ -485,13 +489,65 @@ pub struct SessionPage {
     pub next_offset: Option<u64>,
 }
 
-async fn session_json(response: reqwest::Response) -> Result<Value, String> {
+async fn session_json(profile: &ProfileConfig, response: reqwest::Response) -> Result<Value, String> {
     let status = response.status();
     if !status.is_success() {
         let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &detail));
+        return Err(describe_http_failure(status, &profile.redact(&detail)));
     }
     response.json().await.map_err(|_| "会话接口返回了无效数据".into())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionsPageResult {
+    pub status: &'static str,
+    pub sessions: Vec<RemoteSessionSummary>,
+    pub has_more: bool,
+    pub next_offset: u32,
+    pub error: Option<String>,
+}
+
+pub async fn fetch_sessions_page(
+    client: &Client, profile: &ProfileConfig, bot_id: Option<&str>, limit: u32, offset: u32,
+) -> SessionsPageResult {
+    let fail = |status, error: String| SessionsPageResult {
+        status, sessions: vec![], has_more: false, next_offset: offset, error: Some(error),
+    };
+    if !(1..=200).contains(&limit) || offset > 1_000_000 {
+        return fail("error", "无效的会话分页参数".into());
+    }
+    let path = format!("/api/sessions?limit={limit}&offset={offset}");
+    let response = match request(client, profile, Method::GET, &path, None).await {
+        Ok(r) => r,
+        Err(e) => return fail("error", e),
+    };
+    let code = response.status().as_u16();
+    let secondary = crate::bots::secondary_bot_of(bot_id).is_some();
+    let status = match code {
+        200 => "ok",
+        401 | 403 => "unauthorized",
+        404 | 405 if secondary => "unrouted",
+        404 | 405 | 501 if !secondary => "unsupported",
+        _ => "error",
+    };
+    if status != "ok" {
+        return fail(status, format!("获取会话失败 (HTTP {code})"));
+    }
+    let value = response.json::<Value>().await.unwrap_or(Value::Null);
+    let Some(raw) = extract_array(&value, &["sessions", "data", "items"]) else {
+        return fail("error", "无法识别会话列表".into());
+    };
+    if value["offset"].as_u64().is_some_and(|n| n != offset as u64) {
+        return fail("error", "服务端会话分页位置不匹配".into());
+    }
+    // 置顶项可能额外出现在窗口外，按请求窗口推进，先判断原始长度再过滤。
+    let has_more = raw.len() >= limit as usize;
+    let mut sessions = parse_session_rows(&value, true);
+    sessions.retain(|s| !is_internal_source(&s.source));
+    SessionsPageResult {
+        status, sessions, has_more, next_offset: offset + limit, error: None,
+    }
 }
 
 pub async fn session_page(client: &Client, profile: &ProfileConfig, offset: u64) -> Result<SessionPage, String> {
@@ -499,7 +555,7 @@ pub async fn session_page(client: &Client, profile: &ProfileConfig, offset: u64)
         return Err("已达到服务端会话分页上限".into());
     }
     let path = format!("/api/sessions?limit=200&offset={offset}");
-    let value = session_json(request(client, profile, Method::GET, &path, None).await?).await?;
+    let value = session_json(profile, request(client, profile, Method::GET, &path, None).await?).await?;
     let rows = extract_array(&value, &["sessions", "data", "items"])
         .ok_or("无法识别会话列表")?;
     // Hermes 会在窗口外补齐置顶项，所以按服务端的窗口大小推进，不能按数组长度推进。
@@ -518,7 +574,7 @@ pub async fn session_page(client: &Client, profile: &ProfileConfig, offset: u64)
 /// 仅显式新建时调用。由服务端分配独立 id，不传保留标题或复用主对话。
 pub async fn create_session(client: &Client, profile: &ProfileConfig) -> Result<String, String> {
     let response = request(client, profile, Method::POST, "/api/sessions", Some(&json!({"source": "api_server"}))).await?;
-    let value = session_json(response).await?;
+    let value = session_json(profile, response).await?;
     first_str(&value["session"], &["id", "session_id"])
         .or_else(|| first_str(&value, &["id", "session_id"]))
         .map(str::to_owned).ok_or_else(|| "服务端没有返回新会话 id".into())
@@ -542,7 +598,7 @@ pub async fn fetch_session_messages(
         if is_unsupported(response.status()) {
             return Err("会话不存在或服务端不支持读取会话历史".into());
         }
-        let value = session_json(response).await?;
+        let value = session_json(profile, response).await?;
         extract_array(&value, &["messages", "data", "items"]).ok_or("无法识别会话消息")?;
         pages.push(parse_messages(&value));
         let pagination = &value["pagination"];
@@ -579,7 +635,7 @@ pub async fn fork_session(
     }
     let value = response.json::<Value>().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        return Err(describe_http_failure(status, &value.to_string()));
+        return Err(describe_http_failure(status, &profile.redact(&value.to_string())));
     }
     // 新会话的 id 有的版本放在 session 对象里，有的直接放在顶层
     Ok(first_str(&value, &["session_id", "id", "fork_id"])
@@ -610,7 +666,7 @@ pub async fn delete_remote_session(
         return Ok(());
     }
     let detail = response.text().await.unwrap_or_default();
-    Err(describe_http_failure(status, &detail))
+    Err(describe_http_failure(status, &profile.redact(&detail)))
 }
 
 /// 定时任务列表。接口不存在时明确说出来：面板要直说"这个节点没有定时任务"，
@@ -631,7 +687,7 @@ pub async fn list_cron_jobs(client: &Client, profile: &ProfileConfig) -> Result<
     }
     if !status.is_success() {
         let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &detail));
+        return Err(describe_http_failure(status, &profile.redact(&detail)));
     }
     Ok(parse_jobs(&response.json::<Value>().await.unwrap_or(Value::Null)))
 }
@@ -660,7 +716,7 @@ pub async fn create_cron_job(
     }
     if !status.is_success() {
         let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &detail));
+        return Err(describe_http_failure(status, &profile.redact(&detail)));
     }
     Ok(())
 }
@@ -694,15 +750,16 @@ pub async fn ensure_bot_chat(
     }
     let listing = response.json::<Value>().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        return Err(describe_request_failure(bot_id, status, &listing.to_string()));
+        return Err(describe_request_failure(bot_id, status, &profile.redact(&listing.to_string())));
     }
-    let existing = listing["data"].as_array().and_then(|items| {
-        items
-            .iter()
-            .find(|item| item["title"].as_str().is_some_and(|title| title.trim() == BOT_CHAT_TITLE))
-    });
-    if let Some(id) = existing.and_then(|session| first_str(session, &["id", "session_id"])) {
-        return Ok(id.to_string());
+    let items = extract_array(&listing, &["sessions", "data", "items"])
+        .ok_or("无法识别主对话列表，未创建新会话")?;
+    let matches = items.iter().filter(|item|
+        item["title"].as_str().is_some_and(|title| title.trim() == BOT_CHAT_TITLE));
+    if let Some(session) = matches.max_by_key(|item| session_activity(item)) {
+        return first_str(session, &["id", "session_id"])
+            .map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned)
+            .ok_or_else(|| "主对话缺少会话 id，未创建新会话".to_string());
     }
 
     // 只带标题去建：服务端对 "Bot Chat" 有专门的处理，多带别的字段会被拒
@@ -714,7 +771,7 @@ pub async fn ensure_bot_chat(
     }
     let created = response.json::<Value>().await.unwrap_or(Value::Null);
     if !status.is_success() {
-        return Err(describe_http_failure(status, &created.to_string()));
+        return Err(describe_http_failure(status, &profile.redact(&created.to_string())));
     }
     // 新会话的 id 在 session 对象里；个别版本直接放在顶层
     first_str(&created["session"], &["id", "session_id"])
@@ -753,7 +810,7 @@ pub async fn control_cron_job(
     }
     if !status.is_success() {
         let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &detail));
+        return Err(describe_http_failure(status, &profile.redact(&detail)));
     }
     Ok(())
 }
@@ -772,6 +829,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "test-key".to_string(),
+            bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
             transport: None,
@@ -1160,7 +1218,7 @@ mod tests {
             json_reply(404, "{\"error\":\"not found\"}")
         })
         .await;
-        let catalog = fetch_catalog(&Client::new(), &profile(&base_url)).await;
+        let catalog = fetch_catalog(&Client::new(), &profile(&base_url), true).await;
         // 技能和会话的接口不存在：空列表；模型目录退回 /v1/models
         assert!(catalog.skills.is_empty());
         assert!(catalog.remote_sessions.is_empty());
@@ -1179,7 +1237,7 @@ mod tests {
             }
         })
         .await;
-        let catalog = fetch_catalog(&Client::new(), &profile(&base_url)).await;
+        let catalog = fetch_catalog(&Client::new(), &profile(&base_url), true).await;
         assert_eq!(catalog.skills, vec![SkillSummary { name: "pdf".into(), description: String::new(), category: "general".into() }]);
         assert_eq!(catalog.models, vec![ModelOption { id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) }]);
         assert_eq!(catalog.remote_sessions.len(), 1);
@@ -1198,7 +1256,7 @@ mod tests {
     #[tokio::test]
     async fn unreachable_node_yields_an_empty_catalog() {
         let closed = crate::test_support::unique_port();
-        let catalog = fetch_catalog(&Client::new(), &profile(&format!("http://127.0.0.1:{closed}"))).await;
+        let catalog = fetch_catalog(&Client::new(), &profile(&format!("http://127.0.0.1:{closed}")), true).await;
         assert_eq!(catalog.skills.len() + catalog.models.len() + catalog.remote_sessions.len(), 0);
     }
 
@@ -1547,5 +1605,59 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.starts_with("请求 /api/jobs 失败: 无法连接"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn session_page_preserves_failures_and_counts_unfiltered_rows() {
+        for (code, bot, expected) in [
+            (401, Some("coder"), "unauthorized"), (403, None, "unauthorized"),
+            (404, Some("coder"), "unrouted"), (405, Some("coder"), "unrouted"),
+            (404, None, "unsupported"), (405, None, "unsupported"), (501, None, "unsupported"),
+            (503, None, "error"), (200, None, "error"),
+        ] {
+            let (base, log) = spawn_mock(move |_, _, _, _| json_reply(code, "secret")).await;
+            let scoped = profile(&base).scoped_to_bot(bot).unwrap();
+            let page = fetch_sessions_page(&Client::new(), &scoped, bot, 50, 0).await;
+            assert_eq!(page.status, expected);
+            assert!(!page.error.unwrap().contains("secret"));
+            assert_eq!(log.lock().unwrap().len(), 1);
+        }
+        for key in ["sessions", "items", "data"] {
+            let (base, _) = spawn_mock(move |_, path, auth, _| {
+                assert!(auth);
+                assert_eq!(path, "/p/coder/api/sessions?limit=3&offset=6");
+                json_reply(200, &json!({key: [
+                    {"id":"internal","source":"subagent"}, {"id":"tmp","source":"oneshot"},
+                    {"id":"visible","message_count":1}
+                ]}).to_string())
+            }).await;
+            let mut node = profile(&base);
+            node.api_key = "wrong".into();
+            node.bot_keys.insert("coder".into(), "test-key".into());
+            let scoped = node.scoped_to_bot(Some("coder")).unwrap();
+            let page = fetch_sessions_page(&Client::new(), &scoped, Some("coder"), 3, 6).await;
+            assert_eq!(page.status, "ok");
+            assert_eq!(page.sessions.len(), 1);
+            assert!(page.has_more);
+            assert_eq!(page.next_offset, 9);
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_chat_selects_latest_without_creating_on_ambiguous_replies() {
+        for key in ["sessions", "items", "data"] {
+            let (base, log) = spawn_mock(move |_, _, _, _| json_reply(200, &json!({key: [
+                {"title":"Bot Chat","id":"old","last_active":1},
+                {"title":" Bot Chat ","session_id":"latest","updated_at":9},
+                {"title":"Bot Chat","id":"mid","last_active":3}
+            ]}).to_string())).await;
+            assert_eq!(ensure_bot_chat(&Client::new(), &profile(&base), None).await.unwrap(), "latest");
+            assert_eq!(log.lock().unwrap().len(), 1);
+        }
+        for body in ["{}", "invalid", r#"{"items":[{"title":"Bot Chat"}]}"#] {
+            let (base, log) = spawn_mock(move |_, _, _, _| json_reply(200, body)).await;
+            assert!(ensure_bot_chat(&Client::new(), &profile(&base), None).await.is_err());
+            assert_eq!(log.lock().unwrap().len(), 1);
+        }
     }
 }

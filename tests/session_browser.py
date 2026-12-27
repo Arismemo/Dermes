@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright, expect
 MOCK = r"""
 const row = (id, title, source='api_server', updatedAtMs=1) =>
   ({ id, source, title, updatedAtMs, messageCount: 1 });
-const root = Array.from({length: 30}, (_, i) => row('p'+i, 'Palette '+i, 'cli', 100-i));
+const root = Array.from({length: 112}, (_, i) => row('p'+i, 'Palette '+i, 'cli', 200-i));
 const sessions = JSON.parse(sessionStorage.mock || 'null') || {
   default: root, empty: [], coder: [row('old','Desktop sample','desktop',9900),
     row('same','Coder history','api_server',9800),row('task','Nightly','cron',9500),
@@ -35,16 +35,19 @@ window.__TAURI_INTERNALS__ = {
     ],skills:[],remoteSessions:root};
     if (profileId && profileId!==node) throw Error('profile');
     if (cmd==='reasoning_options') return { model:args.model||'test',provider:'mock',levels:botId==='writer'?[]:['low','high'] };
-    if (cmd==='list_bot_sessions') {
+    if (cmd==='fetch_sessions_page') {
+      if (args.limit!==50) throw Error('invalid page size');
+      if (botId==='default' && offset===50 && window.failMore) return {status:'error',error:'timeout'};
+      if (botId===window.block) return {status:'unauthorized'};
       if (botId==='coder' && window.pauseList && offset===0) {
         window.pauseList=false;
         await new Promise(r=>window.resumeList=r);
-        return {sessions:[row("stale","Stale result")],nextOffset:null};
+        return {status:"ok",sessions:[row("stale","Stale result")],hasMore:false,nextOffset:50};
       }
-      if (botId==='denied'&&!window.retry) throw Error('401');
+      if (botId==='denied'&&!window.retry) return {status:'unauthorized'};
       if (botId==='coder'&&window.slow) await delay(350);
       const all=sessions[botId];
-      return {sessions:all.slice(offset,offset+200),nextOffset:all.length>offset+200?offset+200:null};
+      return {status:"ok",sessions:all.slice(offset,offset+50),hasMore:all.length>=offset+50,nextOffset:offset+50};
     }
     if (cmd==='create_bot_session') {
       if (window.pauseCreate) await new Promise(r=>window.resumeCreate=r);
@@ -58,6 +61,11 @@ window.__TAURI_INTERNALS__ = {
     if (cmd==='load_remote_session') {
       if (window.failRead) throw Error('404');
       if (botId==='coder'&&window.slow) await delay(350);
+      if (sessionId.startsWith('main-')) {
+        const cached=JSON.parse(sessionStorage[botId+sessionId] || '[]');
+        if (window.increment) cached.push({id:'ext',role:'assistant',content:'external reply'});
+        return cached;
+      }
       if (sessionId.startsWith('new-')) return JSON.parse(sessionStorage[botId+sessionId] || '[]');
       return Array.from({length:80}, (_,i)=>({id:String(i),role:i%2?'assistant':'user',
         content:botId+' '+sessionId+' line '+i+' rev '+(window.rev||1),createdAtMs:i+1}));
@@ -209,6 +217,9 @@ def navigation(page):
     expect(page.get_by_text("401 denied")).to_be_visible()
     expect(text).to_have_value("private draft")
     expect(files).to_have_count(2)
+    expect(secondary).to_contain_text("未获 API 授权")
+    secondary.get_by_text("重试",exact=True).click()
+    expect(secondary).not_to_contain_text("未获 API 授权")
     attach(text,True)
     page.evaluate("window.rejectSend=false;window.pauseSend=true")
     text.press("Enter")
@@ -222,6 +233,7 @@ def navigation(page):
     assert sends()[-1]["payload"]["botId"]=="coder"
     assert sends()[-1]["payload"]["workingDir"]=="/project"
     assert sends()[-1]["payload"]["sessionId"].startswith("new-")
+    assert page.evaluate("calls.filter(c=>c.cmd==='create_bot_session').length")==1
     page.evaluate("finishRead()")
     bot("coder").click()
     create.click()
@@ -303,7 +315,25 @@ def check(page):
     toggle.click()
     bot("coder").click()
     entry("Desktop sample").wait_for()
-    assert [c["offset"] for c in calls("list_bot_sessions")][-3:] == [0,200,400]
+    primary = page.locator("aside:not([aria-label])")
+    more = lambda side: side.get_by_text("加载更多",exact=True).click()
+    page.evaluate("window.failMore=true")
+    more(primary)
+    expect(primary).to_contain_text("timeout")
+    page.evaluate("window.failMore=false")
+    primary.get_by_text("重试",exact=True).click()
+    primary.locator(".group").filter(has_text="Palette 55").get_by_title("删除").click()
+    more(primary)
+    expect(primary).to_contain_text("Palette 111")
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(primary).not_to_contain_text("Palette 111")
+    more(primary)
+    expect(primary).to_contain_text("Palette 56")
+    expect(primary).not_to_contain_text("Palette 55")
+    more(sidebar)
+    more(sidebar)
+    entry("Older 135").wait_for()
+    assert [c["offset"] for c in calls("fetch_sessions_page") if c["botId"]=="coder"][-3:] == [0,50,100]
     assert not calls("ensure_bot_chat") and not calls("create_bot_session")
     expect(text).to_have_count(1)
     page.wait_for_timeout(200)
@@ -402,10 +432,19 @@ def check(page):
     assert chat.evaluate("el=>el.scrollHeight-el.scrollTop-el.clientHeight")<2
     print("wide, resize, pagination, readonly, race, drafts, focus, palette passed")
     bot("denied").click()
-    expect(sidebar).to_contain_text("401")
+    expect(sidebar).to_contain_text("未获 API 授权")
+    expect(sidebar).not_to_contain_text("暂无历史对话")
+    send("denied draft")
+    bot("writer").click()
+    bot("denied").click()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(text).to_have_value("denied draft")
+    page.wait_for_timeout(150)
+    assert len([c for c in calls("fetch_sessions_page") if c["botId"]=="denied"])==1
+    assert not calls("ensure_bot_chat") and not calls("send_message")
     page.evaluate("window.retry=true")
     sidebar.get_by_text("重试",exact=True).click()
-    expect(sidebar).to_contain_text("暂无会话")
+    expect(sidebar).to_contain_text("暂无历史对话")
     bot("empty").click()
     create=sidebar.get_by_text("新建会话",exact=True)
     create.click()
@@ -498,6 +537,20 @@ def check(page):
     expect(main).to_contain_text("answer bind one")
     expect(text).to_have_value("bind two")
     assert len(calls("ensure_bot_chat"))==1
+    page.evaluate("window.increment=true")
+    for _ in range(2):
+        bot("writer").click()
+        expect(main.get_by_text("external reply",exact=True)).to_have_count(1)
+        expect(text).to_have_value("bind two")
+    page.evaluate("window.block='writer';window.dispatchEvent(new Event('focus'))")
+    expect(sidebar).to_contain_text("仅本地缓存")
+    before=len(calls("load_remote_session"))
+    bot("writer").click()
+    expect(text).to_have_value("bind two")
+    assert len(calls("load_remote_session"))==before
+    page.evaluate("window.block=null")
+    sidebar.get_by_text("重试",exact=True).click()
+    expect(sidebar).not_to_contain_text("未获 API 授权")
     print("empty, retries, creation, sends, steer, reopen, permission and binding passed")
     page.evaluate("window.original=document.querySelector('textarea')")
     page.set_viewport_size({"width":720,"height":520})

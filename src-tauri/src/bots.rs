@@ -73,6 +73,8 @@ pub struct BotsWorkspaceState {
     pub bots: Vec<BotSummary>,
     pub is_local_gateway: bool,
     pub multiplex_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unauthorized_bot: Option<String>,
 }
 
 /// 请求里的 `bot_id` 指向 default 以外的分身时，返回去掉首尾空白的代号。
@@ -657,55 +659,11 @@ pub fn scan_local_bots_in(hermes_home: &Path, fallback_model: &str) -> Vec<BotSu
     out
 }
 
-/// 从 `.env` 文本里取一个键的值。只看 `KEY=value` 这一行，认成对的引号和 `export ` 前缀，别的不碰。
-fn env_value<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
-    raw.lines().find_map(|line| {
-        let line = line.trim();
-        let line = line.strip_prefix("export ").unwrap_or(line).trim();
-        let (name, value) = line.split_once('=')?;
-        if name.trim() != key {
-            return None;
-        }
-        let value = value.trim();
-        let unquoted = if value.len() >= 2
-            && ((value.starts_with('"') && value.ends_with('"'))
-                || (value.starts_with('\'') && value.ends_with('\'')))
-        {
-            &value[1..value.len() - 1]
-        } else {
-            value
-        };
-        (!unquoted.is_empty()).then_some(unquoted)
-    })
-}
-
-/// 某个分身自己 `.env` 里的 `API_SERVER_KEY`。只解析这一项，文件里别的密钥不读也不用。
-fn bot_gateway_key_in(hermes_home: &Path, bot_id: &str) -> Option<String> {
-    let env_path = bot_dir_in(hermes_home, bot_id).ok()?.join(".env");
-    let raw = read_text(&env_path)?;
-    env_value(&raw, "API_SERVER_KEY").map(str::to_string)
-}
-
-/// 把节点连接派生到某个专家分身，发消息、定时任务、审批这些请求共用。
-///
-/// 多路复用的网关按每个分身自己的 `API_SERVER_KEY` 校验 `/p/<bot>/` 下的请求，节点里配的那把是 default 的。
-/// 本机直连时分身的 `.env` 就在磁盘上，带着它自己的那把去请求；没有就沿用节点的。
-/// 走 SSH 隧道的远端读不到那边的文件，只能用节点的。
 pub fn scoped_profile_for_bot(
     profile: &ProfileConfig,
     bot_id: Option<&str>,
-    hermes_home: &Path,
 ) -> Result<ProfileConfig, String> {
-    let Some(bot) = secondary_bot_of(bot_id) else {
-        return Ok(profile.clone());
-    };
-    let mut scoped = profile.scoped_to_bot(Some(bot))?;
-    if is_direct_local_profile(&scoped) {
-        if let Some(key) = bot_gateway_key_in(hermes_home, bot) {
-            scoped.api_key = key;
-        }
-    }
-    Ok(scoped)
+    profile.scoped_to_bot(bot_id)
 }
 
 async fn get_status(client: &Client, profile: &ProfileConfig, path: &str) -> Option<u16> {
@@ -719,19 +677,19 @@ async fn get_status(client: &Client, profile: &ProfileConfig, path: &str) -> Opt
         .map(|response| response.status().as_u16())
 }
 
-/// 问网关：`/p/<bot>/` 通不通。
-///
-/// 返回 `None` 表示问不出结论（网关没响应）。回 401/403 时要再看一眼 default：
-/// default 通、分身不通，说明网关认得这个分身、只是要它自己的密钥，路由本身是在的。
-async fn route_probe(client: &Client, profile: &ProfileConfig, bot: &str) -> Option<bool> {
-    let path = format!("/p/{}/v1/models", crate::hermes::encode_path(bot));
-    match get_status(client, profile, &path).await? {
-        200..=299 => Some(true),
-        401 | 403 => match get_status(client, profile, "/v1/models").await {
-            Some(200..=299) => Some(true),
-            _ => None,
-        },
-        404 | 405 => Some(false),
+// 路由存在不代表有访问权限。探测发现拒绝后也必须停止后台请求。
+enum RouteProbe {
+    Served,
+    Unauthorized,
+    Unrouted,
+}
+
+async fn route_probe(client: &Client, profile: &ProfileConfig, bot: &str) -> Option<RouteProbe> {
+    let scoped = profile.scoped_to_bot(Some(bot)).ok()?;
+    match get_status(client, &scoped, "/v1/models").await? {
+        200..=299 => Some(RouteProbe::Served),
+        401 | 403 => Some(RouteProbe::Unauthorized),
+        404 | 405 => Some(RouteProbe::Unrouted),
         _ => None,
     }
 }
@@ -740,7 +698,7 @@ async fn route_probe(client: &Client, profile: &ProfileConfig, bot: &str) -> Opt
 pub async fn wait_until_served(client: &Client, profile: &ProfileConfig, bot: &str, max_wait: Duration) {
     let deadline = tokio::time::Instant::now() + max_wait;
     loop {
-        if route_probe(client, profile, bot).await == Some(true) {
+        if matches!(route_probe(client, profile, bot).await, Some(RouteProbe::Served | RouteProbe::Unauthorized)) {
             return;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -828,6 +786,7 @@ pub async fn fetch_gateway_bots(
 /// 多路复用的真实状态以问网关为准。配置里写没写 `multiplex_profiles` 只是意愿：
 /// 新版本默认就开、不用写；写了 `true` 但没重启也不算数。
 pub async fn list_bots_workspace_in(
+    excluded: &[String],
     client: &Client,
     profile: &ProfileConfig,
     hermes_home: &Path,
@@ -865,15 +824,22 @@ pub async fn list_bots_workspace_in(
         })
     };
 
+    let mut unauthorized_bot = None;
     let mut multiplex_enabled = if is_local {
         check_local_multiplex_in(hermes_home) || gateway_bots.is_some()
     } else {
         gateway_bots.is_some() || bots.len() >= 2
     };
     // 有具名分身就以网关的回答为准，问不出结论（网关没开）才退回配置
-    if let Some(bot) = bots.iter().find(|bot| !bot.is_default) {
-        if let Some(served) = route_probe(client, profile, &bot.id).await {
-            multiplex_enabled = served;
+    if let Some(bot) = bots.iter().find(|bot| !bot.is_default && !excluded.contains(&bot.id)) {
+        match route_probe(client, profile, &bot.id).await {
+            Some(RouteProbe::Served) => multiplex_enabled = true,
+            Some(RouteProbe::Unrouted) => multiplex_enabled = false,
+            Some(RouteProbe::Unauthorized) => {
+                unauthorized_bot = Some(bot.id.clone());
+                multiplex_enabled = true;
+            }
+            None => {}
         }
     }
 
@@ -881,11 +847,12 @@ pub async fn list_bots_workspace_in(
         bots,
         is_local_gateway: is_local,
         multiplex_enabled,
+        unauthorized_bot,
     }
 }
 
-pub async fn list_bots_workspace(client: &Client, profile: &ProfileConfig) -> BotsWorkspaceState {
-    list_bots_workspace_in(client, profile, &hermes_home_dir()).await
+pub async fn list_bots_workspace(excluded: &[String], client: &Client, profile: &ProfileConfig) -> BotsWorkspaceState {
+    list_bots_workspace_in(excluded, client, profile, &hermes_home_dir()).await
 }
 
 /// 读取某个分身的 `SOUL.md`。文件不存在按空串处理。
@@ -969,35 +936,16 @@ fn cli_failure(output: &std::process::Output) -> String {
         true => String::from_utf8_lossy(&output.stdout),
         false => stderr,
     };
-    text.trim()
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("")
-        .chars()
-        .take(300)
-        .collect()
-}
-
-/// 分身的 `.env` 里没有 `API_SERVER_KEY` 时补上节点的这把。新建的分身全靠它才能经 `/p/<bot>/` 访问：
-/// 网关对具名分身不从 default 那里继承密钥，没有就一律拒绝。
-fn ensure_gateway_key(env_path: &Path, gateway_key: &str) -> Result<(), String> {
-    if gateway_key.trim().is_empty() {
-        return Ok(());
+    let line = text.trim().lines().last().unwrap_or("");
+    let lower = line.to_ascii_lowercase();
+    if ["api_key", "api_server_key", "authorization:", "bearer ", "token=", "password="]
+        .iter().any(|marker| lower.contains(marker)) {
+        return format!("{}（敏感输出已隐藏）", output.status);
     }
-    let raw = read_text(env_path).unwrap_or_default();
-    if env_value(&raw, "API_SERVER_KEY").is_some() {
-        return Ok(());
+    if line.is_empty() {
+        return output.status.to_string();
     }
-    let mut updated = raw;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
-    }
-    updated.push_str("API_SERVER_KEY=");
-    updated.push_str(gateway_key.trim());
-    updated.push('\n');
-    write_file_atomically(env_path, &updated)
-        .map_err(|e| format!("分身已建好，但暂时还不能经 /p/ 路由访问：{e}"))
+    line.chars().take(300).collect()
 }
 
 fn default_soul_template(id: &str, name: &str, description: &str) -> String {
@@ -1098,53 +1046,46 @@ pub fn write_bot_files_in(hermes_home: &Path, input: &UpdateBotInput) -> Result<
 ///
 /// 优先交给本机的 `hermes profile create`：目录布局、技能、身份文件、通知运行中的网关接管，
 /// 都由它按官方规矩办。机器上没有这个命令时，退回手工建一份最小可用的目录。
-///
-/// `gateway_key` 是节点连接的 API Key：分身的 `.env` 里没有 `API_SERVER_KEY` 时补上这一把。
 pub async fn create_local_bot_in(
     hermes_home: &Path,
     cli: Option<&Path>,
-    gateway_key: &str,
     input: CreateBotInput,
 ) -> Result<BotSummary, String> {
     let id = validate_new_bot_id(&input.id)?;
     let target_dir = bot_dir_in(hermes_home, &id)?;
-    if target_dir.exists() {
-        return Err(format!("分身 @{id} 已存在"));
+    match fs::symlink_metadata(&target_dir) {
+        Ok(_) => return Err(format!("分身 @{id} 已存在")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("无法检查分身目录: {e}")),
     }
-
-    // --no-alias：不在 ~/.local/bin 下生成同名命令，用户没要这个东西。
-    // 老版本 CLI 不认这个参数，去掉它再试一次。
-    if let Some(Err(_)) = run_hermes_cli(
-        cli,
-        hermes_home,
-        &["profile", "create", &id, "--clone-from", "default", "--no-alias"],
-    )
-    .await
-    {
-        if !target_dir.exists() {
-            let _ = run_hermes_cli(cli, hermes_home, &["profile", "create", &id, "--clone-from", "default"]).await;
+    if let Some(program) = cli {
+        let args = ["profile", "create", &id, "--clone-from", "default", "--no-alias"];
+        let run = |count| run_hermes_cli(Some(program), hermes_home, &args[..count]);
+        let mut result = run(args.len()).await;
+        // 仅旧 CLI 不认识 --no-alias 时兼容重试，其他失败不能再次执行有副作用的创建。
+        if matches!(&result, Some(Err(e)) if e.contains("--no-alias")) && !target_dir.exists() {
+            result = run(args.len() - 1).await;
         }
+        if let Err(err) = result.unwrap_or_else(|| Err("无法运行 hermes CLI".into())) {
+            // remove_dir 只会删除空目录，保留 CLI 写入的任何文件。
+            let _ = fs::remove_dir(&target_dir);
+            return Err(err);
+        }
+        if !fs::symlink_metadata(&target_dir).is_ok_and(|m| m.is_dir()) {
+            return Err("hermes CLI 未创建分身目录".into());
+        }
+    } else {
+        fs::create_dir_all(&target_dir).map_err(|e| format!("创建分身目录失败: {e}"))?;
     }
-    // CLI 没跑成也接着往下：它建到一半的目录在这里补齐，一点没建的在这里手工建
-    fs::create_dir_all(&target_dir).map_err(|e| format!("创建分身目录失败: {e}"))?;
-
-    // 沿用 default 的模型密钥，新分身才调得动模型
-    let root_env = hermes_home.join(".env");
-    let bot_env = target_dir.join(".env");
-    if root_env.is_file() && !bot_env.exists() {
-        fs::copy(&root_env, &bot_env).map_err(|e| format!("复制 .env 失败: {e}"))?;
-    }
-    ensure_gateway_key(&bot_env, gateway_key)?;
 
     write_bot_files_in(hermes_home, &update_input(&id, &input.name, &input.description, input.model.as_deref(), &input.soul))
 }
 
 pub async fn create_local_bot(
     hermes_home: &Path,
-    gateway_key: &str,
     input: CreateBotInput,
 ) -> Result<BotSummary, String> {
-    create_local_bot_in(hermes_home, resolve_hermes_cli().as_deref(), gateway_key, input).await
+    create_local_bot_in(hermes_home, resolve_hermes_cli().as_deref(), input).await
 }
 
 /// 删除本机的非 default 分身。
@@ -1224,6 +1165,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "node-gateway-key".to_string(),
+            bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: ssh_tunnel.map(str::to_string),
             transport: None,
@@ -1557,47 +1499,12 @@ mod tests {
     }
 
     #[test]
-    fn env_value_reads_only_the_requested_key() {
-        let raw = "# 注释\nAPI_SERVER_KEY=plain-key\nexport OPENROUTER_API_KEY=\"quoted key\"\nOTHER='single'\nEMPTY=\nAPI_SERVER_KEY_EXTRA=nope\n";
-        assert_eq!(env_value(raw, "API_SERVER_KEY"), Some("plain-key"));
-        assert_eq!(env_value(raw, "OPENROUTER_API_KEY"), Some("quoted key"));
-        assert_eq!(env_value(raw, "OTHER"), Some("single"));
-        assert_eq!(env_value(raw, "EMPTY"), None);
-        // 前缀相同的别的键不能被当成它
-        assert_eq!(env_value(raw, "API_SERVER_KEY_EXTRA"), Some("nope"));
-        assert_eq!(env_value(raw, "MISSING"), None);
-    }
-
-    #[test]
-    fn scoped_profile_uses_the_bots_own_gateway_key_on_a_local_node() {
-        let dir = TempDir::new("scoped");
-        let home = dir.home();
-        write(&home.join("profiles/biz/.env"), "OPENROUTER_API_KEY=x\nAPI_SERVER_KEY=\"biz-own-key\"\n");
-        write(&home.join("profiles/noclue/.env"), "OPENROUTER_API_KEY=x\n");
-
-        // 分身自己有密钥：带它自己的那把
-        let scoped = scoped_profile_for_bot(&node("http://127.0.0.1:8642", None), Some("biz"), &home).unwrap();
-        assert_eq!((scoped.base_url.as_str(), scoped.api_key.as_str()), ("http://127.0.0.1:8642/p/biz", "biz-own-key"));
-        // 分身没有密钥（Dermes 新建的分身与 default 共用一把）：沿用节点的
-        let scoped = scoped_profile_for_bot(&node("http://127.0.0.1:8642", None), Some("noclue"), &home).unwrap();
-        assert_eq!(scoped.api_key, "node-gateway-key");
-        // 读不到分身目录也一样
-        let scoped = scoped_profile_for_bot(&node("http://127.0.0.1:8642", None), Some("ghost"), &home).unwrap();
-        assert_eq!(scoped.api_key, "node-gateway-key");
-
-        // 远端节点读不到那边的 .env，只用节点的密钥
-        let remote = node("http://127.0.0.1:18642", Some("ssh -N -L 18642:127.0.0.1:8642 u@h"));
-        let scoped = scoped_profile_for_bot(&remote, Some("biz"), &home).unwrap();
-        assert_eq!((scoped.base_url.as_str(), scoped.api_key.as_str()), ("http://127.0.0.1:18642/p/biz", "node-gateway-key"));
-
-        // default 或者没指定分身：原样返回
-        for bot in [None, Some(""), Some("default")] {
-            let scoped = scoped_profile_for_bot(&node("http://127.0.0.1:8642", None), bot, &home).unwrap();
-            assert_eq!((scoped.base_url.as_str(), scoped.api_key.as_str()), ("http://127.0.0.1:8642", "node-gateway-key"));
-        }
-        // 代号不合法：报错，不派生
-        let err = scoped_profile_for_bot(&node("http://127.0.0.1:8642", None), Some("../biz"), &home).unwrap_err();
-        assert!(err.starts_with("分身代号"), "{err}");
+    fn scoped_profile_uses_only_explicit_keys() {
+        let mut local = node("http://127.0.0.1:8642", None);
+        local.bot_keys.insert("biz".into(), "explicit".into());
+        assert_eq!(scoped_profile_for_bot(&local, Some("biz")).unwrap().api_key, "explicit");
+        assert_eq!(scoped_profile_for_bot(&local, Some("other")).unwrap().api_key, "node-gateway-key");
+        assert!(scoped_profile_for_bot(&local, Some("../biz")).is_err());
     }
 
     #[test]
@@ -1683,17 +1590,14 @@ mod tests {
         write(&home.join(".env"), "OPENROUTER_API_KEY=or-key\n");
         write(&home.join("config.yaml"), REAL_CONFIG_YAML);
 
-        let created = create_local_bot_in(&home, None, "node-gateway-key", new_bot(" coder ", "Rust 架构师", "负责并发安全审计", Some("gpt-6.3-astra"), ""))
+        let created = create_local_bot_in(&home, None, new_bot(" coder ", "Rust 架构师", "负责并发安全审计", Some("gpt-6.3-astra"), ""))
             .await
             .unwrap();
         assert_eq!(created.id, "coder");
         assert_eq!(created.model.as_deref(), Some("gpt-6.3-astra"));
 
         let bot = home.join("profiles/coder");
-        // 沿用了 default 的模型密钥，并补上网关密钥：两样都有才能经 /p/coder/ 用起来
-        let env = fs::read_to_string(bot.join(".env")).unwrap();
-        assert!(env.contains("OPENROUTER_API_KEY=or-key\n") && env.contains("API_SERVER_KEY=node-gateway-key\n"), "{env}");
-        assert_eq!(env_value(&env, "API_SERVER_KEY"), Some("node-gateway-key"));
+        assert!(!bot.join(".env").exists());
         assert_eq!(fs::read_to_string(bot.join("config.yaml")).unwrap(), "model:\n  default: \"gpt-6.3-astra\"\n");
         assert_eq!(yaml_scalar(&fs::read_to_string(bot.join("profile.yaml")).unwrap(), &["ui_meta", "hermes-bots", "title"]).as_deref(), Some("Rust 架构师"));
         assert!(bot.join("SOUL.md").is_file());
@@ -1701,24 +1605,19 @@ mod tests {
         // 同目录下不留临时文件
         let mut names: Vec<String> = fs::read_dir(&bot).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
         names.sort();
-        assert_eq!(names, [".env", "SOUL.md", "config.yaml", "profile.yaml"]);
+        assert_eq!(names, ["SOUL.md", "config.yaml", "profile.yaml"]);
 
         // 已存在、保留名都不许再建，家目录里不多出任何东西
-        let err = create_local_bot_in(&home, None, "k", new_bot("coder", "", "", None, "")).await.unwrap_err();
+        let err = create_local_bot_in(&home, None, new_bot("coder", "", "", None, "")).await.unwrap_err();
         assert!(err.contains("@coder 已存在"), "{err}");
-        let err = create_local_bot_in(&home, None, "k", new_bot("hermes", "", "", None, "")).await.unwrap_err();
+        let err = create_local_bot_in(&home, None, new_bot("hermes", "", "", None, "")).await.unwrap_err();
         assert!(err.contains("保留名"), "{err}");
-        let err = create_local_bot_in(&home, None, "k", new_bot("../evil", "", "", None, "")).await.unwrap_err();
+        let err = create_local_bot_in(&home, None, new_bot("../evil", "", "", None, "")).await.unwrap_err();
         assert!(err.starts_with("分身代号"), "{err}");
         let mut names: Vec<String> = fs::read_dir(home.join("profiles")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
         names.sort();
         assert_eq!(names, ["coder"]);
 
-        // default 的 .env 里本来就有网关密钥：拷过来就够了，不会再补一行
-        write(&home.join(".env"), "API_SERVER_KEY=root-key\n");
-        create_local_bot_in(&home, None, "node-gateway-key", new_bot("writer", "写手", "", None, "")).await.unwrap();
-        let env = fs::read_to_string(home.join("profiles/writer/.env")).unwrap();
-        assert_eq!(env, "API_SERVER_KEY=root-key\n");
     }
 
     /// 一个假的 hermes 命令：记下收到的参数和 HERMES_HOME，按官方 CLI 的大致样子建出目录。
@@ -1745,7 +1644,7 @@ mod tests {
         let home = dir.home();
         write(&home.join(".env"), "API_SERVER_KEY=root-key\n");
 
-        let created = create_local_bot_in(&home, Some(&fake_cli(&dir)), "node-gateway-key", new_bot("coder", "Rust 架构师", "负责并发安全审计", Some("gpt-6.3-astra"), "# 我的人格\n"))
+        let created = create_local_bot_in(&home, Some(&fake_cli(&dir)), new_bot("coder", "Rust 架构师", "负责并发安全审计", Some("gpt-6.3-astra"), "# 我的人格\n"))
             .await
             .unwrap();
 
@@ -1771,7 +1670,7 @@ mod tests {
             perms.set_mode(0o755);
         }
         fs::set_permissions(&script, perms).unwrap();
-        create_local_bot_in(&home, Some(&script), "k", new_bot("writer", "写手", "", None, "")).await.unwrap();
+        create_local_bot_in(&home, Some(&script), new_bot("writer", "写手", "", None, "")).await.unwrap();
         assert_eq!(fs::read_to_string(dir.join("cli.log")).unwrap(), "profile create writer --clone-from default --no-alias\nprofile create writer --clone-from default\n");
         assert!(home.join("profiles/writer/SOUL.md").is_file());
 
@@ -1780,7 +1679,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_falls_back_to_a_hand_built_profile_when_the_cli_fails() {
+    async fn create_reports_cli_failure_and_only_removes_new_empty_dirs() {
         let dir = TempDir::new("create-cli-fail");
         let home = dir.home();
         write(&home.join(".env"), "API_SERVER_KEY=root-key\n");
@@ -1795,11 +1694,19 @@ mod tests {
         }
         fs::set_permissions(&script, perms).unwrap();
 
-        let created = create_local_bot_in(&home, Some(&script), "k", new_bot("coder", "Rust 架构师", "", None, "")).await.unwrap();
-        // 试了两次（带 --no-alias、不带）都没成，再手工把分身建出来
-        assert_eq!(fs::read_to_string(dir.join("cli.log")).unwrap(), "profile create coder --clone-from default --no-alias\nprofile create coder --clone-from default\n");
-        assert!(home.join("profiles/coder/SOUL.md").is_file());
-        assert_eq!(created.name, "Rust 架构师");
+        let create = || create_local_bot_in(&home, Some(&script), new_bot("coder", "", "", None, ""));
+        assert!(create().await.unwrap_err().contains("skill seeding crashed"));
+        let target = home.join("profiles/coder");
+        assert!(!target.exists());
+        fs::write(&script, "#!/bin/sh\nmkdir -p \"$HERMES_HOME/profiles/$3\"\necho refused >&2\nexit 1\n").unwrap();
+        assert!(create().await.unwrap_err().contains("refused"));
+        assert!(!target.exists());
+        fs::write(&script, "#!/bin/sh\nmkdir -p \"$HERMES_HOME/profiles/$3\"\ntouch \"$HERMES_HOME/profiles/$3/keep\"\nexit 1\n").unwrap();
+        assert!(create().await.is_err());
+        assert!(target.join("keep").exists());
+        fs::remove_file(target.join("keep")).unwrap();
+        assert!(create().await.unwrap_err().contains("已存在"));
+        assert!(target.exists());
     }
 
     #[tokio::test]
@@ -1907,7 +1814,7 @@ mod tests {
             _ => (404, "{}".to_string()),
         })
         .await;
-        let state = list_bots_workspace_in(&Client::new(), &node(&base_url, None), &home).await;
+        let state = list_bots_workspace_in(&[], &Client::new(), &node(&base_url, None), &home).await;
         assert!(state.is_local_gateway && state.multiplex_enabled);
         assert_eq!(state.bots.iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(), ["default", "coder"]);
         // 先问一次网关有没有分身目录接口（没有），再问 coder 路由通不通
@@ -1920,7 +1827,7 @@ mod tests {
             _ => (404, "{}".to_string()),
         })
         .await;
-        let state = list_bots_workspace_in(&Client::new(), &node(&base_url, None), &home).await;
+        let state = list_bots_workspace_in(&[], &Client::new(), &node(&base_url, None), &home).await;
         assert!(!state.multiplex_enabled);
 
         // 网关回 401：它认得这个分身、只是要分身自己的密钥，路由是在的。
@@ -1931,14 +1838,19 @@ mod tests {
             _ => (200, "{}".to_string()),
         })
         .await;
-        assert!(list_bots_workspace_in(&Client::new(), &node(&base_url, None), &home).await.multiplex_enabled);
+        let state = list_bots_workspace_in(&[], &Client::new(), &node(&base_url, None), &home).await;
+        assert!(state.multiplex_enabled);
+        assert_eq!(state.unauthorized_bot.as_deref(), Some("coder"));
+        let (base_url, seen) = spawn_mock(|_| (200, "{}".to_string())).await;
+        list_bots_workspace_in(&["coder".into()], &Client::new(), &node(&base_url, None), &home).await;
+        assert_eq!(requests(&seen), ["GET /api/profiles"]);
 
         // 网关没开：问不出结论，退回配置
         write(&home.join("config.yaml"), "gateway:\n  multiplex_profiles: true\n");
         let closed = format!("http://127.0.0.1:{}", crate::test_support::unique_port());
-        assert!(list_bots_workspace_in(&Client::new(), &node(&closed, None), &home).await.multiplex_enabled);
+        assert!(list_bots_workspace_in(&[], &Client::new(), &node(&closed, None), &home).await.multiplex_enabled);
         fs::remove_file(home.join("config.yaml")).unwrap();
-        assert!(!list_bots_workspace_in(&Client::new(), &node(&closed, None), &home).await.multiplex_enabled);
+        assert!(!list_bots_workspace_in(&[], &Client::new(), &node(&closed, None), &home).await.multiplex_enabled);
 
         // 远端节点：读不到那边的目录，网关接口说了算；没有接口就只有 default
         let mut remote = node(&base_url, Some("ssh -N -L 18642:127.0.0.1:8642 u@h"));
@@ -1949,13 +1861,13 @@ mod tests {
         })
         .await;
         remote.base_url = base_url.clone();
-        let state = list_bots_workspace_in(&Client::new(), &remote, &home).await;
+        let state = list_bots_workspace_in(&[], &Client::new(), &remote, &home).await;
         assert!(!state.is_local_gateway && state.multiplex_enabled);
         assert_eq!(state.bots.iter().map(|bot| bot.id.as_str()).collect::<Vec<_>>(), ["default", "coder"]);
         assert_eq!(requests(&seen), ["GET /api/profiles", "GET /p/coder/v1/models"]);
         let (base_url, _) = spawn_mock(|_| (404, "Not Found".to_string())).await;
         remote.base_url = base_url;
-        let state = list_bots_workspace_in(&Client::new(), &remote, &home).await;
+        let state = list_bots_workspace_in(&[], &Client::new(), &remote, &home).await;
         assert_eq!(state.bots.len(), 1);
         assert_eq!((state.bots[0].id.as_str(), state.bots[0].name.as_str()), ("default", "Local Hermes"));
         assert!(!state.multiplex_enabled);

@@ -87,7 +87,7 @@ async fn bot_profile(state: &AppState, bot_id: Option<&str>) -> Result<ProfileCo
         bots::validate_bot_id(bot)?;
     }
     let profile = tunneled_profile(state).await?;
-    bots::scoped_profile_for_bot(&profile, bot_id, &bots::hermes_home_dir())
+    bots::scoped_profile_for_bot(&profile, bot_id)
 }
 
 /// 只有本机直连的网关才能直接读写分身目录：远端节点读不到那边的文件。
@@ -120,10 +120,11 @@ async fn tunneled_profile(state: &AppState) -> Result<ProfileConfig, String> {
 /// 这些接口在旧版或受限反代上可能不存在，取不到就给空列表，不往上抛错。
 #[tauri::command]
 async fn fetch_workspace_catalog(
+    include_sessions: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<WorkspaceCatalog, String> {
     let profile = tunneled_profile(&state).await?;
-    Ok(management::fetch_catalog(&state.http_client, &profile).await)
+    Ok(management::fetch_catalog(&state.http_client, &profile, include_sessions.unwrap_or(true)).await)
 }
 
 // 前端选择和磁盘节点可能在请求途中切换。只使用校验过的这一份连接。
@@ -142,6 +143,16 @@ async fn reasoning_options(
 ) -> Result<management::EffortOptions, String> {
     let profile = session_profile(&state, &profile_id, &bot_id).await?;
     management::fetch_efforts(&state.http_client, &profile, model.as_deref()).await
+}
+
+#[tauri::command]
+async fn fetch_sessions_page(
+    profile_id: String, bot_id: Option<String>, limit: u32, offset: u32,
+    state: State<'_, Arc<AppState>>,
+) -> Result<management::SessionsPageResult, String> {
+    let bot = bot_id.as_deref().unwrap_or("default");
+    let profile = session_profile(&state, &profile_id, bot).await?;
+    Ok(management::fetch_sessions_page(&state.http_client, &profile, Some(bot), limit, offset).await)
 }
 
 #[tauri::command]
@@ -248,10 +259,11 @@ async fn control_cron_job(
 /// 当前节点的专家分身目录与多路复用状态。
 #[tauri::command]
 async fn fetch_bots_workspace(
+    excluded: Option<Vec<String>>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotsWorkspaceState, String> {
     let profile = tunneled_profile(&state).await?;
-    Ok(bots::list_bots_workspace(&state.http_client, &profile).await)
+    Ok(bots::list_bots_workspace(&excluded.unwrap_or_default(), &state.http_client, &profile).await)
 }
 
 /// 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话，返回会话 id。
@@ -277,7 +289,7 @@ async fn create_bot(
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotSummary, String> {
     let profile = local_gateway(&state).await?;
-    let created = bots::create_local_bot(&bots::hermes_home_dir(), &profile.api_key, input).await?;
+    let created = bots::create_local_bot(&bots::hermes_home_dir(), input).await?;
     // 分身建好后，运行中的网关要花一点时间接管它；等一小会儿，界面刷新时多半已经能路由
     bots::wait_until_served(&state.http_client, &profile, &created.id, SERVE_WAIT).await;
     Ok(created)
@@ -352,7 +364,7 @@ async fn send_message(
     // 专家分身的作用域路由。代号不合法就什么都不发，也不登记这条流。
     // 登记的是派生后的连接：按 Esc 停止、插话时才会打到 /p/<bot_id>/ 下。
     let profile =
-        bots::scoped_profile_for_bot(&profile, payload.bot_id.as_deref(), &bots::hermes_home_dir())?;
+        bots::scoped_profile_for_bot(&profile, payload.bot_id.as_deref())?;
     let run_id_slot = Arc::new(Mutex::new(None));
 
     // SSH 握手最长要等 4.5s。这段等待放进任务里做，句柄先登记：
@@ -627,6 +639,7 @@ mod tests {
                 name: "Remote Workstation".to_string(),
                 base_url: base_url.to_string(),
                 api_key: "test-key".to_string(),
+                bot_keys: Default::default(),
                 model: "hermes-agent".to_string(),
                 ssh_tunnel,
                 transport: None,
@@ -754,6 +767,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: "http://127.0.0.1:8642".to_string(),
             api_key: "test-key".to_string(),
+            bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
             transport: None,
@@ -826,6 +840,7 @@ pub fn run() {
             fetch_workspace_catalog,
             reasoning_options,
             list_bot_sessions,
+            fetch_sessions_page,
             create_bot_session,
             load_remote_session,
             fork_session,

@@ -12,7 +12,7 @@ import {
   PendingApproval,
   ProfilePublic,
   RemoteMessageItem,
-  RemoteSessionSummary,
+  SessionsPageResult,
   StreamEvent,
   WorkspaceCatalog,
 } from "./types";
@@ -51,7 +51,9 @@ import {
   serializeDraftsForStorage, type ComposerDraft, type Drafts,
 } from "./lib/drafts";
 import { useEffort, legacyEffort, forgetLegacyEffort } from "./lib/useEffort";
-import { continuation, collectSessions, defaults, historyRows, refreshedMessages, scopeKey, sidebarLayout, type SessionPage } from "./lib/sessionHistory";
+import { continuation, defaults, historyRows, refreshedMessages, scopeKey, sidebarLayout } from "./lib/sessionHistory";
+import { accessDenied, directoryFailure, emptyDirectory, hiddenIds, mergePage, PAGE_SIZE, type Directory } from "./lib/sessionDirectory";
+import { SessionFooter } from "./components/SessionFooter";
 import { SidebarMotion } from "./components/SidebarMotion";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
@@ -111,7 +113,7 @@ function loadHiddenSessions(): string[] {
     const raw = localStorage.getItem(HIDDEN_SESSIONS_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed)
-      ? parsed.filter((id): id is string => typeof id === "string")
+      ? hiddenIds(parsed.filter((id): id is string => typeof id === "string"))
       : [];
   } catch {
     return [];
@@ -410,22 +412,48 @@ export const App: React.FC = () => {
   const [revision, refreshSessions] = React.useReducer((n: number) => n + 1, 0);
   const scope = scopeKey(activeProfileId, inspectedBotId ?? "default", "");
   const botSessionsReqSeqRef = useRef(new Map<string, number>());
-  type Directory = { rows: RemoteSessionSummary[]; error: string };
   const [directories, setDirectories] = useState<Record<string, Directory>>({});
+  const directoryRef = useRef<Record<string, Directory>>({});
+  const primaryScope = scopeKey(activeProfileId, "default", "");
+  const primaryListing = directories[primaryScope];
   const listing = directories[scope];
-  // 即使窄窗进入聊天，主对话仍可能需要目录里的远端 id。
-  const needsDirectory = secondary || activeThreadId === canonicalThreadId(activeProfileId, "default");
+  // 在创建完成与首帧受理之间保存返回的 id，切走不发送，也不重复 POST。
+  const reservations = useRef(new Map<string, string>());
+  const cacheDirectory = useCallback((key: string, entry: Directory) => {
+    directoryRef.current = { ...directoryRef.current, [key]: entry };
+    setDirectories(directoryRef.current);
+  }, []);
+  const loadPage = useCallback(async (profileId: string, botId: string, offset = 0, manual = false) => {
+    const key = scopeKey(profileId, botId, "");
+    const previous = directoryRef.current[key] ?? emptyDirectory;
+    if (!manual && previous.status === "unauthorized") return;
+    if (previous.loading && offset) return;
+    const stale = beginDirectoryRequest(botSessionsReqSeqRef.current, key);
+    cacheDirectory(key, { ...previous, loading: true });
+    try {
+      const page = await invoke<SessionsPageResult>("fetch_sessions_page", {
+        profileId, botId, limit: PAGE_SIZE, offset,
+      });
+      if (!stale()) cacheDirectory(key, mergePage(previous, page, offset, botId));
+    } catch (err) {
+      if (!stale()) cacheDirectory(key, directoryFailure(previous, "error", offset, botId, errorText(err)));
+    }
+  }, [cacheDirectory]);
+
+  // 明确拒绝也可能来自消息、绑定或创建接口。失效在途列表，不能让旧成功结果解除熔断。
+  const recordDenial = useCallback((profileId: string, botId: string, message: string) => {
+    if (!/(?:^|HTTP |认证失败 \()(?:401|403)\b/.test(message)) return;
+    const key = scopeKey(profileId, botId, "");
+    beginDirectoryRequest(botSessionsReqSeqRef.current, key);
+    cacheDirectory(key, directoryFailure(emptyDirectory, "unauthorized", 0, botId));
+  }, [cacheDirectory]);
+
   useEffect(() => {
-    if (!needsDirectory) return;
-    const stale = beginDirectoryRequest(botSessionsReqSeqRef.current, scope);
-    const cache = (entry: Directory) => {
-      if (!stale()) setDirectories(prev => ({ ...prev, [scope]: entry }));
-    };
-    collectSessions(offset => invoke<SessionPage>("list_bot_sessions", {
-      profileId: activeProfileId, botId: inspectedBotId ?? "default", offset,
-    }), stale).then(rows => cache({ rows, error: "" }))
-      .catch(err => cache({ rows: [], error: errorText(err) }));
-  }, [scope, activeProfileId, inspectedBotId, needsDirectory, revision]);
+    if (connection?.ok) void loadPage(activeProfileId, "default");
+  }, [activeProfileId, connection?.ok, revision, loadPage]);
+  useEffect(() => {
+    if (connection?.ok && inspectedBotId) void loadPage(activeProfileId, inspectedBotId);
+  }, [activeProfileId, inspectedBotId, connection?.ok, revision, loadPage]);
 
   // 同步历史只能替换当前快照。后台刷新不派发任何导航事件。
   const readThread = useCallback((thread: ChatThread) => {
@@ -436,18 +464,30 @@ export const App: React.FC = () => {
     const seq = ++selection.current;
     if (!sessionId && !thread.isCanonicalBotChat) return;
     setPreview(thread);
-    if (!sessionId) return;
+    const key = scopeKey(profileId, botId, "");
+    if (!sessionId || accessDenied(directoryRef.current[key])) { setReading(false); return; }
     setReadError("");
     setReading(true);
     invoke<RemoteMessageItem[]>("load_remote_session", { profileId, botId, sessionId })
       .then(items => {
         if (seq !== selection.current || streamingThreadIdRef.current === thread.id) return;
-        const messages = refreshedMessages(thread.messages, items);
-        setPreview(prev => prev && { ...prev, messages, lastResponseId: messages.length > thread.messages.length ? null : thread.lastResponseId });
+        if (accessDenied(directoryRef.current[key])) return;
+        const messages = refreshedMessages(thread.messages, items, thread.isCanonicalBotChat);
+        const sync = (t: ChatThread) => ({ ...t, messages,
+          lastResponseId: messages.length > thread.messages.length ? null : t.lastResponseId });
+        setPreview(prev => prev?.id === thread.id && prev.remoteSessionId === sessionId ? sync(prev) : prev);
+        if (thread.isCanonicalBotChat) {
+          setThreads(prev => prev.map(t => t.id === thread.id && t.remoteSessionId === sessionId &&
+            t.messages === thread.messages ? sync(t) : t));
+        }
       })
-      .catch(err => { if (seq === selection.current) setReadError(errorText(err)); })
+      .catch(err => {
+        if (seq !== selection.current) return;
+        recordDenial(profileId, botId, errorText(err));
+        if (!accessDenied(directoryRef.current[key])) setReadError(errorText(err));
+      })
       .finally(() => { if (seq === selection.current) setReading(false); });
-  }, []);
+  }, [recordDenial]);
 
   const openThread = (thread: ChatThread, fromPalette = false) => {
     if (thread.profileId !== navRef.current.activeProfileId) return;
@@ -461,7 +501,7 @@ export const App: React.FC = () => {
     catalogSeqRef.current += 1;
     const seq = catalogSeqRef.current;
     try {
-      const result = await invoke<WorkspaceCatalog>("fetch_workspace_catalog");
+      const result = await invoke<WorkspaceCatalog>("fetch_workspace_catalog", { includeSessions: false });
       // 期间切过节点的话，这份目录已经不属于当前节点了
       if (catalogSeqRef.current === seq) setCatalog(result);
     } catch {
@@ -474,24 +514,38 @@ export const App: React.FC = () => {
     const profileId = navRef.current.activeProfileId;
     botsSeqRef.current += 1;
     const seq = botsSeqRef.current;
+    const beforeProbe = new Map(botSessionsReqSeqRef.current);
     try {
-      const result = await invoke<BotsWorkspaceState>("fetch_bots_workspace");
+      const excluded = Object.entries(directoryRef.current)
+        .filter(([, entry]) => entry.status === "unauthorized")
+        .map(([key]) => JSON.parse(key) as string[])
+        .filter(([id]) => id === profileId).map(([, bot]) => bot);
+      const result = await invoke<BotsWorkspaceState>("fetch_bots_workspace", { excluded });
       // 期间刷新过、或者切过节点的话，这份分身表已经过时了
       if (botsSeqRef.current !== seq || navRef.current.activeProfileId !== profileId) {
         return;
+      }
+      if (result.unauthorizedBot) {
+        const key = scopeKey(profileId, result.unauthorizedBot, "");
+        if (beforeProbe.get(key) === botSessionsReqSeqRef.current.get(key)) {
+          beginDirectoryRequest(botSessionsReqSeqRef.current, key);
+          cacheDirectory(key, directoryFailure(emptyDirectory, "unauthorized", 0, result.unauthorizedBot));
+        }
       }
       setBotsWorkspace(result);
     } catch {
       // 取不到分身表不影响聊天
     }
-  }, []);
+  }, [cacheDirectory]);
 
   // 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话上，返回会话 id。
   // 节点没有会话接口时返回 null；别的原因绑不上就把原因抛出来
   const bindBotChat = useCallback(
     (botId: string): Promise<string | null> => {
       const profileId = navRef.current.activeProfileId;
-      const key = `${profileId}:${botId}`;
+      const key = scopeKey(profileId, botId, "");
+      const entry = directoryRef.current[key];
+      if (accessDenied(entry)) return Promise.reject(entry.error);
       // 同一位分身的绑定不并发：两个请求都查不到会话的话，会建出两个 "Bot Chat"
       const inFlight = botChatBindsRef.current.get(key);
       if (inFlight) return inFlight;
@@ -500,16 +554,12 @@ export const App: React.FC = () => {
         const sessionId = await invoke<string>("ensure_bot_chat", {
           profileId, botId,
         });
-        // 绑定期间切过节点的话，这个会话已经不属于当前节点了
-        if (navRef.current.activeProfileId === profileId) {
-          setThreads((prev) =>
-            prev.map((t) =>
-              t.id === canonicalThreadId(profileId, botId)
-                ? { ...t, remoteSessionId: sessionId }
-                : t
-            )
-          );
-        }
+        // 写回原节点、原分身，不更改当前导航或草稿。
+        setThreads(prev => {
+          const { thread, nextThreads } = ensureCanonicalBotThread(prev, profileId, { id: botId });
+          return nextThreads.map(t => t.id === thread.id && !t.remoteSessionId
+            ? { ...t, remoteSessionId: sessionId } : t);
+        });
         return sessionId;
       })();
       botChatBindsRef.current.set(key, task);
@@ -592,7 +642,7 @@ export const App: React.FC = () => {
     if (navRef.current.activeProfileId !== activeProfileId) return;
     const { thread } = ensureCanonicalBotThread(threadsRef.current, activeProfileId, { id: botId });
     if (!narrow) setSidebarPinned(true);
-    refreshSessions();
+    if (botId === "default" || inspectedBotId === botId) void loadPage(activeProfileId, botId);
     navigate({ type: "SELECT_BOT_ROSTER", botId });
     readThread(thread);
   };
@@ -602,11 +652,11 @@ export const App: React.FC = () => {
     setThreads(prev => prev.filter(t => t.id !== threadId));
     const deletedScope = scopeKey(activeProfileId, botId, "");
     beginDirectoryRequest(botSessionsReqSeqRef.current, deletedScope);
-    setDirectories(prev => {
-      const copy = { ...prev };
-      delete copy[deletedScope];
-      return copy;
-    });
+    const copy = { ...directoryRef.current };
+    delete copy[deletedScope];
+    directoryRef.current = copy;
+    setDirectories(copy);
+    reservations.current.delete(deletedScope);
     if (navRef.current.activeProfileId === activeProfileId) navigate({ type: "BOT_DELETED_FALLBACK", deletedBotId: botId });
   };
 
@@ -669,7 +719,7 @@ export const App: React.FC = () => {
     if (sessionId) {
       // 服务端上的会话不删：别的平台可能还在用。只是从这里不再列出来
       setHiddenRemoteIds((prev) =>
-        prev.includes(sessionId) ? prev : [...prev, sessionId]
+        hiddenIds(prev, sessionId)
       );
       showToast("已从列表移除，服务端上的会话原样保留");
     }
@@ -823,7 +873,7 @@ export const App: React.FC = () => {
 
   const handleForkFromHere = async (messageId: string) => {
     const thread = currentThread;
-    if (readError || reading) return;
+    if (readError || reading || accessDenied(listing)) return;
     if (thread?.readOnly) { setConfirmCopy(thread.id); return; }
     if (!thread || !thread.messages.some((m) => m.id === messageId)) return;
     if (thread.id === streamingThreadIdRef.current) {
@@ -1480,6 +1530,7 @@ export const App: React.FC = () => {
         return null;
       }
       if (outcome.error !== null) {
+        recordDenial(activeProfileId, speaker.id, outcome.error);
         // 这一位没答出来，讨论接不下去：后面的人不再发言。出错的那条发言留在对话里
         roundtable.cancelled = true;
         return null;
@@ -1549,6 +1600,14 @@ export const App: React.FC = () => {
         return;
       }
       const existing = currentThread;
+      for (const target of existing?.participantBotIds ?? [resolveActualTargetBotId(nav, existing)]) {
+        if (!target) continue;
+        const entry = directoryRef.current[scopeKey(activeProfileId, target, "")];
+        if (accessDenied(entry)) {
+          showToast(entry.error);
+          return;
+        }
+      }
       // 程序触发的续跑不消费输入框。/compact 也只消费命令本身，不清理未提交的附件。
       const sent = { ...draft, attachments };
       let acceptedKey: string | undefined;
@@ -1582,6 +1641,7 @@ export const App: React.FC = () => {
 
       const botId = resolveActualTargetBotId(nav, existing);
       if (!botId) return;
+      const destination = scopeKey(activeProfileId, botId, "");
       const targetThreadId = existing?.id ?? `th_${crypto.randomUUID()}`;
       const previousResponseId = existing?.lastResponseId ?? null;
       let remoteSessionId = existing?.remoteSessionId ?? null;
@@ -1595,10 +1655,17 @@ export const App: React.FC = () => {
           remoteSessionId = await bindBotChat(botId);
         } else if (!existing && botId !== "default" && connection.capabilities?.supportsSessionsApi) {
           // 独立分身会话延迟到首发才创建，绝不复用永久主对话。
-          remoteSessionId = await invoke<string>("create_bot_session", { profileId: activeProfileId, botId });
+          remoteSessionId = reservations.current.get(destination) ??
+            await invoke<string>("create_bot_session", { profileId: activeProfileId, botId });
+          reservations.current.set(destination, remoteSessionId);
         }
       } catch (err) {
+        recordDenial(activeProfileId, botId, errorText(err));
         showToast((existing ? "主对话绑定失败：" : "新建会话失败：") + errorText(err));
+        return;
+      }
+      if (accessDenied(directoryRef.current[destination])) {
+        showToast(directoryRef.current[destination].error);
         return;
       }
       if (selection.current !== origin) {
@@ -1646,6 +1713,7 @@ export const App: React.FC = () => {
           consume(draftKey);
           return;
         }
+        reservations.current.delete(destination);
         const action = { type: "BIND_NEW_THREAD_CREATED", threadId: targetThreadId, botId } as const;
         appendTurn();
         consume(draftSlotKeyOf(reduceNav(nav, action)));
@@ -1673,6 +1741,7 @@ export const App: React.FC = () => {
       // 走到这里请求已经登记上了，之后按 Esc 停的就是它
       sendPendingRef.current = null;
       const outcome = await stream;
+      if (outcome.error) recordDenial(activeProfileId, botId, outcome.error);
       // 这一轮出错：多半是这位分身这会儿路由不过去。顺手刷新分身表，面板里的提示条才是最新的
       if (navRef.current.activeProfileId === activeProfileId && navRef.current.draftTargetBotId === botId) {
         if (outcome.error !== null) void refreshBots();
@@ -1687,7 +1756,7 @@ export const App: React.FC = () => {
   // 已经点开过的服务端会话在 threads 里，按会话 id 去重，不再重复列出。
   const localThreads = threads.filter((t) => t.profileId === activeProfileId);
   const knownSessionIds = new Set(localThreads.filter(t => !t.botId || t.botId === "default").map(t => t.remoteSessionId));
-  const summaries = (catalog?.remoteSessions ?? []).filter(row => !knownSessionIds.has(row.id));
+  const summaries = (primaryListing?.rows ?? []).filter(row => !knownSessionIds.has(row.id));
   const visibleThreads = [
     ...localThreads,
     ...historyRows(activeProfileId, "default", summaries, [], hiddenRemoteIds),
@@ -1695,28 +1764,39 @@ export const App: React.FC = () => {
   const currentThread = preview?.profileId === activeProfileId && preview.id === activeThreadId
     ? preview : localThreads.find(t => t.id === activeThreadId) ?? null;
   const activeBotId = resolveActualTargetBotId(nav, currentThread) ?? "default";
-  const rows = React.useMemo(() => historyRows(activeProfileId, activeBotId, listing?.rows ?? [], threads, hiddenRemoteIds),
-    [activeProfileId, activeBotId, listing, threads, hiddenRemoteIds]);
+  const denied = !currentThread?.participantBotIds && accessDenied(listing);
+  const rows = denied
+    ? localThreads.filter(t => (t.botId ?? "default") === activeBotId && !t.participantBotIds && !t.isCanonicalBotChat)
+    : historyRows(activeProfileId, activeBotId,
+        (listing?.rows ?? []).filter(r => r.id !== reservations.current.get(scope)), threads, hiddenRemoteIds);
   const canonical = ensureCanonicalBotThread(localThreads, activeProfileId, { id: activeBotId }).thread;
-  const mainRow = rows.find(t => canonical.remoteSessionId ? t.remoteSessionId === canonical.remoteSessionId : t.title === "Bot Chat");
+  const mainRow = !denied && rows.find(t => canonical.remoteSessionId ? t.remoteSessionId === canonical.remoteSessionId : t.title === "Bot Chat");
   const main = mainRow ? { ...canonical, remoteSessionId: mainRow.remoteSessionId, readOnly: mainRow.readOnly } : canonical;
   useEffect(() => {
-    if (listing && main.remoteSessionId && activeThreadId === main.id && preview && !preview.remoteSessionId && !sendPendingRef.current) {
+    if (listing?.status === "ok" && main.remoteSessionId && activeThreadId === main.id && preview && !preview.remoteSessionId && !sendPendingRef.current) {
       readThread(main);
     }
   }, [listing, activeThreadId, main.remoteSessionId, preview?.remoteSessionId, readThread]);
 
+  const previousAccess = useRef({ scope, denied });
+  useEffect(() => {
+    const prior = previousAccess.current;
+    previousAccess.current = { scope, denied };
+    if (prior.scope === scope && prior.denied && listing?.status === "ok" && currentThread?.remoteSessionId) {
+      readThread(currentThread);
+    }
+  }, [scope, denied, listing?.status, currentThread, readThread]);
   const currentMessages = currentThread?.messages ?? [];
   const currentRow = rows.find(t => t.id === activeThreadId);
   const lastSync = useRef(new Map<string, number>());
   useEffect(() => {
     const syncMirror = () => {
-      if (!currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
+      if (denied || !currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
       if (currentThread.messages.every(m => m.id.startsWith("rm_"))) readThread(currentThread);
     };
     window.addEventListener("focus", syncMirror);
     return () => window.removeEventListener("focus", syncMirror);
-  }, [currentThread, reading, readThread]);
+  }, [currentThread, denied, reading, readThread]);
   const remoteTime = listing?.rows.find(r => r.id === currentRow?.remoteSessionId)?.updatedAtMs ?? 0;
   const remoteChanged = currentThread && !reading && !activeRequestId &&
     currentThread.messages.some(m => !m.id.startsWith("rm_")) &&
@@ -1749,7 +1829,7 @@ export const App: React.FC = () => {
   const { workingDir: activeWorkingDir, modelOverride: activeModelOverride } = draft;
   const effort = useEffort(activeProfileId, activeBotId, activeThreadId ?? "",
     activeModelOverride ?? currentThread?.sessionModel ?? null, paletteOpen,
-    Boolean(currentThread?.readOnly || currentThread?.participantBotIds || readError), draft, updateDraft);
+    Boolean(denied || currentThread?.readOnly || currentThread?.participantBotIds || readError), draft, updateDraft, recordDenial);
   const continueHere = () => {
     if (!currentThread?.readOnly || currentThread.id !== confirmCopy || reading || readError ||
         draftSlotKeyOf(navRef.current) !== draftKey) return;
@@ -1770,7 +1850,7 @@ export const App: React.FC = () => {
     visible: showChat && !paletteOpen && !botsSheetOpen && !roundtableOpen && !jobsOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
-    sendBlocked: effort.checking || reading || Boolean(readError || currentThread?.readOnly),
+    sendBlocked: denied || (activeBotId !== "default" && !listing?.status) || effort.checking || reading || Boolean(readError || currentThread?.readOnly),
     canSteer: admitted && canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
     skills: catalog?.skills ?? [],
     bots,
@@ -1804,18 +1884,24 @@ export const App: React.FC = () => {
       onReturnToChat={narrow ? toggleSidebar : undefined}
       activeBotId={activeBotId} streamingBotId={streamingBotId}
       threads={visibleThreads} activeThreadId={activeThreadId}
+      cached={t => !t.participantBotIds && accessDenied(directories[scopeKey(activeProfileId, t.botId ?? "default", "")])}
+      footer={<SessionFooter entry={primaryListing} onLoad={offset => void loadPage(activeProfileId, "default", offset, true)}/>}
       onSelectThread={handleSelectThread} onDeleteThread={handleDeleteThread}
       onSelectBot={handleSelectBot} onOpenBotsSheet={openBotsSheet}/>
   );
   const sessions = secondary && inspectedBotId && (
     <SessionSidebar key={scope} bot={activeBot?.name ?? inspectedBotId}
       rows={rows.filter(t => t !== mainRow && !t.isCanonicalBotChat)} main={main}
-      loading={!listing} error={listing?.error ?? ""} activeId={activeThreadId}
+      entry={listing} activeId={activeThreadId}
+      onLoad={offset => void loadPage(activeProfileId, inspectedBotId, offset, true)}
       onBack={() => navigate({ type: "COLLAPSE_BOT_PANE" })}
       onReturnAll={narrow ? () => navigate({ type: "NARROW_BACK" }) : undefined}
       onCreate={() => navigate({ type: "NEW_BOT_CHAT", botId: inspectedBotId })}
       onOpen={openThread}
-      onRefresh={() => { refreshSessions(); if (currentThread?.remoteSessionId) readThread(currentThread); }}/>
+      onRefresh={() => {
+        void loadPage(activeProfileId, inspectedBotId, 0, true);
+        if (currentThread?.remoteSessionId && !denied) readThread(currentThread);
+      }}/>
   );
 
   return (
@@ -1908,7 +1994,7 @@ export const App: React.FC = () => {
                 Hermes
               </h1>
             )
-          ) : isReadingRemoteThread ? (
+          ) : isReadingRemoteThread && !(currentThread?.isCanonicalBotChat && currentMessages.length) ? (
             /* 刚点开的服务端会话，历史还在读：顶部一段柔和的骨架，下面照常可以打字 */
             <div className="flex-1 min-h-0 flex flex-col items-center justify-center pb-[12vh]">
               <div className="w-full max-w-2xl px-6 space-y-3 animate-pulse">
@@ -1946,6 +2032,9 @@ export const App: React.FC = () => {
           )}
           {activeRequestId && streamingThreadIdRef.current !== activeThreadId &&
             <p className="text-center text-xs mb-2">其他会话正在生成，结束后可发送</p>}
+          {denied && <p role="alert" className="text-xs text-center px-3 text-amber-700 dark:text-amber-300">
+            {listing.error} <button className="underline" onClick={() => void loadPage(activeProfileId, activeBotId, 0, true)}>重试</button>
+          </p>}
           {effort.inactive && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{effort.checking ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
           <Composer centered={showStageZero} {...composerProps} />
         </div>
