@@ -88,6 +88,7 @@ export interface ModelOption {
 }
 
 export interface RemoteSessionSummary {
+  archived?: boolean;
   id: string;
   title: string;
   source: string;
@@ -97,6 +98,7 @@ export interface RemoteSessionSummary {
 }
 
 export interface RemoteMessageItem {
+  steer?: boolean;
   id: string;
   role: string;
   content: string;
@@ -146,7 +148,12 @@ export interface TokenUsage {
   totalTokens: number;
 }
 
+export type Activity = { name: "compact" | "memory" | "skill_manage"; running: boolean; failed: boolean };
+
 export type StreamEvent =
+  | ({ type: "activity" } & Activity)
+  | { type: "queue_state"; queued: boolean }
+  | { type: "pending_steer"; text: string }
   | {
       type: "started";
       responseId: string;
@@ -207,7 +214,11 @@ export interface ChatMessage {
   authorBotName?: string;
   images?: string[];
   attachedFiles?: string[];
+  steer?: boolean;
   steeredNotes?: string[];
+  additions?: { id: string; text: string; status: "pending" | "accepted" | "failed" | "undelivered"; error?: string }[];
+  queued?: boolean;
+  activities?: Activity[];
   reasoning?: string;
   toolCalls?: ToolCallItem[];
   pendingApproval?: PendingApproval;
@@ -222,6 +233,8 @@ export interface ChatMessage {
 }
 
 export interface ChatThread {
+  readOnly?: boolean;
+  archived?: boolean;
   id: string;
   title: string;
   profileId: string;

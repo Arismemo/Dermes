@@ -37,6 +37,10 @@ export const MessageList: React.FC<MessageListProps> = ({
   };
 
   const lastMsg = messages[messages.length - 1];
+  const sent = lastMsg?.status === "streaming" ? lastMsg.id + ":" + (lastMsg.additions?.length ?? 0) : null;
+  React.useLayoutEffect(() => {
+    if (sent) scrollToBottom();
+  }, [sent, scrollToBottom]);
   useEffect(() => {
     if (!userScrolledUp) {
       scrollToBottom("auto");
@@ -44,6 +48,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, [
     messages.length,
     lastMsg?.content,
+    lastMsg?.additions,
+    lastMsg?.status,
     lastMsg?.toolCalls?.length,
     lastMsg?.pendingApproval?.approvalId,
     userScrolledUp,

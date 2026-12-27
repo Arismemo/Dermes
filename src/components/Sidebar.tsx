@@ -5,6 +5,7 @@ import { botAccentHex, isRoundtableThread, showBotRoster } from "../lib/bots";
 
 interface SidebarProps {
   mode: "pinned" | "floating";
+  sessionsOpen?: boolean;
   /** 当前节点上的专家分身。至少两个时，侧栏顶部才出现分身花名册 */
   bots?: BotSummary[];
   /** 当前对话发给哪个专家分身 */
@@ -18,11 +19,11 @@ interface SidebarProps {
   onDeleteThread: (id: string) => void;
   onSelectBot?: (botId: string) => void;
   onOpenBotsSheet?: () => void;
-  onMouseLeaveFloating?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   mode,
+  sessionsOpen,
   bots = [],
   activeBotId = "default",
   streamingBotId = null,
@@ -32,10 +33,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteThread,
   onSelectBot,
   onOpenBotsSheet,
-  onMouseLeaveFloating,
 }) => {
   const isFloating = mode === "floating";
-  // 铁律 19：只有一个 default 时侧栏和以前一模一样，不多出任何区块
+  // 单分身节点用一行入口，无需完整花名册
   const showRoster = showBotRoster(bots);
   // 分身的永久 Bot Chat 由花名册里那一行代表，列表里不再重复占一行
   const listedThreads = showRoster
@@ -44,7 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const containerClass = isFloating
     ? "fixed left-2.5 top-12 bottom-3 w-60 rounded-2xl bg-white/90 dark:bg-zinc-900/90 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] flex flex-col select-none z-40"
-    : "w-56 shrink-0 h-full flex flex-col border-r border-black/[0.06] dark:border-white/[0.07] bg-transparent select-none";
+    : "w-full shrink-0 h-full flex flex-col border-r border-black/[0.06] dark:border-white/[0.07] bg-transparent select-none";
 
   const listPadding = isFloating
     ? showRoster
@@ -56,7 +56,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      onMouseLeave={isFloating ? onMouseLeaveFloating : undefined}
       className={containerClass}
     >
       {/* 常驻时顶部留出窗口红绿灯的位置，这一条顺便用来拖动窗口。
@@ -69,7 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`px-2 ${isFloating ? "pt-3" : ""} pb-2 border-b border-black/[0.06] dark:border-white/[0.07] shrink-0`}
         >
           <div className="flex items-center justify-between pl-2 pr-1 py-1">
-            <span className="text-[10.5px] font-medium text-zinc-400 dark:text-zinc-500">
+            <span className="text-[10.5px] font-medium text-zinc-600 dark:text-zinc-300">
               专家分身
             </span>
             {onOpenBotsSheet && (
@@ -77,7 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={onOpenBotsSheet}
                 title="管理专家分身 (/bots)"
-                className="p-1 rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
+                className="p-1 rounded text-zinc-600 dark:text-zinc-300 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
               >
                 <Settings2 className="w-3 h-3" />
               </button>
@@ -88,7 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               // 当前就在这位分身名下（还没开普通对话，或者停在它的 Bot Chat 里）
               const isSelected =
                 activeBotId === bot.id &&
-                (!activeThreadId || activeThreadId.startsWith("botchat:"));
+                (sessionsOpen || !activeThreadId || activeThreadId.startsWith("botchat:"));
               const isWorking = bot.busy || streamingBotId === bot.id;
               const accent = botAccentHex(bot.id);
 
@@ -97,11 +96,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   key={bot.id}
                   type="button"
                   onClick={() => onSelectBot?.(bot.id)}
-                  title={`${bot.name} (@${bot.id}) · 永久 Bot Chat`}
+                  title={`${bot.name} (@${bot.id}) · 查看会话`}
                   className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
                     isSelected
                       ? "bg-black/[0.07] dark:bg-white/[0.11] text-zinc-900 dark:text-zinc-100 font-medium"
-                      : "text-zinc-600 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                      : "text-zinc-700 dark:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
@@ -118,7 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     </span>
                     <span className="truncate">{bot.name}</span>
                   </span>
-                  <span className="font-mono text-[10px] text-zinc-400 shrink-0 truncate max-w-[40%]">
+                  <span className="font-mono text-[10px] text-zinc-600 dark:text-zinc-300 shrink-0 truncate max-w-[40%]">
                     @{bot.id}
                   </span>
                 </button>
@@ -128,13 +127,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       )}
 
+      {!showRoster && onSelectBot && bots.length === 1 && (
+        <button className="text-left px-4 py-2 text-[13px] font-medium" onClick={() => onSelectBot(bots[0].id)}>
+          {bots[0].name} · 全部会话
+        </button>
+      )}
       <div
         className={`flex-1 min-h-0 overflow-y-auto px-2 space-y-0.5 ${listPadding}`}
       >
         {listedThreads.map((thread) => {
           const active = thread.id === activeThreadId;
           const badge =
-            thread.source && thread.source !== "local" && thread.source !== "api"
+            thread.source && thread.source !== "api_server" && thread.source !== "api"
               ? thread.source.toUpperCase().slice(0, 4)
               : null;
           const isRoundtable = isRoundtableThread(thread);
@@ -151,23 +155,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] cursor-pointer transition-colors ${
                 active
                   ? "bg-black/[0.07] dark:bg-white/[0.11] text-zinc-900 dark:text-zinc-100 font-medium"
-                  : "text-zinc-600 dark:text-zinc-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                  : "text-zinc-700 dark:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
               }`}
             >
               <div className="flex items-center gap-1.5 min-w-0 pr-1">
                 {isRoundtable && (
-                  <Users className="w-3 h-3 shrink-0 text-zinc-400 dark:text-zinc-500" />
+                  <Users className="w-3 h-3 shrink-0 text-zinc-600 dark:text-zinc-300" />
                 )}
                 <span className="truncate">{thread.title || "新对话"}</span>
                 {badge && (
-                  <span className="text-[9px] px-1 py-0.2 rounded bg-black/[0.05] dark:bg-white/[0.08] text-zinc-400 font-mono shrink-0">
+                  <span className="text-[9px] px-1 py-0.2 rounded bg-black/[0.05] dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 font-mono shrink-0">
                     {badge}
                   </span>
                 )}
                 {botBadge && (
                   <span
                     title={`这段对话发给 ${botBadge}`}
-                    className="text-[10px] px-1 py-0.2 rounded bg-black/[0.05] dark:bg-white/[0.08] text-zinc-400 font-mono shrink-0"
+                    className="text-[10px] px-1 py-0.2 rounded bg-black/[0.05] dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 font-mono shrink-0"
                   >
                     {botBadge}
                   </span>
@@ -180,7 +184,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onDeleteThread(thread.id);
                 }}
                 title="删除"
-                className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-zinc-400 hover:text-rose-500 transition-all shrink-0"
+                className="opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-black/[0.07] dark:hover:bg-white/[0.1] text-zinc-600 dark:text-zinc-300 hover:text-rose-500 transition-all shrink-0"
               >
                 <Trash2 className="w-3 h-3" />
               </button>

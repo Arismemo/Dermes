@@ -44,6 +44,8 @@ pub struct RemoteSessionSummary {
     /// 如 "cli", "telegram", "slack", "cron", "api_server"
     pub source: String,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     pub message_count: u64,
     pub updated_at_ms: u64,
 }
@@ -55,6 +57,8 @@ pub struct RemoteMessageItem {
     /// "user" | "assistant"
     pub role: String,
     pub content: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steer: bool,
     pub created_at_ms: u64,
 }
 
@@ -182,6 +186,9 @@ fn parse_models(value: &Value) -> Vec<ModelOption> {
             }
         }
     }
+    // 先去重再截断，避免同一提供商的重复条目挤掉后面的真实别名。
+    let mut seen = std::collections::HashSet::new();
+    options.retain(|m| seen.insert((m.provider.clone(), m.id.clone())));
     options.truncate(MAX_MODEL_OPTIONS);
     options
 }
@@ -197,6 +204,14 @@ fn is_internal_session(item: &Value) -> bool {
 }
 
 fn parse_sessions(value: &Value) -> Vec<RemoteSessionSummary> {
+    parse_session_rows(value, false)
+}
+
+fn flag(value: &Value) -> bool {
+    value == true || value == 1
+}
+
+fn parse_session_rows(value: &Value, full: bool) -> Vec<RemoteSessionSummary> {
     extract_array(value, &["sessions", "data", "items"])
         .map(|items| {
             items
@@ -204,8 +219,9 @@ fn parse_sessions(value: &Value) -> Vec<RemoteSessionSummary> {
                 .filter_map(|item| {
                     let id = first_str(item, &["id", "session_id", "session_key"])?;
                     let message_count = item["message_count"].as_u64().unwrap_or(0);
-                    // 一条消息都没有的空壳会话没有可看的内容
-                    if message_count == 0 || is_internal_session(item) {
+                    // 完整目录保留空会话和自动任务。只有旧版首页摘要按来源精简。
+                    if flag(&item["hidden"]) || flag(&item["is_internal_child"])
+                        || (!full && (message_count == 0 || is_internal_session(item))) {
                         return None;
                     }
                     // 标题可能是空白占位，那就顺延看预览；都空的叫"新对话"
@@ -220,6 +236,7 @@ fn parse_sessions(value: &Value) -> Vec<RemoteSessionSummary> {
                         title,
                         source: first_str(item, &["source", "platform"]).unwrap_or("api").to_string(),
                         model: non_empty(&item["model"]).map(str::to_string),
+                        archived: flag(&item["archived"]),
                         message_count,
                         updated_at_ms: ["updated_at", "updated_at_ms", "last_active", "last_active_at", "ended_at", "started_at"]
                             .iter()
@@ -274,6 +291,7 @@ fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
                 id,
                 role: role.to_string(),
                 content,
+                steer: item["display_kind"] == "steer",
                 created_at_ms: to_epoch_ms(&item["timestamp"])
                     .max(to_epoch_ms(&item["created_at"]))
                     .max(to_epoch_ms(&item["created_at_ms"])),
@@ -409,29 +427,84 @@ pub async fn fetch_catalog(client: &Client, profile: &ProfileConfig) -> Workspac
     }
 }
 
-/// 读一个服务端会话的消息记录。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionPage {
+    pub sessions: Vec<RemoteSessionSummary>,
+    pub next_offset: Option<u64>,
+}
+
+async fn session_json(response: reqwest::Response) -> Result<Value, String> {
+    let status = response.status();
+    if !status.is_success() {
+        let detail = response.text().await.unwrap_or_default();
+        return Err(describe_http_failure(status, &detail));
+    }
+    response.json().await.map_err(|_| "会话接口返回了无效数据".into())
+}
+
+pub async fn session_page(client: &Client, profile: &ProfileConfig, offset: u64) -> Result<SessionPage, String> {
+    if offset > 1_000_000 {
+        return Err("已达到服务端会话分页上限".into());
+    }
+    let path = format!("/api/sessions?limit=200&offset={offset}");
+    let value = session_json(request(client, profile, Method::GET, &path, None).await?).await?;
+    let rows = extract_array(&value, &["sessions", "data", "items"])
+        .ok_or("无法识别会话列表")?;
+    // Hermes 会在窗口外补齐置顶项，所以按服务端的窗口大小推进，不能按数组长度推进。
+    let limit = value["limit"].as_u64().unwrap_or(200);
+    let more = value["has_more"].as_bool().unwrap_or(rows.len() as u64 >= limit);
+    if limit == 0 || limit > 200 || (more && rows.is_empty())
+        || value["offset"].as_u64().is_some_and(|n| n != offset) {
+        return Err("服务端返回了无效的会话分页".into());
+    }
+    Ok(SessionPage {
+        sessions: parse_session_rows(&value, true),
+        next_offset: more.then_some(offset + limit),
+    })
+}
+
+/// 仅显式新建时调用。由服务端分配独立 id，不传保留标题或复用主对话。
+pub async fn create_session(client: &Client, profile: &ProfileConfig) -> Result<String, String> {
+    let response = request(client, profile, Method::POST, "/api/sessions", Some(&json!({"source": "api_server"}))).await?;
+    let value = session_json(response).await?;
+    first_str(&value["session"], &["id", "session_id"])
+        .or_else(|| first_str(&value, &["id", "session_id"]))
+        .map(str::to_owned).ok_or_else(|| "服务端没有返回新会话 id".into())
+}
+
+/// 默认页是最近 500 条，逐页向前读取，最后按时间正序拼接。
 pub async fn fetch_session_messages(
     client: &Client,
     profile: &ProfileConfig,
     session_id: &str,
 ) -> Result<Vec<RemoteMessageItem>, String> {
-    let response = request(
-        client,
-        profile,
-        Method::GET,
-        &format!("/api/sessions/{}/messages", encode_path(session_id)),
-        None,
-    )
-    .await?;
-    let status = response.status();
-    if is_unsupported(status) {
-        return Err("当前服务端版本不支持读取会话历史".to_string());
+    if matches!(session_id, "" | "." | "..") {
+        return Err("无效的会话 id".into());
     }
-    if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &detail));
+    let base = format!("/api/sessions/{}/messages", encode_path(session_id));
+    let mut path = base.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut pages = Vec::new();
+    loop {
+        let response = request(client, profile, Method::GET, &path, None).await?;
+        if is_unsupported(response.status()) {
+            return Err("会话不存在或服务端不支持读取会话历史".into());
+        }
+        let value = session_json(response).await?;
+        extract_array(&value, &["messages", "data", "items"]).ok_or("无法识别会话消息")?;
+        pages.push(parse_messages(&value));
+        let pagination = &value["pagination"];
+        if pagination["has_more"] != true {
+            break;
+        }
+        let cursor = non_empty(&pagination["next_cursor"]).ok_or("缺少会话消息游标")?;
+        if !seen.insert(cursor.to_owned()) {
+            return Err("服务端重复返回同一页消息".into());
+        }
+        path = format!("{base}?before_cursor={}", encode_path(cursor));
     }
-    Ok(parse_messages(&response.json::<Value>().await.unwrap_or(Value::Null)))
+    Ok(pages.into_iter().rev().flatten().collect())
 }
 
 /// 派生一个会话分支。服务端没有这个接口时返回 `None`，由前端在本地复制一份消息兜底。
@@ -822,6 +895,10 @@ mod tests {
         // 裸数组里直接是字符串；没有 id 的条目丢掉
         let bare = json!(["m1", "m2", { "name": "noid" }]);
         assert_eq!(parse_models(&bare).iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["m1", "m2"]);
+        let variants = json!({"providers":[
+            {"slug":"p","models":["m","m",{"id":"m-high","label":"m"}]},
+            {"slug":"q","models":["m"]}]});
+        assert_eq!(parse_models(&variants).len(), 3);
         // 数量有上限
         let many = json!({ "data": (0..200).map(|i| json!({ "id": format!("m{i}") })).collect::<Vec<_>>() });
         assert_eq!(parse_models(&many).len(), MAX_MODEL_OPTIONS);
@@ -897,10 +974,10 @@ mod tests {
         assert_eq!(
             parse_messages(&real),
             vec![
-                RemoteMessageItem { id: "1".into(), role: "user".into(), content: "看看这个目录".into(), created_at_ms: 1798290095500 },
-                RemoteMessageItem { id: "2".into(), role: "assistant".into(), content: "一共两个文件。".into(), created_at_ms: 1798290100000 },
-                RemoteMessageItem { id: "msg_6".into(), role: "user".into(), content: "没有 id 的消息".into(), created_at_ms: 0 },
-                RemoteMessageItem { id: "8".into(), role: "assistant".into(), content: "对象形态".into(), created_at_ms: 1700000000000 },
+                RemoteMessageItem { id: "1".into(), role: "user".into(), content: "看看这个目录".into(), steer: false, created_at_ms: 1798290095500 },
+                RemoteMessageItem { id: "2".into(), role: "assistant".into(), content: "一共两个文件。".into(), steer: false, created_at_ms: 1798290100000 },
+                RemoteMessageItem { id: "msg_6".into(), role: "user".into(), content: "没有 id 的消息".into(), steer: false, created_at_ms: 0 },
+                RemoteMessageItem { id: "8".into(), role: "assistant".into(), content: "对象形态".into(), steer: false, created_at_ms: 1700000000000 },
             ]
         );
         // 裸数组
@@ -972,7 +1049,7 @@ mod tests {
             models: vec![ModelOption { id: "m".into(), label: "M".into(), provider: None }],
             remote_sessions: vec![RemoteSessionSummary {
                 id: "sess".into(), title: "t".into(), source: "cli".into(), model: Some("gpt".into()),
-                message_count: 3, updated_at_ms: 1700000000000,
+                archived: false, message_count: 3, updated_at_ms: 1700000000000,
             }],
         };
         assert_eq!(
@@ -992,7 +1069,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(RemoteMessageItem {
-                id: "1".into(), role: "user".into(), content: "c".into(), created_at_ms: 5,
+                id: "1".into(), role: "user".into(), content: "c".into(), steer: false, created_at_ms: 5,
             })
             .unwrap(),
             json!({ "id": "1", "role": "user", "content": "c", "createdAtMs": 5 })
@@ -1061,6 +1138,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_browser_uses_scoped_authorized_pages_and_explicit_creation() {
+        let (url, log) = spawn_mock(|method, path, authorized, body| {
+            assert!(authorized);
+            match (method, path) {
+                ("GET", "/p/coder/api/sessions?limit=200&offset=0") => json_reply(200,
+                    r#"{"limit":2,"offset":0,"has_more":true,"data":[{"id":"desktop","source":"desktop"},{"id":"job","source":"oneshot","archived":true},{"id":"pin","pinned":true}]}"#),
+                ("GET", "/p/coder/api/sessions?limit=200&offset=2") => json_reply(200,
+                    r#"{"limit":2,"offset":2,"has_more":false,"data":[{"id":"hidden","hidden":1},{"id":"child","is_internal_child":true},{"id":"cli","source":"cli"}]}"#),
+                ("POST", "/p/coder/api/sessions") => {
+                    assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"source":"api_server"}));
+                    json_reply(201, r#"{"session":{"id":"new"}}"#)
+                }
+                ("GET", "/p/coder/api/sessions/cli/messages") => json_reply(200,
+                    r#"{"data":[{"role":"assistant","content":"last"}],"pagination":{"has_more":true,"next_cursor":"a/b"}}"#),
+                ("GET", "/p/coder/api/sessions/cli/messages?before_cursor=a%2Fb") => json_reply(200,
+                    r#"{"data":[{"role":"user","display_kind":"steer","content":"first"}]}"#),
+                _ => json_reply(404, "{}"),
+            }
+        }).await;
+        let client = Client::new();
+        let scoped = profile(&format!("{url}/p/coder"));
+        let first = session_page(&client, &scoped, 0).await.unwrap();
+        assert_eq!(first.next_offset, Some(2));
+        assert_eq!(first.sessions.len(), 3);
+        assert!(first.sessions[1].archived);
+        let last = session_page(&client, &scoped, 2).await.unwrap();
+        assert_eq!(last.next_offset, None);
+        assert_eq!(last.sessions.len(), 1);
+        let messages = fetch_session_messages(&client, &scoped, "cli").await.unwrap();
+        assert!(messages[0].steer);
+        assert_eq!(messages[1].content, "last");
+        assert!(log.lock().unwrap().iter().all(|item| item.0 == "GET"));
+        assert_eq!(create_session(&client, &scoped).await.unwrap(), "new");
+    }
+
+    #[tokio::test]
+    async fn session_errors_do_not_retry_on_the_base_node() {
+        for status in [401, 404, 500, 200] {
+            let (url, log) = spawn_mock(move |_, _, _, _| json_reply(status, "{}")).await;
+            let scoped = profile(&format!("{url}/p/coder"));
+            assert!(session_page(&Client::new(), &scoped, 0).await.is_err());
+            assert!(create_session(&Client::new(), &scoped).await.is_err());
+            assert!(fetch_session_messages(&Client::new(), &scoped, "test").await.is_err());
+            let calls = log.lock().unwrap();
+            assert_eq!(calls.len(), 3);
+            assert!(calls.iter().all(|c| c.1.starts_with("/p/coder/")));
+        }
+    }
+
+    #[tokio::test]
     async fn session_messages_are_requested_with_an_encoded_path() {
         let (base_url, log) = spawn_mock(|_, path, authorized, _| {
             assert!(authorized);
@@ -1074,13 +1201,13 @@ mod tests {
         let messages = fetch_session_messages(&Client::new(), &profile(&base_url), "abc/x").await;
         assert_eq!(
             messages.unwrap(),
-            vec![RemoteMessageItem { id: "1".into(), role: "user".into(), content: "hi".into(), created_at_ms: 10000 }]
+            vec![RemoteMessageItem { id: "1".into(), role: "user".into(), content: "hi".into(), steer: false, created_at_ms: 10000 }]
         );
         assert_eq!(log.lock().unwrap()[0].1, "/api/sessions/abc%2Fx/messages");
 
         // 接口不存在 / 会话不存在 / 其他错误
         for (status, expected) in [
-            (404u16, "当前服务端版本不支持读取会话历史"),
+            (404u16, "会话不存在或服务端不支持读取会话历史"),
             (403, "API Key 认证失败 (403)"),
             (500, "Hermes 返回 HTTP 500: boom"),
         ] {

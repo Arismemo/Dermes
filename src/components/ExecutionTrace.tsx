@@ -165,6 +165,8 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     summaryLabel = "执行记录";
   }
 
+  if (steers.length) summaryLabel += ` · ${steers.length} 条插话`;
+
   const isActivelyWorking =
     Boolean(runningTool) || (isStreaming && hasReasoning && tools.length === 0);
 
@@ -194,15 +196,6 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
               {reasoning}
             </div>
           )}
-
-          {steers.map((note, idx) => (
-            <div
-              key={idx}
-              className="text-[11px] font-mono text-amber-600 dark:text-amber-400"
-            >
-              ↳ 插话纠偏：{note}
-            </div>
-          ))}
 
           {tools.map((tool) => {
             const detailOpen = Boolean(expandedToolIds[tool.callId]);

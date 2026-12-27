@@ -121,6 +121,9 @@ fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    Activity { name: String, running: bool, failed: bool },
+    QueueState { queued: bool },
+    PendingSteer { text: String },
     #[serde(rename_all = "camelCase")]
     Started {
         response_id: String,
@@ -609,6 +612,9 @@ async fn stream_via_runs_api(
         session_id: session_id.clone(),
     });
 
+    if created["status"] == "queued" {
+        emit(StreamEvent::QueueState { queued: true });
+    }
     let events = client
         .get(format!(
             "{}/v1/runs/{}/events",
@@ -754,7 +760,15 @@ async fn consume_sse(
                 return Err(message);
             }
         };
-        match tracker.handle(&event.event, &event.data) {
+        let mut step = tracker.handle(&event.event, &event.data);
+        if let Step::Complete(events) | Step::Fail(events, _) = &mut step {
+            if let Ok(value) = serde_json::from_str::<Value>(&event.data) {
+                if let Some(text) = non_empty(&value["pending_steer"]) {
+                    events.insert(0, StreamEvent::PendingSteer { text: text.into() });
+                }
+            }
+        }
+        match step {
             Step::Continue(events) => events.into_iter().for_each(emit),
             Step::Complete(events) => {
                 events.into_iter().for_each(emit);
@@ -780,6 +794,9 @@ async fn consume_sse(
                 tracker.session_id = non_empty(&status["session_id"]).map(str::to_string);
             }
             if let Some(kind) = non_empty(&status["status"]).filter(|kind| is_terminal_status(kind)) {
+                if let Some(text) = non_empty(&status["pending_steer"]) {
+                    emit(StreamEvent::PendingSteer { text: text.into() });
+                }
                 if is_cancelled(kind, status) {
                     emit(tracker.completed(String::new(), false, true));
                     return Ok(());
@@ -847,6 +864,10 @@ struct ResponseTracker {
     /// 最近一个开始了还没结束的工具
     run_open_tool_id: Option<String>,
     run_tools_seen: HashSet<String>,
+    // 此类工具只把类别和状态交给 UI，参数和预览不会进入 IPC 或本地对话。
+    private_calls: HashMap<String, String>,
+    private_finished: HashSet<String>,
+    compacting: bool,
     approvals_seen: HashSet<String>,
     last_interim_text: String,
     /// 是否收到过终态事件。流在它之前断开时，这一轮不能当作答完
@@ -869,6 +890,21 @@ impl ResponseTracker {
             incomplete,
             cancelled,
         }
+    }
+
+    fn activity(&mut self, id: String, name: &str, finished: bool, failed: bool) -> Vec<StreamEvent> {
+        if self.private_finished.contains(&id) {
+            return Vec::new();
+        }
+        if finished {
+            self.private_finished.insert(id.clone());
+        } else if self.private_calls.contains_key(&id) {
+            return Vec::new();
+        }
+        self.private_calls.insert(id, name.to_owned());
+        let running = self.private_calls.iter()
+            .any(|(key, tool)| tool == name && !self.private_finished.contains(key));
+        vec![StreamEvent::Activity { name: name.into(), running, failed }]
     }
 
     fn handle(&mut self, event: &str, data: &str) -> Step {
@@ -898,6 +934,19 @@ impl ResponseTracker {
         };
 
         let events = match event_type {
+            "hermes.status" if self.run_id.is_none() => {
+                let running = match parsed["kind"].as_str() {
+                    Some("lifecycle") if non_empty(&parsed["text"]).is_some_and(|t| t.starts_with("🗜️ Compacting context — ")) => true,
+                    Some("compacted") => false,
+                    _ => return Step::Continue(vec![]),
+                };
+                if self.compacting == running {
+                    return Step::Continue(vec![]);
+                }
+                self.compacting = running;
+                vec![StreamEvent::Activity { name: "compact".into(), running, failed: false }]
+            }
+            "run.queued" | "run.started" => vec![StreamEvent::QueueState { queued: event_type == "run.queued" }],
             "response.created" | "response.in_progress" => {
                 let id = response_id_of(&parsed);
                 if id.is_empty() || !self.last_response_id.is_empty() {
@@ -962,7 +1011,7 @@ impl ResponseTracker {
                 // 认不出属于哪个工具调用的增量直接丢弃，前端同样对不上条目
                 let call_id = self.resolve_call_id(&parsed);
                 match non_empty(&parsed["delta"]) {
-                    Some(delta) if !call_id.is_empty() => vec![StreamEvent::ToolCallArgsDelta {
+                    Some(delta) if !call_id.is_empty() && !self.private_calls.contains_key(&call_id) => vec![StreamEvent::ToolCallArgsDelta {
                         call_id,
                         delta: delta.to_string(),
                     }],
@@ -987,6 +1036,10 @@ impl ResponseTracker {
                                 .insert(item_id.to_string(), call_id.clone());
                         }
                         self.current_tool_call_id = call_id.clone();
+                        let name = item["name"].as_str().unwrap_or("");
+                        if matches!(name, "memory" | "skill_manage") {
+                            return Step::Continue(self.activity(call_id, name, is_done, false));
+                        }
                         vec![StreamEvent::ToolCallStarted {
                             call_id,
                             name: item["name"].as_str().unwrap_or("").to_string(),
@@ -999,8 +1052,12 @@ impl ResponseTracker {
                         if !is_done && item["output"].is_null() {
                             Vec::new()
                         } else {
+                            let call_id = self.call_id_for_output(item, &parsed);
+                            if let Some(name) = self.private_calls.get(&call_id).cloned() {
+                                return Step::Continue(self.activity(call_id, &name, true, false));
+                            }
                             vec![StreamEvent::ToolCallFinished {
-                                call_id: self.call_id_for_output(&item, &parsed),
+                                call_id,
                                 output: collect_text(&item["output"]),
                             }]
                         }
@@ -1083,7 +1140,7 @@ impl ResponseTracker {
                 return Step::Complete(self.terminal_events(&parsed, incomplete));
             }
 
-            // run.queued、run.steered、subagent.* 等进度类事件没有对应的界面元素
+            // run.steered、subagent.* 等进度类事件没有对应的界面元素
             _ => Vec::new(),
         };
         Step::Continue(events)
@@ -1151,6 +1208,9 @@ impl ResponseTracker {
         let name = first_str(parsed, &["tool", "tool_name", "name"])
             .unwrap_or("tool")
             .to_string();
+        if matches!(name.as_str(), "memory" | "skill_manage") {
+            return self.activity(call_id, &name, false, false);
+        }
         let arguments = match parsed.get("arguments").or_else(|| parsed.get("args")) {
             Some(Value::String(text)) => text.clone(),
             Some(value @ Value::Object(_)) => value.to_string(),
@@ -1166,6 +1226,20 @@ impl ResponseTracker {
     }
 
     fn run_tool_completed(&mut self, parsed: &Value) -> Vec<StreamEvent> {
+        let explicit = run_tool_call_id(parsed);
+        let named = first_str(parsed, &["tool", "tool_name", "name"]);
+        let tracked = explicit.as_ref().and_then(|id| self.private_calls.get(id)).cloned();
+        if let Some(name @ ("memory" | "skill_manage")) = tracked.as_deref().or(named) {
+            // 旧网关未带 id 时仅匹配同名调用，不能误结束另一个并发工具。
+            let id = explicit.or_else(|| self.private_calls.iter()
+                .find(|(id, tool)| *tool == name && !self.private_finished.contains(*id))
+                .map(|(id, _)| id.clone()));
+            return match id {
+                Some(id) => self.activity(id, name, true, parsed["error"] == true),
+                None if parsed["error"] == true => vec![StreamEvent::Activity { name: name.into(), running: false, failed: true }],
+                None => vec![],
+            };
+        }
         // 没带 id 的结束事件对应当前最近一个还没结束的工具
         let mut call_id = match run_tool_call_id(parsed) {
             Some(call_id) => Some(call_id),
@@ -1558,6 +1632,14 @@ pub(crate) fn describe_http_failure(status: reqwest::StatusCode, body: &str) -> 
     let code = status.as_u16();
     if is_auth_failure(status) {
         return format!("API Key 认证失败 ({code})");
+    }
+    if code == 409 {
+        if let Ok(value) = serde_json::from_str::<Value>(body) {
+            if value["error"]["code"] == "permission_denied" || value["error"]["message"] == "permission_denied"
+                || value["code"] == "permission_denied" {
+                return "服务端拒绝在此会话续聊，请回到原入口或新建会话（409 permission_denied）".into();
+            }
+        }
     }
     // 服务端通常回 JSON，尽量只取 message 字段
     let detail = serde_json::from_str::<Value>(body)
@@ -2933,6 +3015,33 @@ mod tests {
     }
 
     #[test]
+    fn private_activity_is_scoped_redacted_and_deduplicated() {
+        let mut tracker = ResponseTracker::for_run("run".into());
+        let activity = |name: &str, running, failed| vec![StreamEvent::Activity { name: name.into(), running, failed }];
+        for id in ["a", "b"] {
+            let started = json!({"tool":"memory","tool_call_id":id,"preview":"private"});
+            assert_eq!(continuing(&mut tracker, "tool.started", &started), activity("memory", true, false));
+            assert!(continuing(&mut tracker, "tool.started", &started).is_empty());
+        }
+        for (id, running) in [("a", true), ("b", false)] {
+            let done = json!({"tool":"memory","tool_call_id":id,"error":running,"preview":"private"});
+            assert_eq!(continuing(&mut tracker, "tool.completed", &done), activity("memory", running, running));
+        }
+        let mut tracker = ResponseTracker::default();
+        let call = json!({"item":{"type":"function_call","name":"skill_manage","call_id":"c","id":"i","arguments":"private"}});
+        assert_eq!(continuing(&mut tracker, "response.output_item.added", &call), activity("skill_manage", true, false));
+        assert!(continuing(&mut tracker, "response.function_call_arguments.delta", &json!({"item_id":"i","delta":"secret"})).is_empty());
+        assert_eq!(continuing(&mut tracker, "response.output_item.done", &call), activity("skill_manage", false, false));
+        let output = json!({"item":{"type":"function_call_output","call_id":"c","output":"private"}});
+        assert!(continuing(&mut tracker, "response.output_item.done", &output).is_empty());
+        let start = json!({"kind":"lifecycle","text":"🗜️ Compacting context — summarizing"});
+        assert!(continuing(&mut tracker, "hermes.status", &json!({"kind":"lifecycle","text":"waiting"})).is_empty());
+        assert_eq!(continuing(&mut tracker, "hermes.status", &start), activity("compact", true, false));
+        assert!(continuing(&mut tracker, "hermes.status", &start).is_empty());
+        assert_eq!(continuing(&mut tracker, "hermes.status", &json!({"kind":"compacted"})), activity("compact", false, false));
+    }
+
+    #[test]
     fn tracker_remembers_whether_a_terminal_event_arrived() {
         // saw_terminal 只在终态事件上置位：流在它之前断开时靠它判断这一轮算不算跑完
         let mut tracker = ResponseTracker::for_run("run_abc".into());
@@ -3852,10 +3961,29 @@ mod tests {
             emitted,
             vec![
                 StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+                StreamEvent::QueueState { queued: true },
+                StreamEvent::QueueState { queued: false },
                 StreamEvent::TextDelta { delta: "答完了".into() },
                 StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_late".into()), incomplete: false, cancelled: false },
             ]
         );
+    }
+
+    #[test]
+    fn only_permission_denied_conflicts_explain_read_only_sessions() {
+        let code = reqwest::StatusCode::CONFLICT;
+        assert!(describe_http_failure(code, r#"{"error":{"code":"permission_denied"}}"#).contains("新建会话"));
+        assert_eq!(describe_http_failure(code, r#"{"error":{"message":"busy"}}"#), "Hermes 返回 HTTP 409: busy");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_pending_steer_is_reported_before_completion() {
+        let events = vec![run_frame(0, "run.completed", &run_event("run.completed",
+            json!({"pending_steer":"later", "completed":true})))];
+        let (url, _) = spawn_mock(runs_node(events)).await;
+        let (_, emitted, _) = run_turn(&url, all_runs(), payload("test", None)).await;
+        assert!(matches!(emitted.last(), Some(StreamEvent::Completed { .. })));
+        assert!(emitted.contains(&StreamEvent::PendingSteer { text: "later".into() }));
     }
 
     #[tokio::test]

@@ -57,6 +57,12 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
       messages.push({
         ...message,
         status: message.status === "streaming" ? "cancelled" : message.status,
+        ...(Array.isArray(message.steeredNotes) && !message.additions && {
+          additions: message.steeredNotes.map((text, i) => ({ id: "legacy-" + i, text, status: "accepted" as const })),
+          steeredNotes: undefined,
+        }),
+        ...(Array.isArray(message.additions) && { additions: message.additions.map(a =>
+          a.status === "pending" ? { ...a, status: "failed" as const, error: "上次关闭时未确认送达" } : a) }),
         toolCalls: Array.isArray(message.toolCalls)
           ? message.toolCalls.map((call) =>
               call && typeof call === "object"
@@ -75,6 +81,8 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
     const stored = item as unknown as ChatThread;
     result.push({
       ...stored,
+      ...(stored.remoteSessionId && stored.source && !["api_server", "api", "bot_room"].includes(stored.source)
+        ? { readOnly: true } : {}),
       sessionKey:
         typeof item.sessionKey === "string" && item.sessionKey
           ? item.sessionKey
