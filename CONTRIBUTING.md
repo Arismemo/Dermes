@@ -1,0 +1,88 @@
+# Contributing to Dermes
+
+This document covers the development setup, the checks that CI runs, and the pull request flow. Security problems should not be discussed in public issues; see [SECURITY.md](SECURITY.md) for how to report them.
+
+## Development setup
+
+You need:
+
+- macOS with the Xcode Command Line Tools (`xcode-select --install`)
+- Node.js 22
+- A stable Rust toolchain; `rustup` is the simplest way to install one
+- A running Hermes API server, only for testing against a real agent
+
+```sh
+git clone https://github.com/Arismemo/Dermes.git
+cd Dermes
+npm ci
+npm run tauri dev
+```
+
+`npm run tauri dev` starts the Vite dev server and opens the app with hot reload. A debug build reads the same `~/.config/dermes/config.toml` as an installed release, API key included.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `src/` | React interface. `App.tsx` holds the state and the event wiring, `components/` holds the views, and `lib/` holds pure logic together with its tests. |
+| `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `tunnel.rs` manages SSH port forwards; `hermes.rs` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints. |
+| `src-tauri/tauri.conf.json`, `src-tauri/capabilities/` | Tauri configuration and the permissions granted to the web view. |
+| `docs/` | Design and implementation notes, written in Chinese. Files `01` to `03` belong to v0.2, files `04` to `06` to v0.3. |
+| `.github/workflows/` | `ci.yml` runs the checks, `release.yml` builds and publishes tagged releases. |
+
+## Checks
+
+CI runs the commands below on every push to `main` and on every pull request. Run them locally before you push; a pull request that fails any of them is not merged.
+
+```sh
+npm ci
+npx tsc --noEmit
+npm test
+npm run build
+cd src-tauri
+cargo check --all-targets
+cargo test
+```
+
+- `npm test` runs the frontend logic tests with the test runner built into Node.js. The project does not use a test framework.
+- `cargo test` covers the Rust modules against mock HTTP servers that the tests start locally. No Hermes installation is needed.
+- `npm run build` has to come before cargo: the Rust build embeds `dist/` at compile time and fails without it.
+- CI uses Node.js 22 and the stable Rust toolchain.
+
+## Conventions
+
+- Keep the first-run interface empty. A control that is not needed to send a message belongs in the command palette or appears in reaction to an event. `docs/01-DESIGN.md` and `docs/04-REVIEW-AND-DESIGN.md` explain the reasoning.
+- The web view never calls Hermes. HTTP requests and event streams belong in Rust, and the API key stays on that side: the frontend receives profiles without keys.
+- Fix a bug together with a test that fails without the fix, in the same commit.
+- Interface text is Chinese. Keep new strings consistent with the existing wording.
+- The documents in `docs/` are notes, not a specification. Where one disagrees with the code, the code is right; if a change makes a document stale, update it in the same pull request.
+
+## Branches, commits, and pull requests
+
+- Branch from `main` and keep to one change, or one closely related group of changes, per branch.
+- Commit subjects follow the existing history: a type, a colon, and a short summary, for example `新增: 支持导出会话` or `修复: 隧道握手期间 Esc 无效`. The types in use are `新增` (add), `修复` (fix), `重构` (refactor), and `优化` (improve). Summaries may be written in Chinese or English.
+- Reference the issue a change addresses in the pull request description.
+- Fill in the pull request template: say what changed and why, describe how you verified it, and tick the checks you ran.
+- For a user-visible change, add a line under `Unreleased` in `CHANGELOG.md`.
+
+## Releases
+
+`release.yml` builds and publishes a release when a `v*` tag is pushed. The tag has to match the version in `package.json` and `src-tauri/tauri.conf.json`.
+
+1. Set the new version in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`, then run `npm install` and `cargo check` in `src-tauri` so that both lockfiles record it.
+2. Move the `Unreleased` entries in `CHANGELOG.md` under the new version and date.
+3. Wait for CI to pass on the commit.
+4. Tag it and push the tag:
+
+   ```sh
+   git tag -a vX.Y.Z -m 'Release vX.Y.Z'
+   git push origin vX.Y.Z
+   ```
+
+The workflow builds the Apple Silicon and Intel bundles, ad-hoc signs them, writes `SHA256SUMS.txt`, and publishes the release with generated notes.
+
+To build a signed bundle on your own machine the way the workflow does:
+
+```sh
+npm run tauri build -- --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+```
