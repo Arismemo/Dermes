@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# Two releases for the same tag would overwrite each other's assets.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      # A failure on one architecture should not cancel the build for the other.
+      fail-fast: false
+      matrix:
+        target:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - name: Check that the tag matches the app version
+        id: meta
+        run: |
+          version=$(node -p "require('./package.json').version")
+          conf_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "$version" != "$conf_version" ]; then
+            echo "::error::package.json says $version but tauri.conf.json says $conf_version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          expected="v$version"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match the app version $expected."
+              exit 1
+            fi
+          else
+            # Manual run: the release is published to vX.Y.Z, so that tag must not point elsewhere.
+            git fetch --quiet --tags --force origin
+            tagged=$(git rev-parse --quiet --verify "refs/tags/$expected^{commit}" || true)
+            if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag $expected points to $tagged, not to $GITHUB_SHA. Move the tag or bump the version."
+              exit 1
+            fi
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The identity is passed on the command line so tauri.conf.json stays free of signing settings.
+      # An explicit ad-hoc signature seals the whole bundle. Without it only the executable carries
+      # the linker's signature, and `codesign --verify --deep --strict` fails on the bundle.
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: npm run tauri build -- --target "$TARGET" --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+
+      - name: Verify and pack the bundles
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          arch=${TARGET%%-*}
+          case "$arch" in
+            aarch64) lipo_arch=arm64 ;;
+            *) lipo_arch=$arch ;;
+          esac
+          bundle="src-tauri/target/$TARGET/release/bundle"
+          app="$bundle/macos/Dermes.app"
+          dmg="$bundle/dmg/Dermes_${version}_${arch}.dmg"
+
+          codesign --verify --deep --strict "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/dermes")" = "$lipo_arch"
+          hdiutil verify "$dmg"
+
+          mkdir -p out
+          cp "$dmg" "out/Dermes_${version}_${arch}.dmg"
+          # COPYFILE_DISABLE keeps macOS tar from adding "._" sidecar files to the archive.
+          COPYFILE_DISABLE=1 tar -czf "out/Dermes_${version}_${arch}.app.tar.gz" -C "$bundle/macos" Dermes.app
+          ls -la out
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: Dermes-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download bundles
+        uses: actions/download-artifact@v8
+        with:
+          pattern: Dermes-*
+          merge-multiple: true
+          path: out
+
+      - name: Write checksums
+        working-directory: out
+        run: |
+          sha256sum Dermes_*.dmg Dermes_*.app.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write install notes
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sed "s/__VERSION__/$VERSION/g" > notes.md <<'EOF'
+          ## Install
+
+          1. Download `Dermes___VERSION___aarch64.dmg` for Apple Silicon or `Dermes___VERSION___x86_64.dmg` for Intel, open it, and drag Dermes into Applications.
+          2. Release builds are ad-hoc signed and not notarized, so macOS blocks the first launch. Control-click Dermes in Applications and choose Open, or clear the quarantine flag in Terminal:
+
+                 xattr -dr com.apple.quarantine /Applications/Dermes.app
+
+          The `.app.tar.gz` files hold the same signed app without the disk image, for scripted installs. The Intel build is cross-compiled and has not been tested on Intel hardware.
+
+          ## Verify the download
+
+          Put `SHA256SUMS.txt` in the same folder as the downloaded files and run:
+
+              shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+
+          ## Requirements
+
+          Dermes connects to a running Hermes Agent API server and reads its settings from `~/.config/dermes/config.toml`. See the [README](https://github.com/Arismemo/Dermes#first-time-setup) for the setup steps.
+          EOF
+          cat notes.md
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.version }}
+          name: Dermes ${{ needs.build.outputs.version }}
+          body_path: notes.md
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            out/Dermes_*.dmg
+            out/Dermes_*.app.tar.gz
+            out/SHA256SUMS.txt

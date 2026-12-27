@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+# A new push to the same branch or pull request replaces the run still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Type check, tests and Rust checks
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check the frontend
+        run: npx tsc --noEmit
+
+      - name: Run frontend tests
+        run: npm test
+
+      # The Rust build embeds dist/, so the frontend bundle has to exist before cargo runs.
+      - name: Build the frontend
+        run: npm run build
+
+      - name: Check the Rust crate
+        working-directory: src-tauri
+        run: cargo check --all-targets
+
+      - name: Run Rust tests
+        working-directory: src-tauri
+        run: cargo test
