@@ -16,8 +16,10 @@ import {
   jobBotId,
   mentionedRoomBots,
   parseJobBotTag,
+  defaultRoundtableSeats,
   runRoundtable,
   showBotRoster,
+  toggleRoundtableSeat,
 } from "./bots.ts";
 
 const bots = [
@@ -222,6 +224,24 @@ function fakeRoundtable(script, participants, extra = {}) {
   });
   return { finished, calls, events };
 }
+
+test("圆桌发起器默认勾上前三位，坐满四位后不能再加", () => {
+  assert.deepEqual(defaultRoundtableSeats(bots), ["default", "coder", "reviewer"]);
+  assert.deepEqual(defaultRoundtableSeats([bot("default")]), []);
+  assert.deepEqual(defaultRoundtableSeats([]), []);
+
+  // 勾上的再点一下取消；没勾的加到末尾；满四位后点别人不生效，点已勾的仍能取消
+  assert.deepEqual(toggleRoundtableSeat([], "coder"), ["coder"]);
+  assert.deepEqual(toggleRoundtableSeat(["default"], "coder"), ["default", "coder"]);
+  assert.deepEqual(toggleRoundtableSeat(["default", "coder"], "default"), ["coder"]);
+  const full = ["default", "coder", "reviewer", "writer"];
+  assert.deepEqual(toggleRoundtableSeat(full, "guest"), full);
+  assert.deepEqual(toggleRoundtableSeat(full, "reviewer"), ["default", "coder", "writer"]);
+  // 不改原数组
+  const original = ["default"];
+  toggleRoundtableSeat(original, "coder");
+  assert.deepEqual(original, ["default"]);
+});
 
 const speakerOrder = (calls) => calls.map(([id]) => id);
 const startedRounds = (events) => events.filter((e) => e.type === "turn_started").map((e) => `${e.round}:${e.botId}`);

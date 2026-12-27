@@ -8,6 +8,7 @@ import {
   FileText,
 } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
+import { botAccentHex } from "../lib/bots";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
@@ -75,6 +76,21 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
     return (
       <div className="group py-3">
+        {/* 圆桌讨论里的一条发言：先写明是哪位专家说的 */}
+        {message.role === "assistant" && message.authorBotName && (
+          <div className="flex items-center gap-1.5 mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 select-none">
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: botAccentHex(message.authorBotId) }}
+            />
+            <span>{message.authorBotName}</span>
+            {message.authorBotId && (
+              <span className="font-mono text-[10.5px] text-zinc-400">
+                @{message.authorBotId}
+              </span>
+            )}
+          </div>
+        )}
         <ExecutionTrace
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}

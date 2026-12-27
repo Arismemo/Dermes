@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ChevronRight, Check, Loader2, Terminal, X } from "lucide-react";
+import { ChevronRight, Check, Loader2, Terminal, Users, X } from "lucide-react";
 import { PendingApproval, TokenUsage, ToolCallItem } from "../types";
 import { approvalRecordsOf } from "../lib/threads";
 
@@ -75,6 +75,11 @@ export const ApprovalRecords: React.FC<{ records: PendingApproval[] }> = ({
   </>
 );
 
+/** 把任务转交给另一位专家分身的工具：轨迹里画成协作，不是普通的命令 */
+function isBotHandoff(toolName: string): boolean {
+  return toolName === "message_agent" || toolName === "delegate_task";
+}
+
 function summarizeArgs(rawArgs: string): string {
   if (!rawArgs) return "";
   try {
@@ -86,6 +91,7 @@ function summarizeArgs(rawArgs: string): string {
       parsed.file_path ||
       parsed.query ||
       parsed.url ||
+      parsed.target ||
       Object.values(parsed).find((v) => typeof v === "string");
     if (typeof candidate === "string") {
       return candidate.replace(/\s+/g, " ").slice(0, 68);
@@ -135,9 +141,16 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   let summaryLabel = "";
   if (runningTool) {
     const argPreview = summarizeArgs(runningTool.arguments);
-    summaryLabel = argPreview
-      ? `正在执行 ${runningTool.name} · ${argPreview}`
-      : `正在执行 ${runningTool.name}...`;
+    if (isBotHandoff(runningTool.name)) {
+      // 转交给哪位分身比工具名重要：摘要写“协作”，后面跟目标分身
+      summaryLabel = argPreview
+        ? `正在与专家分身协作 · ${argPreview}`
+        : "正在与专家分身协作...";
+    } else {
+      summaryLabel = argPreview
+        ? `正在执行 ${runningTool.name} · ${argPreview}`
+        : `正在执行 ${runningTool.name}...`;
+    }
   } else if (isStreaming && hasReasoning && tools.length === 0) {
     summaryLabel = "正在思考...";
   } else if (tools.length > 0 && hasReasoning) {
@@ -194,6 +207,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
           {tools.map((tool) => {
             const detailOpen = Boolean(expandedToolIds[tool.callId]);
             const brief = summarizeArgs(tool.arguments);
+            const handoff = isBotHandoff(tool.name);
             return (
               <div key={tool.callId} className="text-xs">
                 <button
@@ -206,7 +220,11 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
                   ) : (
                     <Check className="w-3 h-3 text-emerald-500 shrink-0" />
                   )}
-                  <Terminal className="w-3 h-3 opacity-60 shrink-0" />
+                  {handoff ? (
+                    <Users className="w-3 h-3 text-indigo-500 shrink-0" />
+                  ) : (
+                    <Terminal className="w-3 h-3 opacity-60 shrink-0" />
+                  )}
                   <span className="font-mono font-medium shrink-0">
                     {tool.name}
                   </span>

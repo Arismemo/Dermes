@@ -195,6 +195,22 @@ export function buildRoundtablePrompt(
   ].join("\n\n");
 }
 
+/** 一场圆桌最多请几位专家 */
+export const MAX_ROUNDTABLE_SEATS = 4;
+
+/** 打开发起器时默认勾上哪几位：花名册的前三位。不足两位就一位都不勾 */
+export function defaultRoundtableSeats(bots: BotSummary[]): string[] {
+  const picked = bots.slice(0, 3).map((bot) => bot.id);
+  return picked.length >= 2 ? picked : [];
+}
+
+/** 勾选或取消一位：已经勾上的再点一下取消；坐满了之后点别人不生效 */
+export function toggleRoundtableSeat(selected: string[], botId: string): string[] {
+  if (selected.includes(botId)) return selected.filter((id) => id !== botId);
+  if (selected.length >= MAX_ROUNDTABLE_SEATS) return selected;
+  return [...selected, botId];
+}
+
 /** 第 1 轮的发言顺序：用户在消息里 @点名 的成员排在最前（按点名的先后），其余按参与者顺序跟在后面 */
 export function initialRoundtableQueue(participants: string[], userText: string): string[] {
   const mentioned = mentionedRoomBots(userText, participants);
