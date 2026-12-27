@@ -6,6 +6,7 @@ use crate::management::{
     self, CronJobItem, EffortOptions, RemoteMessageItem, SessionPage, SessionsPageResult,
     WorkspaceCatalog,
 };
+use crate::native_gateway::{ConnectError, GatewayPool, NativeGatewayTransport};
 use crate::AppState;
 use serde::Serialize;
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::sync::Mutex;
 
-const UNAVAILABLE: &str = "当前版本尚未启用原生网关，未向 API 转发请求";
+const UNAVAILABLE: &str = "当前版本已接入网关，但尚不支持此业务操作，未向 API 转发请求";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TransportMode {
@@ -69,11 +70,16 @@ struct Resolution {
 pub struct NodeRoute {
     profile: ProfileConfig,
     resolution: Mutex<Option<Result<Resolution, String>>>,
+    gateway: GatewayPool,
 }
 
-// M5 在这里接入无损握手。Ok(false) 仅表示未部署或不支持，拒绝/错配必须 Err。
-async fn probe_gateway(_profile: &ProfileConfig) -> Result<bool, String> {
-    Ok(false)
+// 只在引擎决议阶段允许缺失回退。已决议后的分身取票失败必须原位报错。
+async fn probe_gateway(app: &AppState, node: &NodeRoute) -> Result<bool, String> {
+    match node.gateway.get(app, &node.profile, "default").await {
+        Ok(_) => Ok(true),
+        Err(ConnectError::Absent) => Ok(false),
+        Err(error) => Err(error.message()),
+    }
 }
 
 impl NodeRoute {
@@ -134,6 +140,7 @@ impl TransportRouter<'_> {
         let node = Arc::new(NodeRoute {
             profile: profile.clone(),
             resolution: Mutex::new(None),
+            gateway: Default::default(),
         });
         nodes.insert(profile.id.clone(), node.clone());
         node
@@ -146,9 +153,14 @@ impl TransportRouter<'_> {
         refresh: bool,
     ) -> Result<BackendTransport, String> {
         let p = &node.profile;
-        let route = node.resolve(refresh, probe_gateway(p)).await?;
+        let route = node.resolve(refresh, probe_gateway(self.0, node)).await?;
         match route.engine {
-            ResolvedEngine::Gateway => Err(UNAVAILABLE.into()),
+            ResolvedEngine::Gateway => node
+                .gateway
+                .get(self.0, p, bot)
+                .await
+                .map(BackendTransport::Gateway)
+                .map_err(ConnectError::message),
             ResolvedEngine::Api => {
                 let profile = bots::scoped_profile_for_bot(p, Some(bot))?;
                 let lease = self.0.tunnel.lock().await.acquire(p).await?;
@@ -175,7 +187,20 @@ impl TransportRouter<'_> {
 
     pub async fn health(&self, profile: &ProfileConfig) -> ConnectionStatus {
         let node = self.node(profile).await;
+        let start = std::time::Instant::now();
+        let mut engine = ResolvedEngine::Api;
         let status = match self.connect(&node, "default", true).await {
+            Ok(BackendTransport::Gateway(native)) => {
+                engine = ResolvedEngine::Gateway;
+                let ok = native.connection.ping().await;
+                hermes::ConnectionStatus {
+                    ok,
+                    latency_ms: Some(start.elapsed().as_millis() as u64),
+                    active_model: profile.model.clone(),
+                    error: (!ok).then(|| "网关未响应心跳".to_string()),
+                    capabilities: NodeCapabilities::default(),
+                }
+            }
             Ok(BackendTransport::Api(api)) => {
                 let status = hermes::check_node_health(&api.client, &api.profile).await;
                 // 旧探活晚到也只能写回它自己的握手快照。
@@ -193,7 +218,7 @@ impl TransportRouter<'_> {
             },
         };
         ConnectionStatus {
-            active_transport: status.ok.then_some(ResolvedEngine::Api),
+            active_transport: status.ok.then_some(engine),
             status,
         }
     }
@@ -208,10 +233,11 @@ pub struct ApiServerTransport {
     _lease: crate::tunnel::TunnelLease,
 }
 
-/// 只有实际可用的实现才能构造句柄。原生分支在 connect 中拒绝，M5/M6 再扩展此枚举。
+/// 活动轮次始终持有原来的传输句柄，业务接入前原生分支明确拒绝。
 #[derive(Clone)]
 pub enum BackendTransport {
     Api(ApiServerTransport),
+    Gateway(NativeGatewayTransport),
 }
 
 impl BackendTransport {
@@ -219,6 +245,7 @@ impl BackendTransport {
     pub fn profile(&self) -> &ProfileConfig {
         match self {
             Self::Api(api) => &api.profile,
+            Self::Gateway(_) => panic!("API 专用测试"),
         }
     }
 
@@ -229,6 +256,12 @@ impl BackendTransport {
         channel: Channel<StreamEvent>,
     ) -> Result<(), ApiFailure> {
         match self {
+            Self::Gateway(native) => {
+                if payload.bot_id.as_deref().unwrap_or("default").trim() != native.bot {
+                    return Err("消息与连接的分身不匹配".to_string().into());
+                }
+                Err(UNAVAILABLE.to_string().into())
+            }
             Self::Api(api) => {
                 if payload.bot_id.as_deref().unwrap_or("default").trim() != api.bot {
                     return Err("消息与连接的分身不匹配".to_string().into());
@@ -252,12 +285,14 @@ impl BackendTransport {
 
     pub async fn stop(&self, run: &str) -> Result<(), String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => hermes::stop_run(&a.client, &a.profile, run).await,
         }
     }
 
     pub async fn steer(&self, run: &str, text: &str) -> Result<(), ApiFailure> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.to_string().into()),
             Self::Api(a) => hermes::steer_run(&a.client, &a.profile, run, text).await,
         }
     }
@@ -270,6 +305,7 @@ impl BackendTransport {
         choice: &str,
     ) -> Result<(), String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => {
                 let _lease = state.tunnel.lock().await.acquire(&a.profile).await?;
                 hermes::respond_run_approval(&a.client, &a.profile, run, id, choice).await
@@ -277,9 +313,10 @@ impl BackendTransport {
         }
     }
 
-    pub async fn catalog(&self, sessions: bool) -> WorkspaceCatalog {
+    pub async fn catalog(&self, sessions: bool) -> Result<WorkspaceCatalog, String> {
         match self {
-            Self::Api(a) => management::fetch_catalog(&a.client, &a.profile, sessions).await,
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
+            Self::Api(a) => Ok(management::fetch_catalog(&a.client, &a.profile, sessions).await),
         }
     }
 
@@ -289,51 +326,63 @@ impl BackendTransport {
         provider: Option<&str>,
     ) -> Result<EffortOptions, String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::fetch_efforts(&a.client, &a.profile, model, provider).await,
         }
     }
 
-    pub async fn sessions(&self, limit: u32, offset: u32) -> SessionsPageResult {
+    pub async fn sessions(&self, limit: u32, offset: u32) -> Result<SessionsPageResult, String> {
         match self {
-            Self::Api(a) => {
-                management::fetch_sessions_page(&a.client, &a.profile, Some(&a.bot), limit, offset)
-                    .await
-            }
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
+            Self::Api(a) => Ok(management::fetch_sessions_page(
+                &a.client,
+                &a.profile,
+                Some(&a.bot),
+                limit,
+                offset,
+            )
+            .await),
         }
     }
 
     pub async fn page(&self, offset: u64) -> Result<SessionPage, String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::session_page(&a.client, &a.profile, offset).await,
         }
     }
 
     pub async fn create(&self) -> Result<String, String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::create_session(&a.client, &a.profile).await,
         }
     }
 
     pub async fn messages(&self, id: &str) -> Result<Vec<RemoteMessageItem>, String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::fetch_session_messages(&a.client, &a.profile, id).await,
         }
     }
 
     pub async fn fork(&self, id: &str, title: Option<&str>) -> Result<Option<String>, String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::fork_session(&a.client, &a.profile, id, title).await,
         }
     }
 
     pub async fn delete(&self, id: &str) -> Result<(), String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::delete_remote_session(&a.client, &a.profile, id).await,
         }
     }
 
     pub async fn jobs(&self) -> Result<Vec<CronJobItem>, String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::list_cron_jobs(&a.client, &a.profile).await,
         }
     }
@@ -345,6 +394,7 @@ impl BackendTransport {
         prompt: String,
     ) -> Result<(), String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => {
                 management::create_cron_job(&a.client, &a.profile, name, schedule, prompt).await
             }
@@ -353,24 +403,28 @@ impl BackendTransport {
 
     pub async fn control_job(&self, id: &str, action: &str) -> Result<(), String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::control_cron_job(&a.client, &a.profile, id, action).await,
         }
     }
 
-    pub async fn bots(&self, excluded: &[String]) -> BotsWorkspaceState {
+    pub async fn bots(&self, excluded: &[String]) -> Result<BotsWorkspaceState, String> {
         match self {
-            Self::Api(a) => bots::list_bots_workspace(excluded, &a.client, &a.profile).await,
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
+            Self::Api(a) => Ok(bots::list_bots_workspace(excluded, &a.client, &a.profile).await),
         }
     }
 
     pub async fn ensure_chat(&self) -> Result<String, String> {
         match self {
+            Self::Gateway(_) => Err(UNAVAILABLE.into()),
             Self::Api(a) => management::ensure_bot_chat(&a.client, &a.profile, Some(&a.bot)).await,
         }
     }
 
     pub async fn wait_until_served(&self, bot: &str) {
         match self {
+            Self::Gateway(_) => (),
             Self::Api(a) => {
                 bots::wait_until_served(&a.client, &a.profile, bot, Duration::from_secs(6)).await
             }
@@ -409,6 +463,7 @@ mod tests {
             active_streams: Mutex::new(HashMap::new()),
             capabilities: Mutex::new(HashMap::new()),
             http_client: crate::new_http_client(),
+            gateway: Default::default(),
             tunnel: Mutex::new(TunnelManager::with_ssh_program("/nonexistent/mock-ssh")),
         }
     }
@@ -475,7 +530,9 @@ mod tests {
         assert_eq!(a.unwrap().engine, ResolvedEngine::Gateway);
         assert_eq!(b.unwrap().engine, ResolvedEngine::Gateway);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(matches!(router.backend(&p,None).await,Err(e) if e == UNAVAILABLE));
+        assert!(
+            matches!(router.backend(&p,None).await,Err(e) if e == ConnectError::Absent.message())
+        );
         assert_eq!(
             node.resolve(true, async { Ok(false) })
                 .await
@@ -549,13 +606,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_stub_never_claims_health_or_contacts_api() {
+    async fn missing_cli_in_locked_gateway_never_claims_health_or_contacts_api() {
         let state = state();
         let router = TransportRouter(&state);
         let (mut p, log) = mock("gateway").await;
         let status = serde_json::to_value(router.health(&p).await).unwrap();
         assert_eq!(status["ok"], false);
-        assert_eq!(status["error"], UNAVAILABLE);
+        assert_eq!(status["error"], ConnectError::Absent.message());
         assert!(status.get("activeTransport").is_none());
         assert!(router.backend(&p, Some("coder")).await.is_err());
         assert!(log.lock().await.is_empty());

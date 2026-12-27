@@ -3,6 +3,7 @@ pub mod bots;
 pub mod config;
 pub mod hermes;
 pub mod management;
+mod native_gateway;
 mod transport;
 pub mod tunnel;
 use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
@@ -31,6 +32,7 @@ pub struct ActiveStreamEntry {
 pub struct AppState {
     config: Mutex<AppConfig>,
     tunnel: Mutex<TunnelManager>,
+    gateway: native_gateway::GatewayRuntime,
     http_client: reqwest::Client,
     active_streams: Mutex<HashMap<String, ActiveStreamEntry>>,
     /// 按节点缓存握手决议与能力。
@@ -99,10 +101,10 @@ async fn fetch_workspace_catalog(
     include_sessions: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<WorkspaceCatalog, String> {
-    Ok(backend(&state, Some(&profile_id), None)
+    backend(&state, Some(&profile_id), None)
         .await?
         .catalog(include_sessions.unwrap_or(true))
-        .await)
+        .await
 }
 
 #[tauri::command]
@@ -127,7 +129,7 @@ async fn fetch_sessions_page(
 ) -> Result<management::SessionsPageResult, String> {
     let bot = bot_id.as_deref().unwrap_or("default");
     let route = backend(&state, Some(&profile_id), Some(bot)).await?;
-    Ok(route.sessions(limit, offset).await)
+    route.sessions(limit, offset).await
 }
 
 #[tauri::command]
@@ -238,10 +240,10 @@ async fn fetch_bots_workspace(
     excluded: Option<Vec<String>>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotsWorkspaceState, String> {
-    Ok(backend(&state, Some(&profile_id), None)
+    backend(&state, Some(&profile_id), None)
         .await?
         .bots(&excluded.unwrap_or_default())
-        .await)
+        .await
 }
 
 /// 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话，返回会话 id。
@@ -660,11 +662,12 @@ mod tests {
                 bot_keys: Default::default(),
                 model: "hermes-agent".to_string(),
                 ssh_tunnel,
-                transport: None,
+                transport: Some("api".into()),
             }],
         };
         AppState {
             config: Mutex::new(config.clone()),
+            gateway: Default::default(),
             tunnel: Mutex::new(TunnelManager::with_ssh_program(ssh_program)),
             http_client: new_http_client(),
             active_streams: Mutex::new(HashMap::new()),
@@ -844,6 +847,7 @@ pub fn run() {
                 active_profile: String::new(),
                 profiles: Vec::new(),
             }),
+            gateway: Default::default(),
             tunnel: Mutex::new(TunnelManager::new()),
             http_client: new_http_client(),
             active_streams: Mutex::new(HashMap::new()),
@@ -904,6 +908,7 @@ pub fn run() {
                     for entry in entries {
                         entry.abort_handle.abort();
                     }
+                    state.gateway.shutdown().await;
                     // 再同步收掉 SSH 隧道子进程，不给系统留孤儿进程
                     state.tunnel.lock().await.stop().await;
                 });
