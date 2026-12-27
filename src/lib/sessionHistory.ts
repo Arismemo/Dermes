@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatThread, LoadedSessionDetail, RemoteMessageItem, RemoteSessionSummary } from "../types.ts";
+import { validAnchor } from "./additions.ts";
 import { knownReadOnly, sessionKeyOf } from "./threads.ts";
 
 export type SessionPage = { sessions: RemoteSessionSummary[]; nextOffset: number | null };
@@ -65,6 +66,32 @@ export function historyRows(
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+// 1.1.1 的原生 transcript 也会把已消费的插话作为无 steer 标志的普通 user 行返回。
+// 仅当插话、锚点和完整回答逐段吻合时才认作同一轮，不能仅凭同文吃掉独立提问。
+function unmarkedEchoEnd(answer: ChatMessage, remote: ChatMessage[], start: number) {
+  if (remote[start]?.role !== "assistant" || !answer.additions?.length) return;
+  const notes = answer.additions.filter(a => a.status === "accepted" || a.status === "pending");
+  if (!notes.length) return;
+  for (const separator of ["\n\n", "\n", ""]) {
+    let prefix = remote[start].content;
+    let cursor = start + 1;
+    let unmarked = false;
+    for (const note of notes) {
+      const row = remote[cursor];
+      if (row?.role !== "user" || row.content !== note.text || !validAnchor(prefix, note) ||
+          !answer.content.startsWith(prefix)) break;
+      unmarked ||= !row.steer;
+      cursor++;
+      const next = remote[cursor];
+      if (next?.role === "assistant") {
+        prefix += separator + next.content;
+        cursor++;
+        if (unmarked && prefix === answer.content) return cursor;
+      }
+    }
+  }
+}
+
 // 限定到同一条普通提问和下一条普通提问之间。Hermes 可能把一轮写成
 // assistant / steer / assistant，也可能写为一条完整回复和若干独立插话。
 function mergeSplitTurn(local: ChatMessage[], remote: ChatMessage[], index: number) {
@@ -79,6 +106,22 @@ function mergeSplitTurn(local: ChatMessage[], remote: ChatMessage[], index: numb
     if (ordinal > candidates.length) return;
     start = candidates[ordinal - 1] + 1;
   } else if (index !== 0 || remote[0]?.role !== "assistant") return;
+  const echoEnd = unmarkedEchoEnd(answer, remote, start);
+  if (echoEnd !== undefined) {
+    // 旧版重开可能已经把同一段远端行附到了本地。只折叠原序号、角色和正文均吻合的缓存行。
+    const repeated = remote.slice(start + 1, echoEnd);
+    const copied = repeated.every((row, i) => {
+      const cached = local[index + 1 + i];
+      return cached?.id === row.id && cached.role === row.role && cached.content === row.content &&
+        !cached.additions?.length;
+    });
+    const kept = copied ? [...local.slice(0, index + 1), ...local.slice(index + 1 + repeated.length)] : local;
+    const rest = remote.slice(echoEnd);
+    const tail = kept.slice(index + 1);
+    if (!tail.every((row, i) => row.role === rest[i]?.role && row.content === rest[i].content)) return kept;
+    return rest.length > tail.length ? [...kept, ...rest.slice(tail.length)] : kept;
+  }
+  if (local.slice(index + 1).some(m => m.role === "assistant")) return;
   const remaining = answer.additions.filter(a => a.status !== "undelivered");
   const parts: string[] = [];
   let end = start;
@@ -152,7 +195,10 @@ export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem
     return [...local, ...remote.slice(local.length)];
   }
   const lastAssistant = local.reduce((i, m, idx) => m.role === "assistant" && (m.content || m.additions?.length) ? idx : i, -1);
-  const split = mergeSplitTurn(local, remote, lastAssistant);
+  // 已缓存的远端回显可能排在原始本地回答后面。
+  let candidate = lastAssistant;
+  while (candidate >= 0 && local[candidate].id.startsWith("rm_") && !local[candidate].additions?.length) candidate--;
+  const split = mergeSplitTurn(local, remote, candidate);
   if (split) return split;
   let anchor = local.length - 1;
   while (anchor >= 0 && !(local[anchor].role === "assistant" && local[anchor].status === "done" && local[anchor].content.trim())) anchor--;

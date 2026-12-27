@@ -15,12 +15,21 @@ const models = [rowModel("a","astra"),rowModel("a","same"),rowModel("b","same"),
   rowModel("b","plain",false),...Array.from({length:400},(_,i)=>rowModel("b","tail"+i,false))];
 const architect = {id:"coder",name:"Architect",description:"Architect",model:"astra",provider:"a",reasoningEffort:"high"};
 window.__TAURI_INTERNALS__.invoke = async(cmd,args={})=>{
+  if(cmd==="load_remote_session" && args.sessionId==="lens-split") {
+    window.splitLoaded=true;
+    return {sessionId:args.sessionId,messages:["开始","原回答","今天天气如何","天气回复","再说一次","晴天。"]
+      .map((content,i)=>({id:String(i),role:i%2?"assistant":"user",content,steer:false}))};
+  }
   if(cmd==="fetch_workspace_catalog") return {models,skills:[],remoteSessions:[],runtimeModel:"astra",runtimeProvider:"a"};
   if(cmd==="fetch_bots_workspace") return {bots:[{id:"default",name:"Hermes",isDefault:true},architect],
     isLocalGateway:true,multiplexEnabled:true};
   if(cmd==="get_bot_soul") return "expert";
   if(cmd==="update_bot"){window.binding=args.input; return architect;}
   if(cmd==="steer_stream"&&window.delayed) return new Promise(r=>(window.acks??=[]).push(r));
+  if(cmd==="send_message" && args.payload.prompt==="开始") {
+    // The real gateway assigns a session ID on admission. The mock echoes its input ID.
+    return fallback(cmd,{...args,payload:{...args.payload,sessionId:"lens-split"}});
+  }
   return fallback(cmd,args);
 };
 """
@@ -149,13 +158,18 @@ def run(page, url):
     press("Meta+n")
     expect(pill).to_have_count(0)
     page.wait_for_function("JSON.parse(localStorage.dermes_threads_v1)[0].messages.at(-1).additions.every(n=>n.status==='accepted')")
+    # Native 1.1.1 can return ordinary user rows between assistant segments.
     page.reload()
     expect(page.get_by_text("Mock",exact=True).first).to_be_visible()
     press("Meta+k")
     search.fill("开始")
     expect(page.get_by_text("跳转对话：开始",exact=True)).to_be_visible()
     press("Enter")
+    page.wait_for_function("window.splitLoaded")
     expect(main).to_contain_text("天气回复")
+    expect(main.get_by_text("今天天气如何",exact=True)).to_have_count(1)
+    expect(main.get_by_text("再说一次",exact=True)).to_have_count(1)
+    expect(main.get_by_text("晴天。",exact=True)).to_have_count(1)
     verify()
     expect(pill).to_contain_text("b / same")
     send("/bots")
