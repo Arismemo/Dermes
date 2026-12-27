@@ -1,0 +1,44 @@
+name: Feature request
+description: A change that would make Dermes more useful.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: What you want to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What you would like Dermes to do, and how you would expect to reach it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways you tried or thought about, and why they fall short.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Interface
+        - Conversations, approvals, and execution traces
+        - Sessions and fork
+        - Attachments
+        - Skills, working directory, and model
+        - Scheduled jobs
+        - Configuration and nodes
+        - Build, CI, and releases
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Screenshots, examples from other clients, or anything else that helps.
