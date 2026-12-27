@@ -326,7 +326,7 @@ fn bot_routing_error(bot: &str, status: reqwest::StatusCode) -> Option<String> {
             "网关未启用多路复用（/p/{bot} 返回 404）。请打开专家分身面板一键开启，或在 ~/.hermes/config.yaml 设置 gateway.multiplex_profiles: true 后重启 hermes gateway"
         )),
         401 | 403 => Some(format!(
-            "分身 @{bot} 拒绝了这把 API Key（/p/{bot}/ 按分身自己的 API_SERVER_KEY 校验）。请确认 ~/.hermes/profiles/{bot}/.env 里的 API_SERVER_KEY，改过之后重启 hermes gateway"
+            "分身 @{bot} 拒绝了这把 API Key（/p/{bot}/ 按分身自己的 API_SERVER_KEY 校验）。请检查 config.toml 的 [profiles.bot_keys]，HTTP {}", status.as_u16()
         )),
         _ => None,
     }
@@ -581,7 +581,7 @@ async fn stream_via_runs_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_request_failure(payload.bot_id.as_deref(), status, &detail);
+            let message = describe_request_failure(payload.bot_id.as_deref(), status, &profile.redact(&detail));
             emit(StreamEvent::Error {
                 message: message.clone(),
             });
@@ -640,7 +640,7 @@ async fn stream_via_runs_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_request_failure(payload.bot_id.as_deref(), status, &detail);
+            let message = describe_request_failure(payload.bot_id.as_deref(), status, &profile.redact(&detail));
             emit(StreamEvent::Error {
                 message: message.clone(),
             });
@@ -716,7 +716,7 @@ async fn stream_via_responses_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_request_failure(payload.bot_id.as_deref(), status, &detail);
+            let message = describe_request_failure(payload.bot_id.as_deref(), status, &profile.redact(&detail));
             emit(StreamEvent::Error {
                 message: message.clone(),
             });
@@ -1509,7 +1509,7 @@ pub async fn steer_run(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            Err(describe_http_failure(status, &detail))
+            Err(describe_http_failure(status, &profile.redact(&detail)))
         }
         Err(err) => Err(format!("插话失败: {}", concise_error(err))),
     }
@@ -1572,17 +1572,17 @@ pub async fn respond_run_approval(
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
             let Some(id) = explicit_id else {
-                return Err(describe_http_failure(status, &detail));
+                return Err(describe_http_failure(status, &profile.redact(&detail)));
             };
             // 网关要的是会话权限管理那套字段，但事件里没带执行代次：查一次 run 状态再重发
             if error_code_of(&detail).as_deref() != Some("invalid_params") {
-                return Err(describe_http_failure(status, &detail));
+                return Err(describe_http_failure(status, &profile.redact(&detail)));
             }
             let Some(generation) = fetch_run_status(client, profile, run_id)
                 .await
                 .and_then(|status| status["execution_generation"].as_i64())
             else {
-                return Err(describe_http_failure(status, &detail));
+                return Err(describe_http_failure(status, &profile.redact(&detail)));
             };
             match post_json(client, &url, &profile.api_key, &scoped(id, generation)).await {
                 Ok(response) if response.status().is_success() => {
@@ -1592,7 +1592,7 @@ pub async fn respond_run_approval(
                 Ok(response) => {
                     let status = response.status();
                     let detail = response.text().await.unwrap_or_default();
-                    Err(describe_http_failure(status, &detail))
+                    Err(describe_http_failure(status, &profile.redact(&detail)))
                 }
                 Err(err) => Err(format!("提交审批结果失败: {}", concise_error(err))),
             }
@@ -1771,6 +1771,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "test-key".to_string(),
+            bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
             transport: None,
@@ -4381,7 +4382,7 @@ mod tests {
 
         let message = result.unwrap_err();
         assert!(message.contains("分身 @coder 拒绝了这把 API Key"), "{message}");
-        assert!(message.contains("~/.hermes/profiles/coder/.env"), "{message}");
+        assert!(message.contains("[profiles.bot_keys]"), "{message}");
     }
 
     #[tokio::test]

@@ -48,6 +48,7 @@ export interface BotsWorkspaceState {
   isLocalGateway: boolean;
   /** 网关有没有在按 `/p/<分身>/` 路由各分身 */
   multiplexEnabled: boolean;
+  unauthorizedBot?: string;
 }
 
 export interface CreateBotInput {
@@ -258,4 +259,12 @@ export interface ChatThread {
   lastResponseId: string | null;
   messages: ChatMessage[];
   updatedAt: number;
+}
+
+export interface SessionsPageResult {
+  status: "ok" | "unauthorized" | "unrouted" | "unsupported" | "error";
+  sessions: RemoteSessionSummary[];
+  hasMore: boolean;
+  nextOffset: number;
+  error?: string | null;
 }

@@ -5,16 +5,19 @@
 //! 产品改名前配置放在 `~/.config/hermes-lite/` 下。新位置的文件还不存在时，
 //! 把旧文件原样搬过来，节点和 API Key 都不丢；旧文件留着当备份。
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ProfileConfig {
     pub id: String,
     pub name: String,
     pub base_url: String,
     pub api_key: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bot_keys: BTreeMap<String, String>,
     #[serde(default = "default_model")]
     pub model: String,
     #[serde(default)]
@@ -23,6 +26,12 @@ pub struct ProfileConfig {
     /// 不写就是 auto，所以旧配置文件不用改。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+}
+
+impl std::fmt::Debug for ProfileConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileConfig").field("id", &self.id).finish_non_exhaustive()
+    }
 }
 
 fn default_model() -> String {
@@ -54,6 +63,18 @@ pub struct BootstrapState {
 }
 
 impl ProfileConfig {
+    // 反向代理偶尔在诊断中回显请求头，在截断或传到 IPC 之前脱敏。
+    pub fn redact(&self, raw: &str) -> String {
+        let mut text = raw.to_owned();
+        for key in std::iter::once(&self.api_key).chain(self.bot_keys.values()) {
+            let key = key.trim();
+            if !key.is_empty() && text.contains(key) {
+                text = text.replace(key, "[redacted]");
+            }
+        }
+        text
+    }
+
     pub fn to_public(&self) -> ProfilePublic {
         ProfilePublic {
             id: self.id.clone(),
@@ -99,6 +120,7 @@ fn default_config() -> AppConfig {
             name: "Local Hermes".to_string(),
             base_url: "http://127.0.0.1:8642".to_string(),
             api_key: "change-me-local-dev".to_string(),
+            bot_keys: Default::default(),
             model: default_model(),
             ssh_tunnel: None,
             transport: None,
@@ -107,7 +129,7 @@ fn default_config() -> AppConfig {
 }
 
 impl ProfileConfig {
-    /// 派生指向某个专家分身的连接：路径加上 `/p/<bot_id>`，API Key 与 SSH 隧道沿用本节点的。
+    /// 派生指向某个专家分身的连接：路径加上 `/p/<bot_id>`，仅显式配置的分身密钥覆盖节点密钥。
     ///
     /// `bot_id` 为空或是 `default` 时原样返回。代号的合法性在这里再校验一次：拼进 URL 的东西
     /// 不信任前端传来的原样输入。
@@ -118,6 +140,9 @@ impl ProfileConfig {
         let bot = crate::bots::validate_bot_id(bot)?;
         let mut derived = self.clone();
         derived.base_url = with_bot_prefix(&self.base_url, &bot);
+        if let Some(key) = self.bot_keys.get(&bot).map(|k| k.trim()).filter(|k| !k.is_empty()) {
+            derived.api_key = key.to_string();
+        }
         Ok(derived)
     }
 }
@@ -209,7 +234,7 @@ fn migrate_legacy_config_in(home: &Path) -> Result<bool, String> {
 
 fn parse_config(raw: &str) -> Result<AppConfig, String> {
     let mut cfg: AppConfig =
-        toml::from_str(raw).map_err(|e| format!("config.toml 格式有误: {}", e))?;
+        toml::from_str(raw).map_err(|_| "config.toml 格式有误，请检查节点及密钥配置".to_string())?;
     if cfg.profiles.is_empty() {
         return Err("config.toml 中至少需要配置一个 [[profiles]]".to_string());
     }
@@ -323,6 +348,7 @@ mod tests {
                     name: "Local Hermes".to_string(),
                     base_url: "http://127.0.0.1:8642".to_string(),
                     api_key: "sk-local-secret".to_string(),
+                    bot_keys: Default::default(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: None,
                     transport: None,
@@ -332,6 +358,7 @@ mod tests {
                     name: "Remote Workstation".to_string(),
                     base_url: "http://127.0.0.1:18642".to_string(),
                     api_key: "sk-remote-secret".to_string(),
+                    bot_keys: Default::default(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: Some("ssh -N -L 18642:127.0.0.1:8642 user@remote-host".to_string()),
                     transport: None,
@@ -654,6 +681,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "sk-test".to_string(),
+            bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
             transport: None,
@@ -701,5 +729,30 @@ mod tests {
             assert!(err.starts_with("分身代号"), "{bad}: {err}");
         }
         assert_eq!(profile.base_url, "http://127.0.0.1:8642");
+    }
+
+    #[test]
+    fn bot_keys_are_private_and_only_override_the_named_scope() {
+        let raw = r#"active_profile="local"
+[[profiles]]
+id="local"
+name="test"
+base_url="https://example.org"
+api_key="node-secret"
+[profiles.bot_keys]
+coder="  bot-secret  "
+other=" "
+"#;
+        let cfg = parse_config(raw).unwrap();
+        let saved = toml::to_string(&cfg).unwrap();
+        let profile = &parse_config(&saved).unwrap().profiles[0];
+        assert_eq!(profile.scoped_to_bot(Some("coder")).unwrap().api_key, "bot-secret");
+        for id in ["default", "other", "missing"] {
+            assert_eq!(profile.scoped_to_bot(Some(id)).unwrap().api_key, "node-secret");
+        }
+        assert_eq!(profile.redact("node-secret bot-secret"), "[redacted] [redacted]");
+        assert!(!format!("{cfg:?}").contains("secret"));
+        assert!(!serde_json::to_string(&profile.to_public()).unwrap().contains("secret"));
+        assert!(!parse_config(&raw.replace("bot-secret", "bot-secret\n")).unwrap_err().contains("secret"));
     }
 }

@@ -24,7 +24,8 @@ export function forgetLegacyEffort(profileId: string, botId: string, id: string)
 
 export function useEffort(profileId: string, botId: string, id: string, model: string | null,
   paletteOpen: boolean, blocked: boolean, draft: ComposerDraft,
-  update: (change: (d: ComposerDraft) => ComposerDraft) => void) {
+  update: (change: (d: ComposerDraft) => ComposerDraft) => void,
+  onFailure: (profile: string, bot: string, message: string) => void) {
   const key = scopeKey(profileId, botId, id);
   const [revision, setRevision] = useState(0);
   const { reasoningEffort: saved, effortSource: source } = draft;
@@ -36,9 +37,13 @@ export function useEffort(profileId: string, botId: string, id: string, model: s
     let stale = false;
     invoke<Options>("reasoning_options", { profileId, botId, model })
       .then(options => { if (!stale) setResult({ query, options }); })
-      .catch(() => { if (!stale) setResult({ query, error: "无法核实模型能力" }); });
+      .catch(err => {
+        if (stale) return;
+        onFailure(profileId, botId, String(err));
+        setResult({ query, error: "无法核实模型能力" });
+      });
     return () => { stale = true; };
-  }, [query, needsCheck, profileId, botId, model]);
+  }, [query, needsCheck, profileId, botId, model, onFailure]);
   const data = result?.query === query ? result : undefined;
   const options = data?.options;
   const level = !blocked && saved && options && (!source ||

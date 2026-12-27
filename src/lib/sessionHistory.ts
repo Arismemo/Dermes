@@ -66,34 +66,42 @@ export function historyRows(
 }
 
 /** 只在本地已确认的对话尾部找到对应位置时补入远端增量。保留本地附件、轨迹及失败记录。 */
-export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem[]): ChatMessage[] {
+export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem[], appendOnly = false): ChatMessage[] {
   const remote = items.map((item, i): ChatMessage => ({
     id: "rm_" + i, role: item.role === "user" ? "user" : "assistant",
     content: item.content, status: "done", createdAt: item.createdAtMs, steer: item.steer,
   }));
   if (local.some(m => m.status === "streaming")) return local;
-  if (local.every(m => m.id.startsWith("rm_"))) return remote;
+  const matches = (a: ChatMessage, b: ChatMessage) =>
+    a.role === b.role && a.content.trim() === b.content.trim();
+  if (local.every(m => m.id.startsWith("rm_"))) {
+    if (!appendOnly) return remote;
+    if (remote.length <= local.length || !local.every((m, i) => matches(m, remote[i]))) return local;
+    return [...local, ...remote.slice(local.length)];
+  }
   let anchor = local.length - 1;
   while (anchor >= 0 && !(local[anchor].role === "assistant" && local[anchor].status === "done" && local[anchor].content.trim())) anchor--;
   if (anchor < 0) return local.length ? local : remote;
-  const matches = (a: ChatMessage, b: ChatMessage) =>
-    a.role === b.role && a.content.trim() === b.content.trim();
   const occurrence = local.slice(0, anchor + 1).filter(m => matches(m, local[anchor])).length;
   let n = 0;
-  const index = remote.findIndex(m => matches(m, local[anchor]) && ++n === occurrence);
+  const knownIndex = /^rm_(\d+)$/.exec(local[anchor].id);
+  const index = knownIndex && remote[+knownIndex[1]] && matches(remote[+knownIndex[1]], local[anchor])
+    ? +knownIndex[1] : remote.findIndex(m => matches(m, local[anchor]) && ++n === occurrence);
   if (index < 0) return local;
   // 有些网关把已处理的插话写在回答之后。只消耗这一轮已显示的相同插话，
   // 不按正文全局去重（用户可能有意重复发送）。
   const notes = (local[anchor].additions ?? []).filter(a => a.status === "accepted").map(a => a.text);
   const tail = local.slice(anchor + 1);
-  const extra = remote.slice(index + 1).filter((m, i) => {
+  let consumed = 0;
+  const extra = remote.slice(index + 1).filter(m => {
     if (!m.steer) notes.length = 0;
     const match = notes.indexOf(m.content.trim());
     if (match !== -1) {
       notes.splice(match, 1);
       return false;
     }
-    return !tail[i] || !matches(m, tail[i]);
+    if (tail[consumed] && matches(m, tail[consumed])) { consumed++; return false; }
+    return true;
   });
   return extra.length ? [...local, ...extra] : local;
 }

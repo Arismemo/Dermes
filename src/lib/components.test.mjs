@@ -559,7 +559,7 @@ test("圆桌发起器没打开时什么都不渲染，打开时列出全部分�
 test("二级栏始终可返回、可新建和进入主对话，失败与空结果分开", () => {
   const { SessionSidebar } = components("SessionSidebar.tsx");
   const html = extra => render(React.createElement(SessionSidebar, {
-    bot: "Coder", rows: [], main: { id: "m", title: "Bot Chat" }, activeId: "m", ...extra,
+    bot: "Coder", rows: [], entry: {status:"ok"}, main: { id: "m", title: "Bot Chat", messages: [] }, activeId: "m", ...extra,
   }));
   const empty = html({});
   assert.match(empty, /新建会话/);
@@ -568,10 +568,14 @@ test("二级栏始终可返回、可新建和进入主对话，失败与空结�
   assert.match(narrow, /返回全部/);
   assert.match(narrow, /收起会话栏/);
   assert.match(empty, /主对话 · Bot Chat/);
-  assert.match(empty, /暂无会话/);
-  assert.doesNotMatch(empty, /历史对话|lucide-pin/);
-  assert.match(html({ error: "401" }), /重试/);
-  assert.doesNotMatch(html({ error: "404" }), /暂无会话/);
+  assert.match(empty, /暂无历史对话/);
+  assert.doesNotMatch(empty, />历史对话<|lucide-pin/);
+  const denied = html({entry: {status:"unauthorized",error:"未获 API 授权"}, rows:[{id:"a",title:"old"}]});
+  assert.match(denied, /重试/);
+  assert.match(denied, /仅本地缓存/);
+  assert.doesNotMatch(denied, /暂无历史对话/);
+  assert.doesNotMatch(html({entry:{status:"unrouted",error:"404"}}), /暂无历史对话/);
+  assert.match(html({entry:{status:"ok",hasMore:true}}), /加载更多/);
   assert.match(html({ rows: [{ id: "a", source: "cron", readOnly: true, title: "任务" }] }), /自动任务/);
 });
 

@@ -370,7 +370,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
                 disabled={saving}
                 title={
                   editingId === "NEW"
-                    ? "新分身会沿用 default 的技能和模型密钥，可能要等一会儿"
+                    ? "优先使用 Hermes CLI 创建，API 授权请在 config.toml 中配置"
                     : undefined
                 }
                 className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium disabled:opacity-40"

@@ -14,6 +14,8 @@ interface SidebarProps {
   /** 正在生成的这一轮属于哪个专家分身，它的色点外面会有一圈呼吸环 */
   streamingBotId?: string | null;
   threads: ChatThread[];
+  footer?: React.ReactNode;
+  cached?: (thread: ChatThread) => boolean;
   /** 当前选中的对话。刚点开、历史还没读回来的服务端会话也要立刻高亮 */
   activeThreadId: string | null;
   onSelectThread: (id: string) => void;
@@ -29,7 +31,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   bots = [],
   activeBotId = "default",
   streamingBotId = null,
-  threads,
+  threads, footer, cached,
   activeThreadId,
   onSelectThread,
   onDeleteThread,
@@ -171,6 +173,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <Users className="w-3 h-3 shrink-0 text-zinc-600 dark:text-zinc-300" />
                 )}
                 <span className="truncate">{thread.title || "新对话"}</span>
+                {cached?.(thread) && <span className="shrink-0 text-[10px] opacity-60">仅本地缓存</span>}
                 {badge && (
                   <span className="text-[9px] px-1 py-0.2 rounded bg-black/[0.05] dark:bg-white/[0.08] text-zinc-600 dark:text-zinc-300 font-mono shrink-0">
                     {badge}
@@ -199,6 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           );
         })}
+        {footer}
       </div>
     </aside>
   );
