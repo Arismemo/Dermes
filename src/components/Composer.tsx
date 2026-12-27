@@ -1,12 +1,17 @@
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { ArrowUp, FileText, Folder, Square, X, Zap } from "lucide-react";
-import type { ComposerAttachment, SkillSummary } from "../types";
+import type {
+  BotSummary,
+  ComposerAttachment,
+  MentionCandidate,
+  SkillSummary,
+} from "../types";
 import { fileToAttachment, filesFromClipboard, isSvgFile } from "../lib/attachments";
 import {
   SlashCommand,
   SkillToken,
   completeSkill,
-  matchSkills,
+  matchMentions,
   parseSlashCommand,
   skillHintOf,
   skillTokenBefore,
@@ -25,6 +30,12 @@ export interface ComposerProps {
   canSteer: boolean;
   /** 服务端已安装的技能，敲 @ 时用来补全 */
   skills: SkillSummary[];
+  /** 当前节点上的专家分身。至少两个时敲 @ 才会把它们列进补全；不给就和以前一样只有技能 */
+  bots?: BotSummary[];
+  /** 当前对话发给哪个专家分身。它自己不出现在补全里 */
+  activeBotId?: string;
+  /** 当前对话是不是分身的永久主对话：在这里 /new 和 /reset 改发 /compact，不换会话 */
+  isCanonicalBotChat?: boolean;
   /** 当前对话的工作目录。没设置时界面上一片不留 */
   workingDir: string | null;
   /** 当前对话覆盖的模型。没覆盖时界面上一片不留 */
@@ -39,6 +50,10 @@ export interface ComposerProps {
   onNotify: (text: string) => void;
   onOpenCommandPalette: (query: string) => void;
   onOpenJobsSheet: () => void;
+  onOpenBotsSheet?: () => void;
+  onOpenRoundtable?: () => void;
+  /** 普通对话里的 /new：开一段新对话 */
+  onNewChat?: () => void;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
   onSetModelOverride: (id: string | null) => void;
@@ -56,6 +71,9 @@ export const Composer: React.FC<ComposerProps> = ({
   sendBlocked = false,
   canSteer,
   skills,
+  bots = [],
+  activeBotId = "default",
+  isCanonicalBotChat = false,
   workingDir,
   modelOverride,
   onSend,
@@ -64,6 +82,9 @@ export const Composer: React.FC<ComposerProps> = ({
   onNotify,
   onOpenCommandPalette,
   onOpenJobsSheet,
+  onOpenBotsSheet,
+  onOpenRoundtable,
+  onNewChat,
   onForkCurrentThread,
   onSetWorkingDir,
   onSetModelOverride,
@@ -72,9 +93,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   // 光标前那个还没写完的 @，以及浮层里高亮的是第几项
-  const [skill, setSkill] = useState<{ token: SkillToken; index: number } | null>(
-    null
-  );
+  const [mention, setMention] = useState<{
+    token: SkillToken;
+    index: number;
+  } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // 光标位置。方向键挪光标不改内容、不触发 onChange，所以另外记一份
   const caretRef = useRef(0);
@@ -82,13 +104,13 @@ export const Composer: React.FC<ComposerProps> = ({
   // 用户按 Esc 关掉过哪个 @ 的补全，在换到下一个 @ 之前不再弹
   const dismissedTokenRef = useRef<number | null>(null);
 
-  const skillToken = skill?.token ?? null;
-  const skillIndex = skill?.index ?? 0;
-  const matchedSkills = useMemo(
-    () => (skillToken ? matchSkills(skills, skillToken.query) : []),
-    [skillToken, skills]
+  const skillToken = mention?.token ?? null;
+  const skillIndex = mention?.index ?? 0;
+  const matchedMentions = useMemo(
+    () => (skillToken ? matchMentions(bots, activeBotId, skills, skillToken.query) : []),
+    [skillToken, skills, bots, activeBotId]
   );
-  const popoverOpen = matchedSkills.length > 0;
+  const popoverOpen = matchedMentions.length > 0;
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -119,7 +141,7 @@ export const Composer: React.FC<ComposerProps> = ({
         ? null
         : { token, index: 0 };
     // 还是同一个 @ 就保持原状，不然松开方向键时高亮会被重置
-    setSkill((prev) =>
+    setMention((prev) =>
       prev &&
       next &&
       prev.token.start === next.token.start &&
@@ -143,12 +165,12 @@ export const Composer: React.FC<ComposerProps> = ({
     trackSkillToken(el.value, caretRef.current);
   };
 
-  const applySkill = (skill: SkillSummary) => {
-    const next = completeSkill(input, caretRef.current, skill.name);
+  const applyMention = (candidate: MentionCandidate) => {
+    const next = completeSkill(input, caretRef.current, candidate.name);
     dismissedTokenRef.current = null;
     caretAfterRenderRef.current = next.caret;
     setInput(next.text);
-    setSkill(null);
+    setMention(null);
     textareaRef.current?.focus();
   };
 
@@ -210,6 +232,22 @@ export const Composer: React.FC<ComposerProps> = ({
       case "jobs":
         onOpenJobsSheet();
         break;
+      case "bots":
+        onOpenBotsSheet?.();
+        break;
+      case "group":
+        onOpenRoundtable?.();
+        break;
+      case "new-or-reset":
+        // 铁律 18：分身的永久 Bot Chat 不能换会话。在这里 /new 和 /reset 改发 /compact，
+        // 压缩上下文，长期合作记忆保留
+        if (isCanonicalBotChat) {
+          onSend("/compact", [], null);
+          onNotify("已在永久 Bot Chat 中转为 /compact 压缩上下文，长期合作记忆保留");
+        } else {
+          onNewChat?.();
+        }
+        break;
       case "model":
         onOpenCommandPalette("模型");
         break;
@@ -231,7 +269,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (command) {
       runCommand(command);
       setInput("");
-      setSkill(null);
+      setMention(null);
       return;
     }
     // 历史还没读回来：这会儿发出去，读回来的记录会把新消息盖掉。草稿和附件都留着，等一下再发
@@ -253,7 +291,7 @@ export const Composer: React.FC<ComposerProps> = ({
       if (canSteer) {
         onSteer(trimmed);
         setInput("");
-        setSkill(null);
+        setMention(null);
       } else {
         onNotify("当前节点不支持运行中插话，等这一轮结束后再发送");
       }
@@ -262,7 +300,7 @@ export const Composer: React.FC<ComposerProps> = ({
     onSend(trimmed, attachments, skillHintOf(trimmed, skills));
     setInput("");
     setAttachments([]);
-    setSkill(null);
+    setMention(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -275,11 +313,11 @@ export const Composer: React.FC<ComposerProps> = ({
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const step = e.key === "ArrowDown" ? 1 : -1;
-        setSkill((prev) =>
+        setMention((prev) =>
           prev
             ? {
                 ...prev,
-                index: (prev.index + step + matchedSkills.length) % matchedSkills.length,
+                index: (prev.index + step + matchedMentions.length) % matchedMentions.length,
               }
             : prev
         );
@@ -288,7 +326,7 @@ export const Composer: React.FC<ComposerProps> = ({
       // Enter / Tab 选中；Shift+Enter 照常换行
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
         e.preventDefault();
-        applySkill(matchedSkills[Math.min(skillIndex, matchedSkills.length - 1)]);
+        applyMention(matchedMentions[Math.min(skillIndex, matchedMentions.length - 1)]);
         return;
       }
       if (e.key === "Escape") {
@@ -296,7 +334,7 @@ export const Composer: React.FC<ComposerProps> = ({
         e.preventDefault();
         e.stopPropagation();
         dismissedTokenRef.current = skillToken?.start ?? null;
-        setSkill(null);
+        setMention(null);
         return;
       }
     }
@@ -454,9 +492,9 @@ export const Composer: React.FC<ComposerProps> = ({
           )}
 
           <SkillPopover
-            skills={matchedSkills}
+            candidates={matchedMentions}
             selectedIndex={skillIndex}
-            onSelect={applySkill}
+            onSelect={applyMention}
           />
         </div>
       </div>

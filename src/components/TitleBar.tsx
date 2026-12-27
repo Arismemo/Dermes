@@ -1,6 +1,7 @@
 import React from "react";
 import { PanelLeft, Plus, AlertCircle, ChevronDown } from "lucide-react";
-import { ConnectionStatus, ProfilePublic } from "../types";
+import { BotSummary, ConnectionStatus, ProfilePublic } from "../types";
+import { botAccentHex } from "../lib/bots";
 
 interface TitleBarProps {
   canShowSidebarToggle: boolean;
@@ -11,8 +12,13 @@ interface TitleBarProps {
   connection: ConnectionStatus | null;
   checkingHealth: boolean;
   hasActiveMessages: boolean;
+  /** 当前对话发给哪个专家分身 */
+  activeBot?: BotSummary;
+  /** 当前节点上一共有几位专家分身。至少两位时，顶栏才显示分身身份胶囊 */
+  totalBotsCount?: number;
   onNewChat: () => void;
   onOpenCommandPalette: () => void;
+  onOpenBotsSheet?: () => void;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -24,8 +30,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   connection,
   checkingHealth,
   hasActiveMessages,
+  activeBot,
+  totalBotsCount = 0,
   onNewChat,
   onOpenCommandPalette,
+  onOpenBotsSheet,
 }) => {
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) || profiles[0];
@@ -33,6 +42,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const hasConnectionError =
     !checkingHealth && connection !== null && !connection.ok;
   const hasMultipleProfiles = profiles.length >= 2;
+  // 只有一位 default 时不显示，顶栏和以前一模一样
+  const showBotCapsule = totalBotsCount >= 2 && Boolean(activeBot);
 
   return (
     <header
@@ -81,6 +92,22 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             <ChevronDown className="w-3 h-3 opacity-60" />
           </button>
         ) : null}
+
+        {/* 分身身份胶囊：一眼看出现在是在跟哪位专家说话，点一下进分身管理 */}
+        {showBotCapsule && activeBot && (
+          <button
+            type="button"
+            onClick={onOpenBotsSheet}
+            title={`${activeBot.name} (@${activeBot.id}) · 管理专家分身`}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: botAccentHex(activeBot.id) }}
+            />
+            <span className="max-w-[140px] truncate">{activeBot.name}</span>
+          </button>
+        )}
       </div>
 
       {/* 中部纯净拖拽区 */}

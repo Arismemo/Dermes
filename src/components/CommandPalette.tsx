@@ -3,6 +3,8 @@ import {
   Search,
   Plus,
   PanelLeft,
+  Bot,
+  Users,
   SlidersHorizontal,
   RefreshCw,
   Server,
@@ -14,12 +16,14 @@ import {
   FolderX,
 } from "lucide-react";
 import {
+  BotSummary,
   ChatThread,
   ConnectionStatus,
   ModelOption,
   ProfilePublic,
 } from "../types";
 import { parseSlashCommand } from "../lib/composerInput";
+import { botAccentHex, showBotRoster } from "../lib/bots";
 import { takeMatching } from "../lib/search";
 
 interface CommandPaletteProps {
@@ -40,8 +44,13 @@ interface CommandPaletteProps {
   jobsAvailable: boolean;
   /** 当前对话的工作目录，设置工作目录时显示出来作参照 */
   currentWorkingDir: string | null;
+  /** 当前节点上的专家分身。至少两个时才有圆桌和按分身跳转 */
+  bots?: BotSummary[];
   onNewChat: () => void;
   onOpenJobsSheet: () => void;
+  onOpenBotsSheet?: () => void;
+  onOpenRoundtable?: () => void;
+  onSelectBot?: (botId: string) => void;
   onToggleSidebarPin: () => void;
   onSelectProfile: (id: string) => void;
   onSelectModelOverride: (id: string | null) => void;
@@ -80,8 +89,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   canFork,
   jobsAvailable,
   currentWorkingDir,
+  bots = [],
   onNewChat,
   onOpenJobsSheet,
+  onOpenBotsSheet,
+  onOpenRoundtable,
+  onSelectBot,
   onToggleSidebarPin,
   onSelectProfile,
   onSelectModelOverride,
@@ -91,7 +104,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onRefreshHealth,
   onOpenConfig,
 }) => {
-  const [query, setQuery] = useState("");
+  // 初值直接取预填的搜索词：面板第一次渲染时列的就是这条命令要的东西
+  const [query, setQuery] = useState(initialQuery);
   // root 是命令与搜索；cwd 是在输入工作目录路径
   const [mode, setMode] = useState<"root" | "cwd">("root");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -175,6 +189,57 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: <FolderOpen className="w-4 h-4" />,
       run: enterCwdMode,
     };
+    const newChatAction: PaletteAction = {
+      id: "new-chat",
+      label: "新建对话",
+      hint: "⌘N",
+      icon: <Plus className="w-4 h-4" />,
+      run: () => {
+        onNewChat();
+        onClose();
+      },
+    };
+    const botsAction: PaletteAction = {
+      id: "open-bots",
+      label: "专家分身管理 (Hermes Bots)...",
+      hint: "/bots",
+      icon: <Bot className="w-4 h-4" />,
+      run: () => {
+        onClose();
+        onOpenBotsSheet?.();
+      },
+    };
+    const roundtableAction: PaletteAction = {
+      id: "open-roundtable",
+      label: "发起多专家圆桌讨论 (Roundtable)...",
+      hint: "/group",
+      icon: <Users className="w-4 h-4" />,
+      run: () => {
+        onClose();
+        onOpenRoundtable?.();
+      },
+    };
+    // 圆桌和按分身跳转只在节点上有两位以上分身时出现
+    const hasRoster = showBotRoster(bots);
+    const botActions: PaletteAction[] = hasRoster
+      ? bots.map((bot) => ({
+          id: `bot-${bot.id}`,
+          label: `切换至专家：${bot.name} (@${bot.id})`,
+          hint: "Bot Chat",
+          icon: (
+            <span className="w-4 h-4 flex items-center justify-center">
+              <span
+                className="w-2 h-2 rounded-full"
+                style={{ backgroundColor: botAccentHex(bot.id) }}
+              />
+            </span>
+          ),
+          run: () => {
+            onClose();
+            onSelectBot?.(bot.id);
+          },
+        }))
+      : [];
     const forkAction: PaletteAction = {
       id: "fork",
       label: "复制会话分支 (Fork)",
@@ -188,6 +253,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     // 搜索框里敲的是斜杠命令：只列这条命令要的东西
     if (slashKind === "jobs") return [jobsAction];
+    if (slashKind === "bots") return [botsAction];
+    // 只有一位分身时开不了圆桌：先去建分身
+    if (slashKind === "group") return hasRoster ? [roundtableAction] : [botsAction];
+    if (slashKind === "new-or-reset") return [newChatAction];
     if (slashKind === "fork") return [forkAction];
     if (slashKind === "model") {
       return [
@@ -225,17 +294,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     const baseList: PaletteAction[] = [
-      {
-        id: "new-chat",
-        label: "新建对话",
-        hint: "⌘N",
-        icon: <Plus className="w-4 h-4" />,
-        run: () => {
-          onNewChat();
-          onClose();
-        },
-      },
+      newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
+      botsAction,
+      ...(hasRoster ? [roundtableAction] : []),
       cwdAction,
       {
         id: "toggle-sidebar",
@@ -294,6 +356,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             },
           ]
         : []),
+      ...botActions,
     ];
 
     return [
@@ -315,8 +378,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     activeProfileId,
     models,
     threads,
+    bots,
     onNewChat,
     onOpenJobsSheet,
+    onOpenBotsSheet,
+    onOpenRoundtable,
+    onSelectBot,
     onToggleSidebarPin,
     onSelectProfile,
     onSelectModelOverride,

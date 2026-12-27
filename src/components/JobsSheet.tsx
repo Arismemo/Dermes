@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   Clock,
@@ -10,9 +10,19 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import { CronJobItem } from "../types";
+import { BotSummary, CronJobItem } from "../types";
+import {
+  botAccentHex,
+  formatBotJobName,
+  jobBotId,
+  parseJobBotTag,
+  showBotRoster,
+} from "../lib/bots";
 
 type JobAction = "run" | "pause" | "resume" | "delete";
+
+/** 任务列表看哪个分身的。“all”是把各分身的任务表合在一起看 */
+type BotFilter = "all" | string;
 
 interface JobsSheetProps {
   open: boolean;
@@ -23,12 +33,21 @@ interface JobsSheetProps {
    * 焦点不在面板里时（比如刚点过按钮）也照样生效。
    */
   escapeGuardRef: React.MutableRefObject<() => boolean>;
+  /** 当前节点上的专家分身。至少两个时，面板顶部才出现分身过滤条 */
+  bots?: BotSummary[];
+  /** 打开面板时所在的专家分身：不是 default 就先看它自己的任务 */
+  defaultBotId?: string;
 }
+
+/** 没有任务表归属的旧数据按 default 算 */
+const storeOf = (job: CronJobItem) => job.botId ?? "default";
 
 export const JobsSheet: React.FC<JobsSheetProps> = ({
   open,
   onClose,
   escapeGuardRef,
+  bots = [],
+  defaultBotId = "default",
 }) => {
   const [jobs, setJobs] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -36,17 +55,61 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
   const [creating, setCreating] = useState(false);
   // 删除不可撤销：第一下只是把它变成"确认删除"，再点一下才真删
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [botFilter, setBotFilterState] = useState<BotFilter>("all");
 
   const [schedule, setSchedule] = useState("0 9 * * *");
   const [prompt, setPrompt] = useState("");
 
+  // 读列表时要用当下最新的过滤条件和分身表，所以各留一份 ref
+  const botFilterRef = useRef<BotFilter>("all");
+  const botsRef = useRef(bots);
+  botsRef.current = bots;
+  const setBotFilter = (next: BotFilter) => {
+    botFilterRef.current = next;
+    setBotFilterState(next);
+  };
+
+  const showFilters = showBotRoster(bots);
+
   const loadJobs = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const filter = botFilterRef.current;
+    const currentBots = botsRef.current;
     try {
-      const list = await invoke<CronJobItem[]>("fetch_jobs");
+      let list: CronJobItem[];
+      if (filter === "all") {
+        // “全部”是 default 的任务表加上每位分身自己的，合成一份。
+        // 某一位读不到（比如它没有自己的网关密钥）不影响其余的
+        const others = showBotRoster(currentBots)
+          ? currentBots.filter((bot) => !bot.isDefault)
+          : [];
+        const [own, ...rest] = await Promise.all([
+          invoke<CronJobItem[]>("fetch_jobs"),
+          ...others.map((bot) =>
+            invoke<CronJobItem[]>("fetch_jobs", { botId: bot.id }).catch(
+              () => [] as CronJobItem[]
+            )
+          ),
+        ]);
+        list = [
+          ...own,
+          ...rest.flatMap((items, index) =>
+            items.map((item) => ({ ...item, botId: others[index].id }))
+          ),
+        ];
+      } else if (filter === "default") {
+        list = await invoke<CronJobItem[]>("fetch_jobs");
+      } else {
+        list = (await invoke<CronJobItem[]>("fetch_jobs", { botId: filter })).map(
+          (item) => ({ ...item, botId: filter })
+        );
+      }
+      // 读取期间用户又换了过滤条件：这份结果已经过时，不留下
+      if (botFilterRef.current !== filter) return;
       setJobs(list);
     } catch (err) {
+      if (botFilterRef.current !== filter) return;
       setError(String(err));
     } finally {
       setLoading(false);
@@ -55,10 +118,12 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
 
   useEffect(() => {
     setConfirmDeleteId(null);
-    if (open) {
-      loadJobs();
-    }
-  }, [open, loadJobs]);
+    if (!open) return;
+    // 每次打开都回到当前所在的分身：不在 default 名下就先看它自己的任务
+    const current = botsRef.current.find((bot) => bot.id === defaultBotId);
+    setBotFilter(current && !current.isDefault ? current.id : "all");
+    void loadJobs();
+  }, [open, loadJobs, defaultBotId]);
 
   // 新建栏、确认删除要先于面板本身收起：按 Esc 时先收起它们，不关整个面板
   useEffect(() => {
@@ -72,15 +137,21 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
 
   if (!open) return null;
 
+  // 新建的任务落在过滤条选中的那位分身的任务表里；“全部”和 default 都是 default 的
+  const targetBot =
+    botFilter !== "all" && botFilter !== "default" ? botFilter : null;
+  const targetName = bots.find((bot) => bot.id === targetBot)?.name;
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!schedule.trim() || !prompt.trim()) return;
     setLoading(true);
     try {
       await invoke("create_cron_job", {
-        name: prompt.trim().slice(0, 28),
+        name: formatBotJobName(targetBot, prompt.trim().slice(0, 28)),
         schedule: schedule.trim(),
         prompt: prompt.trim(),
+        botId: targetBot,
       });
       setPrompt("");
       setCreating(false);
@@ -91,22 +162,28 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
     }
   };
 
-  const handleAction = async (jobId: string, action: JobAction) => {
+  const handleAction = async (job: CronJobItem, action: JobAction) => {
     try {
-      await invoke("control_cron_job", { jobId, action });
+      // 暂停、恢复、删除都要回到这条任务所在的那个分身的任务表里去做
+      const owner = storeOf(job);
+      await invoke("control_cron_job", {
+        jobId: job.id,
+        action,
+        botId: owner === "default" ? null : owner,
+      });
       await loadJobs();
     } catch (err) {
       setError(String(err));
     }
   };
 
-  const handleDelete = (jobId: string) => {
-    if (confirmDeleteId !== jobId) {
-      setConfirmDeleteId(jobId);
+  const handleDelete = (job: CronJobItem) => {
+    if (confirmDeleteId !== job.id) {
+      setConfirmDeleteId(job.id);
       return;
     }
     setConfirmDeleteId(null);
-    void handleAction(jobId, "delete");
+    void handleAction(job, "delete");
   };
 
   // 取列表失败的原因写在上方那行里（比如节点没有定时任务接口），这里不重复一遍
@@ -114,7 +191,16 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
     ? "正在读取定时任务..."
     : error
       ? "没有取到定时任务列表"
-      : "暂无后台定时任务";
+      : botFilter === "all"
+        ? "暂无后台定时任务"
+        : `${bots.find((bot) => bot.id === botFilter)?.name ?? "@" + botFilter} 名下没有定时任务`;
+
+  const filterChip = (selected: boolean) =>
+    `shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs transition-colors ${
+      selected
+        ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+        : "text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 bg-black/[0.04] dark:bg-white/[0.06]"
+    }`;
 
   return (
     <div
@@ -159,6 +245,34 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
           </div>
         </div>
 
+        {/* 分身过滤条：定时任务按分身各存各的，选一位只看它名下的 */}
+        {showFilters && (
+          <div className="flex items-center gap-1 px-4 py-2 overflow-x-auto border-b border-black/[0.06] dark:border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setBotFilter("all")}
+              className={filterChip(botFilter === "all")}
+            >
+              全部
+            </button>
+            {bots.map((bot) => (
+              <button
+                key={bot.id}
+                type="button"
+                onClick={() => setBotFilter(bot.id)}
+                title={`@${bot.id}`}
+                className={filterChip(botFilter === bot.id)}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: botAccentHex(bot.id) }}
+                />
+                <span className="max-w-[96px] truncate">{bot.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {creating && (
           <form
             onSubmit={handleCreate}
@@ -176,7 +290,11 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
                 type="text"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="要让 Hermes 定时执行的指令..."
+                placeholder={
+                  targetName
+                    ? `要让 @${targetName} 定时执行的指令...`
+                    : "要让 Hermes 定时执行的指令..."
+                }
                 className="flex-1 px-2.5 py-1.5 rounded-lg border border-black/[0.1] dark:border-white/[0.12] bg-white dark:bg-zinc-900 text-xs focus:outline-none"
               />
               <button
@@ -203,7 +321,7 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
           ) : (
             jobs.map((job) => (
               <JobRow
-                key={job.id}
+                key={`${storeOf(job)}:${job.id}`}
                 job={job}
                 confirming={confirmDeleteId === job.id}
                 onAction={handleAction}
@@ -221,8 +339,8 @@ interface JobRowProps {
   job: CronJobItem;
   /** 这一条正等着再点一下确认删除 */
   confirming: boolean;
-  onAction: (jobId: string, action: JobAction) => void;
-  onDelete: (jobId: string) => void;
+  onAction: (job: CronJobItem, action: JobAction) => void;
+  onDelete: (job: CronJobItem) => void;
 }
 
 /** 列表里的一条定时任务 */
@@ -231,62 +349,81 @@ export const JobRow: React.FC<JobRowProps> = ({
   confirming,
   onAction,
   onDelete,
-}) => (
-  <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04] text-xs">
-    <div className="min-w-0">
-      <div className="flex items-center gap-2">
-        <span
-          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-            job.paused ? "bg-zinc-400" : "bg-emerald-500"
-          }`}
-        />
-        <span className="font-medium text-zinc-800 dark:text-zinc-100 truncate">
-          {job.name}
-        </span>
-        <span className="font-mono text-[11px] text-zinc-400 shrink-0">
-          {job.schedule}
-        </span>
+}) => {
+  // 名字前面带着 [bot:<id>] 的，标题只显示后面的正事，前缀换成一个小标记
+  const taggedFor = parseJobBotTag(job.name).botId;
+  const { cleanName } = parseJobBotTag(job.name);
+  // 标记显示这条任务是给谁建的：先看名字里的前缀，再看它存在谁的任务表里
+  const shownBot = taggedFor ?? jobBotId(job);
+  return (
+    <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04] text-xs">
+      <div className="min-w-0">
+        <div className="flex items-center gap-2">
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              job.paused ? "bg-zinc-400" : "bg-emerald-500"
+            }`}
+          />
+          <span className="font-medium text-zinc-800 dark:text-zinc-100 truncate">
+            {cleanName}
+          </span>
+          {shownBot !== "default" && (
+            <span
+              title={
+                taggedFor
+                  ? `为 @${taggedFor} 建的任务`
+                  : `这条任务存在 @${shownBot} 的任务表里`
+              }
+              className="font-mono text-[10px] px-1 py-0.2 rounded bg-black/[0.05] dark:bg-white/[0.08] text-zinc-400 shrink-0"
+            >
+              @{shownBot}
+            </span>
+          )}
+          <span className="font-mono text-[11px] text-zinc-400 shrink-0">
+            {job.schedule}
+          </span>
+        </div>
+        <div className="text-[11px] text-zinc-400 truncate mt-0.5 pl-3.5">
+          {job.prompt}
+        </div>
       </div>
-      <div className="text-[11px] text-zinc-400 truncate mt-0.5 pl-3.5">
-        {job.prompt}
-      </div>
-    </div>
 
-    <div className="flex items-center gap-1 shrink-0">
-      <button
-        type="button"
-        onClick={() => onAction(job.id, "run")}
-        title="立即触发一次"
-        className="p-1.5 rounded-md text-zinc-500 hover:text-emerald-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-      >
-        <Play className="w-3.5 h-3.5" />
-      </button>
-      <button
-        type="button"
-        onClick={() => onAction(job.id, job.paused ? "resume" : "pause")}
-        title={job.paused ? "恢复任务" : "暂停任务"}
-        className="p-1.5 rounded-md text-zinc-500 hover:text-amber-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-      >
-        {job.paused ? (
-          // 已经暂停的任务，这个按钮按下去是恢复：和运行中的"暂停"用不同的图标
-          <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
-        ) : (
-          <Pause className="w-3.5 h-3.5" />
-        )}
-      </button>
-      <button
-        type="button"
-        onClick={() => onDelete(job.id)}
-        title={confirming ? "再点一下确认删除" : "删除任务"}
-        className={`p-1.5 rounded-md transition-colors ${
-          confirming
-            ? "text-rose-600 dark:text-rose-400 bg-rose-500/10"
-            : "text-zinc-400 hover:text-rose-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-        }`}
-      >
-        <Trash2 className="w-3.5 h-3.5" />
-        {confirming && <span className="ml-1 text-[11px]">确认删除</span>}
-      </button>
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => onAction(job, "run")}
+          title="立即触发一次"
+          className="p-1.5 rounded-md text-zinc-500 hover:text-emerald-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+        >
+          <Play className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onAction(job, job.paused ? "resume" : "pause")}
+          title={job.paused ? "恢复任务" : "暂停任务"}
+          className="p-1.5 rounded-md text-zinc-500 hover:text-amber-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+        >
+          {job.paused ? (
+            // 已经暂停的任务，这个按钮按下去是恢复：和运行中的"暂停"用不同的图标
+            <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
+          ) : (
+            <Pause className="w-3.5 h-3.5" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => onDelete(job)}
+          title={confirming ? "再点一下确认删除" : "删除任务"}
+          className={`p-1.5 rounded-md transition-colors ${
+            confirming
+              ? "text-rose-600 dark:text-rose-400 bg-rose-500/10"
+              : "text-zinc-400 hover:text-rose-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+          }`}
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          {confirming && <span className="ml-1 text-[11px]">确认删除</span>}
+        </button>
+      </div>
     </div>
-  </div>
-);
+  );
+};
