@@ -13,7 +13,7 @@ export function estimate(messages: ChatMessage[]): Breakdown {
   let used = null;
   let history = 0, tools = 0;
   for (const message of messages) {
-    const input = message.usage?.inputTokens;
+    const input = message.usage?.sessionTotal ? undefined : message.usage?.inputTokens;
     if (input && Number.isSafeInteger(input) && input > 0) used = input;
     history += message.content.length;
     for (const note of message.additions ?? []) history += note.text.length;

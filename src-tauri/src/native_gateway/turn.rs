@@ -591,6 +591,7 @@ impl NativeGatewayTransport {
 
 #[derive(Default)]
 struct Projection {
+    session_usage: Option<StreamEvent>,
     segment: String,
     reasoning: String,
     closed_segment: Option<u64>,
@@ -703,6 +704,11 @@ impl Projection {
                     });
                 }
             }
+            "session.usage" => {
+                if let Some(usage) = session_usage(p.get("usage").unwrap_or(p)) {
+                    self.session_usage = Some(usage);
+                }
+            }
             "status.update" => {
                 let running = p["kind"] == "compacting";
                 if running
@@ -760,9 +766,60 @@ impl Projection {
                 events.push(StreamEvent::ReasoningDelta { delta: text.into() });
             }
         }
-        if let Some(usage) = hermes::usage_event(p) {
+        if let Some(usage) = session_usage(&p["usage"])
+            .or_else(|| session_usage(&p["response"]["usage"]))
+            .or_else(|| self.session_usage.clone())
+        {
             events.push(usage);
         }
         Ok(events)
+    }
+}
+
+// Hermes 1.1.1 returns cumulative counters in message.complete.usage.
+// A session.usage frame may precede it, but isn't guaranteed in safe mode.
+fn session_usage(p: &Value) -> Option<StreamEvent> {
+    let pick = |keys: &[&str]| keys.iter().find_map(|key| p.get(*key))?.as_u64();
+    let input_tokens = pick(&["input", "prompt", "input_tokens", "prompt_tokens"])?;
+    let output_tokens = pick(&["output", "completion", "output_tokens", "completion_tokens"])?;
+    let sum = input_tokens.checked_add(output_tokens)?;
+    let total_tokens = match p.get("total").or_else(|| p.get("total_tokens")) {
+        Some(total) => total.as_u64()?,
+        None => sum,
+    };
+    (sum > 0 && sum.max(total_tokens) <= (1 << 53) - 1).then_some(StreamEvent::SessionUsage {
+        input_tokens,
+        output_tokens,
+        total_tokens,
+    })
+}
+
+#[test]
+fn shared_usage_is_cumulative_and_projected_once() {
+    let mut projection = Projection::default();
+    let flat = json!({"input_tokens": 3, "output_tokens": 2});
+    assert!(projection
+        .project("session.usage", &flat)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        projection.finish(&json!({})).unwrap(),
+        vec![session_usage(&flat).unwrap()]
+    );
+    let complete = json!({"usage": {"input": 544, "output": 13, "total": 557}});
+    assert_eq!(
+        projection.finish(&complete).unwrap(),
+        vec![StreamEvent::SessionUsage {
+            input_tokens: 544,
+            output_tokens: 13,
+            total_tokens: 557,
+        }]
+    );
+    assert_eq!(
+        session_usage(&json!({"prompt":3,"completion":2})),
+        session_usage(&flat)
+    );
+    for input in [json!(null), json!(-1), json!(u64::MAX), json!(1_u64 << 53)] {
+        assert!(session_usage(&json!({"input":input,"output":1})).is_none());
     }
 }

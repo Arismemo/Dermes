@@ -40,3 +40,7 @@ M11 基线为 `93dee751510c3c7696c79b4b5a68b75b7df53a67`。沿用 M8、M9、M10 
 复现时将 HOME、HERMES_HOME、XDG_CONFIG_HOME 指向隔离目录。TMPDIR 使用工作树内新建的私有临时目录，路径不含 target 或 fixture。单独提供 Cargo 依赖缓存、Chrome、Playwright 和 PyYAML。依次运行 cargo check --all-targets、cargo test、npm test、npx tsc --noEmit、npm run build、tests 下全部浏览器脚本、skills_ssh.py、模拟网关与差异检查。DERMES_SCREENSHOTS 指向独立目录。按仓库发布工作流传入临时 ad-hoc 签名参数生成本地 app 与 dmg。
 
 安装版另行核对版本、签名提示、真实节点和分身切换、授权续聊、压缩前后代次、下载授权及 Finder。真实收发与回滚只在另行授权的测试会话和可丢弃工作区进行。隔离测试不证明真实网络、模型、远端主机、持续帧率或安装后权限。
+
+### 安装版联调补充
+
+Hermes 1.1.1 共享网关的 `message.complete.usage` 可直接给出 `input/output/total`，零工具会话未必另发 `session.usage`。这是会话累计计数，轨迹和 Markdown 均标注范围。若同轮先收到单独的用量帧，则仅在完成帧缺少有效计数时采用它。累计值不充当本地估算中的最近输入或当前上下文占用。API 继续使用原有的逐轮用量。

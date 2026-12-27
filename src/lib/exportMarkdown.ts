@@ -54,7 +54,7 @@ export function serializeThreadToMarkdown(thread: ChatThread, exportedAt = new D
     for (const t of m.toolCalls ?? []) trace.push("- 工具 " + label(t.name) + (t.status === "done" ? " · 已结束" : " · 未确认结束"));
     m.subagents?.forEach((s, i) => trace.push("- 子代理 #" + (i + 1) + " · " + label(s.title) + " · " +
       (active(s) && m.status !== "streaming" ? "已停止跟踪" : statusLabel[s.status])));
-    if (m.usage) trace.push("Tokens · " + m.usage.inputTokens + " in · " + m.usage.outputTokens + " out");
+    if (m.usage) trace.push("Tokens · " + m.usage.inputTokens + " in · " + m.usage.outputTokens + " out" + (m.usage.sessionTotal ? "（会话累计）" : ""));
     if (trace.length) out.push("<details><summary>执行轨迹</summary>", ...trace, "</details>");
     const notes: Addition[] = m.additions ?? m.steeredNotes?.map(text => ({ id: "", status: "accepted" as const, text })) ?? [];
     // Redact before splitting. An addition can land halfway through a private key.

@@ -186,6 +186,7 @@ export interface PendingApproval {
 }
 
 export interface TokenUsage {
+  sessionTotal?: boolean;
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
@@ -242,7 +243,7 @@ export type StreamEvent =
     }
   | { type: "approval_resolved"; approvalId: string; choice: string }
   | {
-      type: "usage";
+      type: "usage" | "session_usage";
       inputTokens: number;
       outputTokens: number;
       totalTokens: number;

@@ -280,7 +280,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
           {usage && (
             <button type="button" disabled={!onOpenContext} title="查看当前会话上下文构成" onClick={onOpenContext}
               className="pt-0.5 font-mono text-[10.5px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200">
-              Tokens: {usage.inputTokens} in · {usage.outputTokens} out
+              Tokens: {usage.inputTokens} in · {usage.outputTokens} out{usage.sessionTotal && "（会话累计）"}
             </button>
           )}
         </div>

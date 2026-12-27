@@ -1437,11 +1437,13 @@ export const App: React.FC = () => {
           );
           break;
         }
+        case "session_usage":
         case "usage": {
           setThreads((prev) =>
             patchMessage(prev, (message) => ({
               ...message,
               usage: {
+                sessionTotal: ev.type === "session_usage",
                 inputTokens: ev.inputTokens,
                 outputTokens: ev.outputTokens,
                 totalTokens: ev.totalTokens,
