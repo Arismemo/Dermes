@@ -2,11 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   completeSkill,
+  matchMentions,
   matchSkills,
   parseSlashCommand,
   skillHintOf,
   skillTokenBefore,
 } from "./composerInput.ts";
+import { botAccentHex } from "./bots.ts";
 
 const skills = [
   { name: "pdf", description: "Extract text and tables from PDF files", category: "document" },
@@ -68,4 +70,80 @@ test("斜杠命令只认这几个，其余以 / 开头的内容当普通消息",
   assert.equal(parseSlashCommand("/usr/bin/env 是这个路径"), null);
   assert.equal(parseSlashCommand("/cwdx /tmp"), null);
   assert.equal(parseSlashCommand("普通消息"), null);
+});
+
+test("专家分身管理与圆桌各有斜杠命令，/new 与 /reset 归成一种", () => {
+  assert.deepEqual(parseSlashCommand("/bots"), { kind: "bots" });
+  assert.deepEqual(parseSlashCommand("/bot"), { kind: "bots" });
+  assert.deepEqual(parseSlashCommand("/AGENTS"), { kind: "bots" });
+  assert.deepEqual(parseSlashCommand("/group"), { kind: "group" });
+  assert.deepEqual(parseSlashCommand("/roundtable"), { kind: "group" });
+  assert.deepEqual(parseSlashCommand(" /New "), { kind: "new-or-reset" });
+  assert.deepEqual(parseSlashCommand("/reset"), { kind: "new-or-reset" });
+  // 后面还带着别的词的是普通消息，比如在问一个以 /new 开头的东西
+  assert.equal(parseSlashCommand("/new-api 的用法"), null);
+  assert.equal(parseSlashCommand("/reset password"), null);
+  assert.equal(parseSlashCommand("/botsman"), null);
+});
+
+const bots = [
+  { id: "default", name: "Hermes", description: "默认主控 Agent", isDefault: true, hasSoul: true, busy: false },
+  { id: "coder", name: "Rust 架构师", description: "负责并发安全审计", isDefault: false, hasSoul: true, busy: false },
+  { id: "reviewer", name: "挑刺员", description: "负责找反例", isDefault: false, hasSoul: true, busy: false },
+];
+
+test("敲 @ 时先列专家分身，再列技能；只有一个分身时不列分身", () => {
+  // 节点上只有 default：和没有分身功能时完全一样，只有技能
+  const onlyDefault = matchMentions([bots[0]], "default", skills, "");
+  assert.deepEqual(
+    onlyDefault.map((c) => c.kind),
+    ["skill", "skill", "skill", "skill", "skill"]
+  );
+  // 只有一个分身时，哪怕当前不在它那儿，也不把它列成候选
+  assert.deepEqual(matchMentions([bots[0]], "ghost", skills, "").map((c) => c.kind), ["skill", "skill", "skill", "skill", "skill"]);
+
+  // 在 default 的对话里敲 @：其他分身排在技能前面，自己不列
+  const mixed = matchMentions(bots, "default", skills, "");
+  assert.deepEqual(
+    mixed.map((c) => `${c.kind}:${c.name}`),
+    [
+      "bot:coder",
+      "bot:reviewer",
+      "skill:pdf",
+      "skill:pdf-tools",
+      "skill:web-research",
+      "skill:vercel-deploy",
+      "skill:xlsx",
+    ]
+  );
+  assert.equal(mixed[0].label, "Rust 架构师");
+  assert.equal(mixed[0].accentHex, botAccentHex("coder"));
+  assert.equal(mixed[0].description, "负责并发安全审计");
+  // 技能候选不带色点
+  assert.equal(mixed[2].accentHex, undefined);
+
+  // 按代号、名字、简介都能搜到分身；在 coder 自己的对话里不列 coder
+  assert.deepEqual(matchMentions(bots, "coder", skills, "rev").map((c) => c.name), ["reviewer"]);
+  assert.deepEqual(matchMentions(bots, "coder", skills, "挑刺").map((c) => c.name), ["reviewer"]);
+  assert.deepEqual(matchMentions(bots, "default", skills, "并发").map((c) => c.name), ["coder"]);
+  // 分身和技能一起匹配
+  assert.deepEqual(matchMentions(bots, "default", skills, "re").map((c) => c.name), ["reviewer", "pdf-tools", "web-research", "xlsx"]);
+});
+
+test("分身再多，@ 浮层里也给技能留位置", () => {
+  const many = Array.from({ length: 8 }, (_, i) => ({
+    id: `bot${i}`,
+    name: `分身${i}`,
+    description: "",
+    isDefault: false,
+    hasSoul: true,
+    busy: false,
+  }));
+  const list = matchMentions([bots[0], ...many], "default", skills, "");
+  // 分身最多占 5 个位置，技能至少 3 个，总数不超过上限
+  assert.equal(list.filter((c) => c.kind === "bot").length, 5);
+  assert.deepEqual(list.filter((c) => c.kind === "skill").map((c) => c.name), ["pdf", "pdf-tools", "web-research"]);
+  assert.equal(list.length, 8);
+  // 没有简介的分身给一句兜底说明
+  assert.equal(list[0].description, "专家分身");
 });

@@ -28,10 +28,57 @@ export interface ConnectionStatus {
   capabilities?: NodeCapabilities;
 }
 
+/**
+ * 节点上的一位专家分身（Hermes Profile）。`id` 是代号，同时也是 `/p/<id>/` 路由里的那一段；
+ * `default` 是主分身。
+ */
+export interface BotSummary {
+  id: string;
+  name: string;
+  description: string;
+  model?: string | null;
+  isDefault: boolean;
+  hasSoul: boolean;
+  busy: boolean;
+}
+
+export interface BotsWorkspaceState {
+  bots: BotSummary[];
+  /** 当前节点是不是本机直连的网关：只有这种节点能在这里建分身、改 SOUL.md */
+  isLocalGateway: boolean;
+  /** 网关有没有在按 `/p/<分身>/` 路由各分身 */
+  multiplexEnabled: boolean;
+}
+
+export interface CreateBotInput {
+  id: string;
+  name: string;
+  description: string;
+  model: string | null;
+  soul: string;
+}
+
+export interface UpdateBotInput {
+  id: string;
+  name: string;
+  description: string;
+  model: string | null;
+  soul: string;
+}
+
 export interface SkillSummary {
   name: string;
   description: string;
   category: string;
+}
+
+/** 输入框里敲 @ 时列出的候选项：专家分身或者技能 */
+export interface MentionCandidate {
+  kind: "bot" | "skill";
+  name: string;
+  label: string;
+  description: string;
+  accentHex?: string;
 }
 
 export interface ModelOption {
@@ -69,6 +116,11 @@ export interface CronJobItem {
   prompt: string;
   paused: boolean;
   lastRunAt?: string | null;
+  /**
+   * 这条任务存在哪个分身的任务表里（合并各分身的列表时由前端记下）。
+   * 暂停、恢复、删除要回到同一个分身下去做。
+   */
+  botId?: string | null;
 }
 
 export interface ComposerAttachment {
@@ -150,6 +202,9 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  /** 多专家圆桌里，这条回答出自哪位专家分身 */
+  authorBotId?: string;
+  authorBotName?: string;
   images?: string[];
   attachedFiles?: string[];
   steeredNotes?: string[];
@@ -170,6 +225,12 @@ export interface ChatThread {
   id: string;
   title: string;
   profileId: string;
+  /** 这段对话发给哪个专家分身（缺省为 "default"）。`profileId` 指的是机器连接，两者不是一回事 */
+  botId?: string;
+  /** 该分身唯一的置顶永久对话（Canonical "Bot Chat"） */
+  isCanonicalBotChat?: boolean;
+  /** 多专家圆桌：参与讨论的 2 到 4 位分身 */
+  participantBotIds?: string[];
   sessionKey: string;
   remoteSessionId?: string | null;
   /**
