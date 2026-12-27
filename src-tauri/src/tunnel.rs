@@ -1,4 +1,10 @@
 //! SSH 端口转发子进程的守护与本地转发端口的探活。
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::process::Stdio;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -214,6 +220,167 @@ fn parse_ssh_args(ssh_cmd: &str) -> Vec<String> {
         None => {}
     }
     out
+}
+
+/// 同一 SSH 目标的远端 CLI 和独占 WS 端口转发。不能把 API 的 -N/-L、后台运行、
+/// 终端分配或用户命令带入这两次调用。无法可靠拆出唯一目标时拒绝。
+pub(crate) struct GatewaySsh {
+    program: PathBuf,
+    options: Vec<String>,
+    host: String,
+}
+
+impl TunnelManager {
+    pub(crate) fn gateway_ssh(&self, command: &str) -> Result<GatewaySsh, &'static str> {
+        const INVALID: &str = "无法确认网关 SSH 参数或目标主机";
+        let mut args = parse_ssh_args(command);
+        let host = args.pop().ok_or(INVALID)?;
+        if args.len() < SSH_STABILITY_ARGS.len()
+            || host.starts_with('-')
+            || host.is_empty()
+            || host.contains(char::is_whitespace)
+            || host.contains(char::is_control)
+        {
+            return Err(INVALID);
+        }
+        let mut options = args.drain(..SSH_STABILITY_ARGS.len()).collect::<Vec<_>>();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            if matches!(
+                arg.as_str(),
+                "-N" | "-n" | "-T" | "-f" | "-NT" | "-TN" | "-fN" | "-Nf"
+            ) {
+                continue;
+            }
+            if matches!(arg.as_str(), "-4" | "-6" | "-C" | "-q" | "-A" | "-a") {
+                options.push(arg);
+                continue;
+            }
+            let arg = arg
+                .strip_prefix("-NL")
+                .map(|rest| format!("-L{rest}"))
+                .unwrap_or(arg);
+            let flag = arg.get(..2).ok_or(INVALID)?;
+            let value = if arg.len() == 2 {
+                args.next().ok_or(INVALID)?
+            } else {
+                arg[2..].to_string()
+            };
+            if value.starts_with('-') || value.contains(char::is_control) {
+                return Err(INVALID);
+            }
+            match flag {
+                "-L" | "-R" | "-D" => continue,
+                "-i" | "-J" | "-F" | "-l" | "-p" | "-b" | "-S" => {}
+                "-o" => {
+                    let key = value
+                        .trim_start()
+                        .split(['=', ' '])
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if matches!(
+                        key.as_str(),
+                        "remotecommand"
+                            | "localcommand"
+                            | "sessiontype"
+                            | "forkafterauthentication"
+                            | "requesttty"
+                            | "stdinnull"
+                            | "hostname"
+                            | "permitlocalcommand"
+                    ) {
+                        return Err(INVALID);
+                    }
+                }
+                _ => return Err(INVALID),
+            }
+            options.extend([flag.to_string(), value]);
+        }
+        Ok(GatewaySsh {
+            program: self.ssh_program.clone(),
+            options,
+            host,
+        })
+    }
+}
+
+impl GatewaySsh {
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args([
+                "-T",
+                "-o",
+                "ClearAllForwardings=yes",
+                "-o",
+                "PermitLocalCommand=no",
+            ])
+            .args(&self.options)
+            .env("PATH", enriched_child_path())
+            .kill_on_drop(true)
+            .stderr(Stdio::null());
+        command
+    }
+
+    pub(crate) fn remote(&self, script: &str) -> Command {
+        let mut command = self.command();
+        command.arg(&self.host).arg(script).stdin(Stdio::null());
+        command
+    }
+
+    /// OpenSSH -W 直接将 stdio 转发到已核验的远端回环地址。无需抢占本地端口，
+    /// 票据不经过 argv，也不会误送给一个恰好正在监听的其他本地进程。
+    pub(crate) fn forward(&self, target: SocketAddr) -> io::Result<GatewayPipe> {
+        if !target.ip().is_loopback() || target.port() == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut child = self
+            .command()
+            .arg("-W")
+            .arg(target.to_string())
+            .arg(&self.host)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(GatewayPipe {
+            input: child.stdin.take().unwrap(),
+            output: child.stdout.take().unwrap(),
+            _child: child,
+        })
+    }
+}
+
+pub(crate) struct GatewayPipe {
+    input: tokio::process::ChildStdin,
+    output: tokio::process::ChildStdout,
+    _child: Child,
+}
+
+impl AsyncRead for GatewayPipe {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.output).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for GatewayPipe {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.input).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.input).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.input).poll_shutdown(cx)
+    }
 }
 
 /// 从 Finder 启动的 .app 里 PATH 通常没有 /opt/homebrew/bin 和 /usr/local/bin，
