@@ -81,6 +81,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           steeredNotes={message.steeredNotes}
           usage={message.usage}
           approval={message.pendingApproval}
+          approvalHistory={message.approvalHistory}
           isStreaming={message.status === "streaming"}
         />
 

@@ -16,12 +16,15 @@ import {
 import {
   ApprovalChoice,
   HistoryTurn,
+  bindServerFork,
   forkThreadAt,
   historyTurnsOf,
   needsHistorySeed,
   pendingApprovalOf,
   sanitizeStoredThreads,
   sessionKeyOf,
+  settleTurn,
+  withRequestedApproval,
 } from "./lib/threads";
 import { buildPrompt, imagesOf } from "./lib/attachments";
 import { Sidebar } from "./components/Sidebar";
@@ -615,9 +618,10 @@ export const App: React.FC = () => {
       showToast("等这一轮回答结束后再派生分支");
       return;
     }
-    const forked = forkThreadAt(thread, messageId, `th_${Date.now()}`, Date.now());
+    let forked = forkThreadAt(thread, messageId, `th_${Date.now()}`, Date.now());
     // 分支点就是对话末尾、而且对话挂在服务端会话上时，让服务端整份派生一份，新对话接在派生出的会话上。
-    // 服务端没有这个接口就退回本地复制，新对话和原对话共用同一个会话。
+    // 服务端没有这个接口、或者派生失败，就退回本地：分支不带原会话 id，第一轮用历史补种，
+    // 在分支里说的话不会写进原会话。
     const atThreadEnd =
       thread.messages[thread.messages.length - 1]?.id === messageId;
     if (
@@ -631,8 +635,7 @@ export const App: React.FC = () => {
           title: forked.title,
         });
         if (forkedSessionId) {
-          forked.remoteSessionId = forkedSessionId;
-          forked.lastResponseId = null;
+          forked = bindServerFork(forked, forkedSessionId);
           void refreshCatalog();
         }
       } catch (err) {
@@ -710,6 +713,8 @@ export const App: React.FC = () => {
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({ paletteOpen, jobsOpen, sidebarPeekOpen });
+  // 定时任务面板的新建栏、确认删除要先于面板本身收起。面板把判断登记在这里，全局 Esc 来问一声
+  const jobsEscapeGuardRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -742,6 +747,8 @@ export const App: React.FC = () => {
         // 命令面板自己处理 Esc；其余的浮层从上往下，一下关一层
         if (overlaysRef.current.paletteOpen) return;
         if (overlaysRef.current.jobsOpen) {
+          // 新建栏或确认删除还开着：这一下只收起它们
+          if (jobsEscapeGuardRef.current()) return;
           setJobsOpen(false);
           return;
         }
@@ -1040,34 +1047,36 @@ export const App: React.FC = () => {
         case "approval_requested": {
           flushPendingDeltas();
           setThreads((prev) =>
-            patchMessage(prev, (message) => ({
-              ...message,
-              pendingApproval: {
+            patchMessage(prev, (message) =>
+              withRequestedApproval(message, {
                 runId: ev.runId,
                 approvalId: ev.approvalId,
                 toolName: ev.toolName,
                 commandPreview: ev.commandPreview,
                 detail: ev.detail,
-              },
-            }))
+              })
+            )
           );
           break;
         }
         case "approval_resolved": {
+          // 回执可能来晚：刚归档的那一条也按它补上结论
+          const settle = (approval: PendingApproval): PendingApproval =>
+            approval.approvalId === ev.approvalId
+              ? {
+                  ...approval,
+                  // 用户自己点的那一下更准确，服务端的回执只在还没记录时才用
+                  resolvedChoice: approval.resolvedChoice || ev.choice,
+                }
+              : approval;
           setThreads((prev) =>
-            patchMessage(prev, (message) =>
-              message.pendingApproval?.approvalId === ev.approvalId
-                ? {
-                    ...message,
-                    pendingApproval: {
-                      ...message.pendingApproval,
-                      // 用户自己点的那一下更准确，服务端的回执只在还没记录时才用
-                      resolvedChoice:
-                        message.pendingApproval.resolvedChoice || ev.choice,
-                    },
-                  }
-                : message
-            )
+            patchMessage(prev, (message) => ({
+              ...message,
+              pendingApproval: message.pendingApproval
+                ? settle(message.pendingApproval)
+                : undefined,
+              approvalHistory: message.approvalHistory?.map(settle),
+            }))
           );
           break;
         }
@@ -1087,38 +1096,18 @@ export const App: React.FC = () => {
         case "completed": {
           if (!finish()) return;
           setThreads((prev) =>
-            prev.map((thread) => {
-              if (thread.id !== targetThreadId) return thread;
-              return {
-                ...thread,
-                // 只有这一轮真正跑完，响应 id 才能拿来续聊
-                lastResponseId: ev.responseId || thread.lastResponseId,
-                messages: thread.messages.map((message) =>
-                  message.id === assistantMessageId
-                    ? {
-                        ...message,
-                        responseId: ev.responseId || message.responseId,
-                        runId: ev.runId || message.runId,
-                        status: ev.incomplete ? "incomplete" : "done",
-                        errorMessage: undefined,
-                        toolCalls: (message.toolCalls || []).map((call) =>
-                          call.status === "running"
-                            ? { ...call, status: "done" as const }
-                            : call
-                        ),
-                        pendingApproval:
-                          message.pendingApproval &&
-                          !message.pendingApproval.resolvedChoice
-                            ? {
-                                ...message.pendingApproval,
-                                resolvedChoice: "ended",
-                              }
-                            : message.pendingApproval,
-                      }
-                    : message
-                ),
-              };
-            })
+            prev.map((thread) =>
+              thread.id !== targetThreadId
+                ? thread
+                : settleTurn(thread, {
+                    messageId: assistantMessageId,
+                    responseId: ev.responseId,
+                    runId: ev.runId,
+                    sessionId: ev.sessionId,
+                    incomplete: ev.incomplete,
+                    cancelled: Boolean(ev.cancelled),
+                  })
+            )
           );
           break;
         }
@@ -1180,6 +1169,8 @@ export const App: React.FC = () => {
     activeThreadId !== null &&
     activeThreadId.startsWith(REMOTE_THREAD_PREFIX) &&
     loadingRemoteIds.includes(activeThreadId.slice(REMOTE_THREAD_PREFIX.length));
+  // 读服务端会话的历史时也按对话状态布局：输入框留在底部，不和居中的空状态来回切换
+  const showStageZero = isStageZeroEmpty && !isReadingRemoteThread;
   const canUnlockHistoryNav = visibleThreads.length >= 2 || sidebarPinned;
   const canSteer = Boolean(connection?.capabilities?.supportsSteer);
   const jobsAvailable = Boolean(connection?.capabilities?.supportsJobsApi);
@@ -1192,6 +1183,7 @@ export const App: React.FC = () => {
 
   const composerProps: Omit<ComposerProps, "centered"> = {
     isStreaming: Boolean(activeRequestId),
+    sendBlocked: isReadingRemoteThread,
     canSteer,
     skills: catalog?.skills ?? [],
     workingDir: activeWorkingDir,
@@ -1221,7 +1213,7 @@ export const App: React.FC = () => {
         <Sidebar
           mode="pinned"
           threads={visibleThreads}
-          activeThreadId={currentThread?.id || null}
+          activeThreadId={activeThreadId}
           onSelectThread={handleSelectThread}
           onDeleteThread={handleDeleteThread}
         />
@@ -1240,7 +1232,7 @@ export const App: React.FC = () => {
         <Sidebar
           mode="floating"
           threads={visibleThreads}
-          activeThreadId={currentThread?.id || null}
+          activeThreadId={activeThreadId}
           onSelectThread={handleSelectThread}
           onDeleteThread={handleDeleteThread}
           onMouseLeaveFloating={() => setSidebarPeekOpen(false)}
@@ -1265,32 +1257,44 @@ export const App: React.FC = () => {
           onOpenCommandPalette={() => openPalette()}
         />
 
-        {isStageZeroEmpty ? (
-          /* Stage 0：究极简洁居中聚焦态 */
-          <div className="flex-1 flex flex-col items-center justify-center pb-[12vh] select-none">
-            {isReadingRemoteThread ? (
-              <p className="text-sm text-zinc-400 dark:text-zinc-500 mb-6">
+        {/* 整个应用只有这一个输入框实例。空状态、读取中和对话状态之间切换时它不卸载，
+            正在写的草稿和贴了一半的附件都不会丢 */}
+        <div
+          className={
+            showStageZero
+              ? "flex-1 flex flex-col items-center justify-center pb-[12vh] select-none"
+              : "flex-1 min-h-0 flex flex-col"
+          }
+        >
+          {showStageZero ? (
+            /* Stage 0：究极简洁居中聚焦态 */
+            <h1 className="text-xl font-medium tracking-tight text-zinc-800 dark:text-zinc-200 mb-6">
+              Hermes
+            </h1>
+          ) : isReadingRemoteThread ? (
+            /* 刚点开的服务端会话，历史还在读：顶部一段柔和的骨架，下面照常可以打字 */
+            <div className="flex-1 min-h-0 flex flex-col items-center justify-center pb-[12vh]">
+              <div className="w-full max-w-2xl px-6 space-y-3 animate-pulse">
+                <div className="h-3 w-2/5 ml-auto rounded-full bg-zinc-200 dark:bg-zinc-700/60" />
+                <div className="h-3 w-3/5 rounded-full bg-zinc-200/70 dark:bg-zinc-700/40" />
+                <div className="h-3 w-1/2 rounded-full bg-zinc-200/70 dark:bg-zinc-700/40" />
+              </div>
+              <p className="mt-6 text-xs text-zinc-400 dark:text-zinc-500 select-none">
                 正在读取服务端会话...
               </p>
-            ) : (
-              <h1 className="text-xl font-medium tracking-tight text-zinc-800 dark:text-zinc-200 mb-6">
-                Hermes
-              </h1>
-            )}
-            <Composer centered={true} {...composerProps} />
-          </div>
-        ) : (
-          /* Stage 1+：沉浸阅读与底部输入流 */
-          <>
+            </div>
+          ) : (
+            /* Stage 1+：沉浸阅读 */
             <MessageList
               messages={currentMessages}
               onDecideApproval={handleDecideApproval}
               onForkFromHere={handleForkFromHere}
               onContinueIncomplete={handleContinueIncomplete}
             />
-            <Composer centered={false} {...composerProps} />
-          </>
-        )}
+          )}
+
+          <Composer centered={showStageZero} {...composerProps} />
+        </div>
       </main>
 
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
@@ -1321,7 +1325,11 @@ export const App: React.FC = () => {
       />
 
       {/* 定时任务：一周才碰两次的东西，只在叫它的时候出现 */}
-      <JobsSheet open={jobsOpen} onClose={() => setJobsOpen(false)} />
+      <JobsSheet
+        open={jobsOpen}
+        onClose={() => setJobsOpen(false)}
+        escapeGuardRef={jobsEscapeGuardRef}
+      />
 
       {/* 轻提示：插话送达、分支派生、请求没送达之类的一句话 */}
       {toast && (

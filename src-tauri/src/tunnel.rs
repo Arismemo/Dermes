@@ -47,7 +47,7 @@ impl TunnelManager {
 
     /// 指定 ssh 可执行文件的路径。测试用它换成假 ssh，保证永远不会跑到真实的 ssh。
     #[cfg(test)]
-    fn with_ssh_program(ssh_program: impl Into<PathBuf>) -> Self {
+    pub(crate) fn with_ssh_program(ssh_program: impl Into<PathBuf>) -> Self {
         Self {
             ssh_program: ssh_program.into(),
             ..Self::new()

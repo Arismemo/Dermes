@@ -4,6 +4,7 @@ import {
   Clock,
   Play,
   Pause,
+  RotateCcw,
   Trash2,
   Plus,
   RefreshCw,
@@ -11,12 +12,24 @@ import {
 } from "lucide-react";
 import { CronJobItem } from "../types";
 
+type JobAction = "run" | "pause" | "resume" | "delete";
+
 interface JobsSheetProps {
   open: boolean;
   onClose: () => void;
+  /**
+   * Esc 的分层在 App 的全局按键处理里（命令面板先关，再轮到这里）。
+   * 新建栏或确认删除还开着时，面板把"这一下我来处理"登记在这个 ref 上，
+   * 焦点不在面板里时（比如刚点过按钮）也照样生效。
+   */
+  escapeGuardRef: React.MutableRefObject<() => boolean>;
 }
 
-export const JobsSheet: React.FC<JobsSheetProps> = ({ open, onClose }) => {
+export const JobsSheet: React.FC<JobsSheetProps> = ({
+  open,
+  onClose,
+  escapeGuardRef,
+}) => {
   const [jobs, setJobs] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,6 +60,16 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({ open, onClose }) => {
     }
   }, [open, loadJobs]);
 
+  // 新建栏、确认删除要先于面板本身收起：按 Esc 时先收起它们，不关整个面板
+  useEffect(() => {
+    escapeGuardRef.current = () => {
+      if (!confirmDeleteId && !creating) return false;
+      setConfirmDeleteId(null);
+      setCreating(false);
+      return true;
+    };
+  }, [escapeGuardRef, confirmDeleteId, creating]);
+
   if (!open) return null;
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -68,10 +91,7 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({ open, onClose }) => {
     }
   };
 
-  const handleAction = async (
-    jobId: string,
-    action: "run" | "pause" | "resume" | "delete"
-  ) => {
+  const handleAction = async (jobId: string, action: JobAction) => {
     try {
       await invoke("control_cron_job", { jobId, action });
       await loadJobs();
@@ -182,65 +202,13 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({ open, onClose }) => {
             </div>
           ) : (
             jobs.map((job) => (
-              <div
+              <JobRow
                 key={job.id}
-                className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04] text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        job.paused ? "bg-zinc-400" : "bg-emerald-500"
-                      }`}
-                    />
-                    <span className="font-medium text-zinc-800 dark:text-zinc-100 truncate">
-                      {job.name}
-                    </span>
-                    <span className="font-mono text-[11px] text-zinc-400 shrink-0">
-                      {job.schedule}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-zinc-400 truncate mt-0.5 pl-3.5">
-                    {job.prompt}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleAction(job.id, "run")}
-                    title="立即触发一次"
-                    className="p-1.5 rounded-md text-zinc-500 hover:text-emerald-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleAction(job.id, job.paused ? "resume" : "pause")
-                    }
-                    title={job.paused ? "恢复任务" : "暂停任务"}
-                    className="p-1.5 rounded-md text-zinc-500 hover:text-amber-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  >
-                    <Pause className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(job.id)}
-                    title={confirmDeleteId === job.id ? "再点一下确认删除" : "删除任务"}
-                    className={`p-1.5 rounded-md transition-colors ${
-                      confirmDeleteId === job.id
-                        ? "text-rose-600 dark:text-rose-400 bg-rose-500/10"
-                        : "text-zinc-400 hover:text-rose-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                    }`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    {confirmDeleteId === job.id && (
-                      <span className="ml-1 text-[11px]">确认删除</span>
-                    )}
-                  </button>
-                </div>
-              </div>
+                job={job}
+                confirming={confirmDeleteId === job.id}
+                onAction={handleAction}
+                onDelete={handleDelete}
+              />
             ))
           )}
         </div>
@@ -248,3 +216,77 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({ open, onClose }) => {
     </div>
   );
 };
+
+interface JobRowProps {
+  job: CronJobItem;
+  /** 这一条正等着再点一下确认删除 */
+  confirming: boolean;
+  onAction: (jobId: string, action: JobAction) => void;
+  onDelete: (jobId: string) => void;
+}
+
+/** 列表里的一条定时任务 */
+export const JobRow: React.FC<JobRowProps> = ({
+  job,
+  confirming,
+  onAction,
+  onDelete,
+}) => (
+  <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-black/[0.03] dark:hover:bg-white/[0.04] text-xs">
+    <div className="min-w-0">
+      <div className="flex items-center gap-2">
+        <span
+          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+            job.paused ? "bg-zinc-400" : "bg-emerald-500"
+          }`}
+        />
+        <span className="font-medium text-zinc-800 dark:text-zinc-100 truncate">
+          {job.name}
+        </span>
+        <span className="font-mono text-[11px] text-zinc-400 shrink-0">
+          {job.schedule}
+        </span>
+      </div>
+      <div className="text-[11px] text-zinc-400 truncate mt-0.5 pl-3.5">
+        {job.prompt}
+      </div>
+    </div>
+
+    <div className="flex items-center gap-1 shrink-0">
+      <button
+        type="button"
+        onClick={() => onAction(job.id, "run")}
+        title="立即触发一次"
+        className="p-1.5 rounded-md text-zinc-500 hover:text-emerald-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+      >
+        <Play className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onAction(job.id, job.paused ? "resume" : "pause")}
+        title={job.paused ? "恢复任务" : "暂停任务"}
+        className="p-1.5 rounded-md text-zinc-500 hover:text-amber-600 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+      >
+        {job.paused ? (
+          // 已经暂停的任务，这个按钮按下去是恢复：和运行中的"暂停"用不同的图标
+          <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
+        ) : (
+          <Pause className="w-3.5 h-3.5" />
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={() => onDelete(job.id)}
+        title={confirming ? "再点一下确认删除" : "删除任务"}
+        className={`p-1.5 rounded-md transition-colors ${
+          confirming
+            ? "text-rose-600 dark:text-rose-400 bg-rose-500/10"
+            : "text-zinc-400 hover:text-rose-500 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+        }`}
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+        {confirming && <span className="ml-1 text-[11px]">确认删除</span>}
+      </button>
+    </div>
+  </div>
+);

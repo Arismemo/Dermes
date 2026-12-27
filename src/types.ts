@@ -130,7 +130,11 @@ export type StreamEvent =
       type: "completed";
       responseId: string;
       runId?: string | null;
+      /** Runs 模式下任务排队时要到收尾才拿得到的会话 id */
+      sessionId?: string | null;
       incomplete: boolean;
+      /** 在 CLI 或别处被取消的任务：这一轮没答完 */
+      cancelled?: boolean;
     }
   | { type: "error"; message: string };
 
@@ -152,6 +156,8 @@ export interface ChatMessage {
   reasoning?: string;
   toolCalls?: ToolCallItem[];
   pendingApproval?: PendingApproval;
+  /** 同一轮里已经处理完的审批，按先后排列。单轮多次审批时每一条都留在这里 */
+  approvalHistory?: PendingApproval[];
   usage?: TokenUsage;
   responseId?: string;
   runId?: string;
@@ -166,6 +172,11 @@ export interface ChatThread {
   profileId: string;
   sessionKey: string;
   remoteSessionId?: string | null;
+  /**
+   * 本地派生出来的分支，第一轮发言要带上分支点之前的历史。
+   * 服务端没接住这一轮之前一直是 true，任何一轮答完就关掉
+   */
+  seedHistoryOnce?: boolean;
   source?: string;
   workingDir?: string | null;
   modelOverride?: string | null;

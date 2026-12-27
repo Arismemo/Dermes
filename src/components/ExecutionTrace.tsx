@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { ChevronRight, Check, Loader2, Terminal, X } from "lucide-react";
 import { PendingApproval, TokenUsage, ToolCallItem } from "../types";
+import { approvalRecordsOf } from "../lib/threads";
 
 interface ExecutionTraceProps {
   reasoning?: string;
@@ -8,6 +9,8 @@ interface ExecutionTraceProps {
   steeredNotes?: string[];
   usage?: TokenUsage;
   approval?: PendingApproval;
+  /** 同一轮里已经处理完、从卡片收进轨迹的那些审批 */
+  approvalHistory?: PendingApproval[];
   isStreaming: boolean;
 }
 
@@ -25,10 +28,52 @@ function describeDecision(choice: string): string {
     case "aborted":
     case "cancelled":
       return "随任务中断，未执行";
+    case "ended":
+      return "任务已结束，未作决定";
     default:
       return `审批已处理（${choice}）`;
   }
 }
+
+const GRANTED_DECISIONS = new Set(["once", "session", "always"]);
+
+/** 放行了画对勾，拒绝了画叉；随任务中断的不算数，用灰色的叉 */
+function DecisionIcon({ choice }: { choice: string }) {
+  if (GRANTED_DECISIONS.has(choice)) {
+    return <Check className="w-3 h-3 text-emerald-500 shrink-0" />;
+  }
+  return (
+    <X
+      className={`w-3 h-3 shrink-0 ${
+        choice === "deny" ? "text-rose-500" : "text-zinc-400 dark:text-zinc-500"
+      }`}
+    />
+  );
+}
+
+/** 一轮里先后处理过的审批，逐条列出。同一轮来了多次审批时每一条都在 */
+export const ApprovalRecords: React.FC<{ records: PendingApproval[] }> = ({
+  records,
+}) => (
+  <>
+    {records.map((item, index) => (
+      <div
+        key={`${item.approvalId}_${index}`}
+        className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400"
+      >
+        <DecisionIcon choice={item.resolvedChoice ?? ""} />
+        <span className="shrink-0">
+          {describeDecision(item.resolvedChoice ?? "")}：{item.toolName}
+        </span>
+        {item.commandPreview && (
+          <span className="font-mono text-zinc-400 dark:text-zinc-500 truncate">
+            · {item.commandPreview}
+          </span>
+        )}
+      </div>
+    ))}
+  </>
+);
 
 function summarizeArgs(rawArgs: string): string {
   if (!rawArgs) return "";
@@ -57,6 +102,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   steeredNotes,
   usage,
   approval,
+  approvalHistory,
   isStreaming,
 }) => {
   const [listOpen, setListOpen] = useState(false);
@@ -67,11 +113,16 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   const tools = toolCalls || [];
   const steers = steeredNotes || [];
   const hasReasoning = Boolean(reasoning && reasoning.trim().length > 0);
-  // 审批有了结论、卡片收起之后，结论留在这里
-  const decision = approval?.resolvedChoice
-    ? describeDecision(approval.resolvedChoice)
-    : "";
-  if (!hasReasoning && tools.length === 0 && steers.length === 0 && !decision && !usage) {
+  // 审批有了结论、卡片收起之后，结论留在这里：归档过的那几条加上当前这条
+  const decisions = approvalRecordsOf(approvalHistory, approval);
+  const hasDecisions = decisions.length > 0;
+  if (
+    !hasReasoning &&
+    tools.length === 0 &&
+    steers.length === 0 &&
+    !hasDecisions &&
+    !usage
+  ) {
     return null;
   }
 
@@ -95,7 +146,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     summaryLabel = `已执行 ${tools.length} 项操作`;
   } else if (hasReasoning) {
     summaryLabel = "思考过程";
-  } else if (decision) {
+  } else if (hasDecisions) {
     summaryLabel = "审批记录";
   } else {
     summaryLabel = "执行记录";
@@ -199,23 +250,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
             );
           })}
 
-          {decision && (
-            <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              {approval?.resolvedChoice === "deny" ? (
-                <X className="w-3 h-3 text-rose-500 shrink-0" />
-              ) : (
-                <Check className="w-3 h-3 text-emerald-500 shrink-0" />
-              )}
-              <span className="shrink-0">
-                {decision}：{approval?.toolName}
-              </span>
-              {approval?.commandPreview && (
-                <span className="font-mono text-zinc-400 dark:text-zinc-500 truncate">
-                  · {approval.commandPreview}
-                </span>
-              )}
-            </div>
-          )}
+          {hasDecisions && <ApprovalRecords records={decisions} />}
 
           {usage && (
             <div className="pt-0.5 font-mono text-[10.5px] text-zinc-400">

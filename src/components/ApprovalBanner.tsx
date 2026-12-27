@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ShieldAlert, Check, X, ChevronRight } from "lucide-react";
 import { PendingApproval } from "../types";
 
@@ -16,6 +16,12 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
 }) => {
   const [showDetail, setShowDetail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // 审批没送达时卡片会重新放出来，按钮要能再点；
+  // 同一轮里换了一条审批也是同一张卡片在显示
+  useEffect(() => {
+    setSubmitting(false);
+  }, [approval.approvalId, approval.resolvedChoice]);
 
   if (approval.resolvedChoice) {
     return null;
@@ -83,6 +89,15 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
           className="px-2.5 py-1 rounded-lg bg-black/[0.06] dark:bg-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-black/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-40 transition-colors"
         >
           本会话允许
+        </button>
+        <button
+          type="button"
+          disabled={submitting}
+          onClick={() => choose("always")}
+          title="写进审批策略，以后同类操作不再询问"
+          className="px-2.5 py-1 rounded-lg text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40 transition-colors"
+        >
+          始终允许
         </button>
         <button
           type="button"
