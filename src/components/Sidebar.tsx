@@ -1,7 +1,7 @@
 import React from "react";
 import { Settings2, Trash2, Users } from "lucide-react";
 import { BotSummary, ChatThread } from "../types";
-import { botAccentHex, showBotRoster } from "../lib/bots";
+import { botAccentHex, isRoundtableThread, showBotRoster } from "../lib/bots";
 
 interface SidebarProps {
   mode: "pinned" | "floating";
@@ -137,7 +137,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             thread.source && thread.source !== "local" && thread.source !== "api"
               ? thread.source.toUpperCase().slice(0, 4)
               : null;
-          const isRoundtable = (thread.participantBotIds ?? []).length >= 2;
+          const isRoundtable = isRoundtableThread(thread);
           // 普通对话发给哪位分身。default 的对话不加标记，和以前一样
           const botBadge =
             showRoster && thread.botId && thread.botId !== "default"

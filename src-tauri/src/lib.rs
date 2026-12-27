@@ -129,9 +129,19 @@ async fn fetch_workspace_catalog(
 #[tauri::command]
 async fn load_remote_session(
     session_id: String,
+    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<RemoteMessageItem>, String> {
-    let profile = tunneled_profile(&state).await?;
+    load_session_for(&state, &session_id, bot_id.as_deref()).await
+}
+
+/// 读服务端会话、派生、删除这三个动作按分身各走各的作用域。
+async fn load_session_for(
+    state: &AppState,
+    session_id: &str,
+    bot_id: Option<&str>,
+) -> Result<Vec<RemoteMessageItem>, String> {
+    let profile = bot_profile(state, bot_id).await?;
     management::fetch_session_messages(&state.http_client, &profile, session_id.trim()).await
 }
 
@@ -139,24 +149,43 @@ async fn load_remote_session(
 async fn fork_session(
     session_id: String,
     title: Option<String>,
+    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
-    let profile = tunneled_profile(&state).await?;
-    management::fork_session(
-        &state.http_client,
-        &profile,
-        session_id.trim(),
+    fork_session_for(
+        &state,
+        &session_id,
         title.as_deref().map(str::trim).filter(|title| !title.is_empty()),
+        bot_id.as_deref(),
     )
     .await
+}
+
+async fn fork_session_for(
+    state: &AppState,
+    session_id: &str,
+    title: Option<&str>,
+    bot_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let profile = bot_profile(state, bot_id).await?;
+    management::fork_session(&state.http_client, &profile, session_id.trim(), title).await
 }
 
 #[tauri::command]
 async fn delete_session_remote(
     session_id: String,
+    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let profile = tunneled_profile(&state).await?;
+    delete_session_for(&state, &session_id, bot_id.as_deref()).await
+}
+
+async fn delete_session_for(
+    state: &AppState,
+    session_id: &str,
+    bot_id: Option<&str>,
+) -> Result<(), String> {
+    let profile = bot_profile(state, bot_id).await?;
     management::delete_remote_session(&state.http_client, &profile, session_id.trim()).await
 }
 
@@ -549,7 +578,7 @@ mod tests {
                     let n = socket.read(&mut buf).await.unwrap_or(0);
                     let head = String::from_utf8_lossy(&buf[..n]).to_string();
                     // 隧道就绪探测只连不发，这样的连接没有请求行
-                    if head.starts_with("POST") || head.starts_with("GET") {
+                    if head.starts_with("POST") || head.starts_with("GET") || head.starts_with("DELETE") {
                         log.lock().unwrap().push(head);
                     }
                     let body = "{}";
@@ -652,6 +681,40 @@ mod tests {
         submit_approval(&state, "run_abc", Some("ap_1"), "once", Some("default")).await.unwrap();
         let heads = seen.lock().unwrap().clone();
         assert!(heads.iter().any(|head| head.starts_with("POST /v1/runs/run_abc/approval ")), "{heads:?}");
+
+        state.tunnel.lock().await.stop().await;
+    }
+
+    #[tokio::test]
+    async fn session_actions_for_a_bot_stay_under_its_profile_prefix() {
+        let (port, seen) = spawn_hermes().await;
+        let dir = TempDir::new("bot-session");
+        let marker = dir.0.join("started.log");
+        let base_url = format!("http://127.0.0.1:{port}");
+        let ssh_tunnel = format!("ssh -N -L {port}:127.0.0.1:8642 user@remote-host");
+        let state = app_state(Some(ssh_tunnel.clone()), &base_url, fake_ssh(&dir, &marker));
+        state.tunnel.lock().await.ensure_tunnel("remote", Some(&ssh_tunnel), &base_url).await.unwrap();
+
+        // 读、派生、删除分身 coder 名下的会话：三个请求都发到 /p/coder/ 下
+        load_session_for(&state, "s_1", Some("coder")).await.unwrap();
+        fork_session_for(&state, "s_1", None, Some("coder")).await.unwrap();
+        delete_session_for(&state, "s_1", Some("coder")).await.unwrap();
+
+        // 不带分身就是 default 的会话，走节点的裸地址
+        load_session_for(&state, "s_2", None).await.unwrap();
+        fork_session_for(&state, "s_2", None, None).await.unwrap();
+        delete_session_for(&state, "s_2", None).await.unwrap();
+
+        let heads = seen.lock().unwrap().clone();
+        let line = |head: &String| head.lines().next().unwrap_or_default().to_string();
+        let lines: Vec<String> = heads.iter().map(line).collect();
+        assert!(lines.contains(&"GET /p/coder/api/sessions/s_1/messages HTTP/1.1".to_string()), "{lines:?}");
+        assert!(lines.contains(&"POST /p/coder/api/sessions/s_1/fork HTTP/1.1".to_string()), "{lines:?}");
+        assert!(lines.contains(&"DELETE /p/coder/api/sessions/s_1 HTTP/1.1".to_string()), "{lines:?}");
+        assert!(lines.contains(&"GET /api/sessions/s_2/messages HTTP/1.1".to_string()), "{lines:?}");
+        assert!(lines.contains(&"POST /api/sessions/s_2/fork HTTP/1.1".to_string()), "{lines:?}");
+        assert!(lines.contains(&"DELETE /api/sessions/s_2 HTTP/1.1".to_string()), "{lines:?}");
+        assert!(!lines.iter().any(|line| line.contains("/s_1 ") && !line.contains("/p/coder/")), "{lines:?}");
 
         state.tunnel.lock().await.stop().await;
     }

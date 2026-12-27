@@ -161,6 +161,9 @@ export function forkThreadAt(
     id: newId,
     title: `${thread.title || "新对话"}（分支）`,
     profileId: thread.profileId,
+    // 分支还是同一位专家分身的对话：在分支里说的话照样发给它。
+    // 永久主对话和圆桌的身份不带过来，分支就是一段普通对话
+    ...(thread.botId ? { botId: thread.botId } : {}),
     sessionKey: sessionKeyOf(newId),
     remoteSessionId: null,
     seedHistoryOnce: !inheritedResponseId,
