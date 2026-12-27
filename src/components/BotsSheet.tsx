@@ -180,9 +180,6 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
       await invoke("delete_bot", { botId });
       onBotDeleted?.(botId);
       await onRefreshBots();
-      if (activeBotId === botId) {
-        onSelectBot("default");
-      }
       onNotify(`已删除分身 @${botId}`);
     } catch (err) {
       setError(errorText(err));

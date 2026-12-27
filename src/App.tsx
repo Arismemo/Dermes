@@ -42,8 +42,16 @@ import {
 } from "./lib/bots";
 import { buildPrompt, imagesOf } from "./lib/attachments";
 import { ResizableColumn, SessionSidebar } from "./components/SessionSidebar";
-import { useEffort } from "./lib/useEffort";
-import { continuation, collectSessions, defaults, historyRows, refreshedMessages, scopeKey, sessionThread, sidebarLayout, type SessionPage } from "./lib/sessionHistory";
+import {
+  beginDirectoryRequest, draftSlotKeyOf, initialNavState, narrowViewOf, reduceNav, resolveActualTargetBotId,
+  shouldShowSecondaryBotPane, type NavAction,
+} from "./lib/navigation";
+import {
+  consumeDraft, continuationDraft, DRAFTS_KEY, emptyDraft, restoreDraftsFromStorage, returnDraft,
+  serializeDraftsForStorage, type ComposerDraft, type Drafts,
+} from "./lib/drafts";
+import { useEffort, legacyEffort, forgetLegacyEffort } from "./lib/useEffort";
+import { continuation, collectSessions, defaults, historyRows, refreshedMessages, scopeKey, sidebarLayout, type SessionPage } from "./lib/sessionHistory";
 import { SidebarMotion } from "./components/SidebarMotion";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
@@ -210,31 +218,75 @@ export const App: React.FC = () => {
   const [jobsOpen, setJobsOpen] = useState(false);
 
   const [profiles, setProfiles] = useState<ProfilePublic[]>([]);
-  const [activeProfileId, setActiveProfileId] = useState<string>("local");
+  const [nav, setNav] = useState(() => initialNavState());
+  const navRef = useRef(nav);
+  const { activeProfileId, activeThreadId, inspectedBotId } = nav;
+  const [draftsBySlot, setDraftsBySlot] = useState<Drafts>(() => {
+    try { return restoreDraftsFromStorage(localStorage.getItem(DRAFTS_KEY)); }
+    catch { return {}; }
+  });
+  useEffect(() => {
+    const persist = () => {
+      try { localStorage.setItem(DRAFTS_KEY, serializeDraftsForStorage(draftsBySlot)); }
+      catch { /* 存储不可用时仍保留内存草稿 */ }
+    };
+    const timer = window.setTimeout(persist, PERSIST_DEBOUNCE_MS);
+    window.addEventListener("pagehide", persist);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pagehide", persist);
+    };
+  }, [draftsBySlot]);
   const [connection, setConnection] = useState<ConnectionStatus | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
 
   const [threads, setThreads] = useState<ChatThread[]>(loadStoredThreads);
-  const [activeThreadId, selectId] = useState<string | null>(null);
   // 服务端浏览态不写入本地消息库。仅在用户发送时把快照纳入对话。
   const [preview, setPreview] = useState<ChatThread | null>(null);
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState("");
   const selection = useRef(0);
-  const copyDraft = useRef<(target: string, fallback: string) => void>(() => {});
   const [confirmCopy, setConfirmCopy] = useState<string | null>(null);
-  const setActiveThreadId = useCallback((id: string | null) => {
+  const navigate = useCallback((action: NavAction) => {
+    const next = reduceNav(navRef.current, action);
+    if (next === navRef.current) return;
+    navRef.current = next;
+    setNav(next);
+    setSidebarPeekOpen(false);
+    // 仅切换视图时保留当前快照、在途读取及手动收起意愿。
+    if (action.type === "NARROW_BACK" || action.type === "OPEN_NARROW_PRIMARY" ||
+        action.type === "SHOW_CHAT" || action.type === "COLLAPSE_BOT_PANE") return;
     selection.current++;
     setConfirmCopy(null);
-    selectId(id);
     setPreview(null);
     setReading(false);
     setReadError("");
   }, []);
-  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [media] = useState(() => window.matchMedia("(max-width: 859px)"));
+  const [narrow, setNarrow] = useState(media.matches);
+  useEffect(() => {
+    const change = () => {
+      setNarrow(media.matches);
+      setSidebarPeekOpen(false);
+    };
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, [media]);
+  const [botsWorkspace, setBotsWorkspace] = useState<BotsWorkspaceState | null>(null);
+  const bots = botsWorkspace?.bots ?? [];
+  const secondary = shouldShowSecondaryBotPane(nav, bots);
+  const view = narrowViewOf(nav, secondary);
+  const showPrimary = narrow ? view === "primary" : sidebarPinned;
+  const showSessions = secondary && (narrow ? view === "secondary" : sidebarPinned);
+  const showChat = !narrow || view === "chat";
+  const toggleSidebar = () => {
+    setSidebarPeekOpen(false);
+    if (narrow) navigate({ type: showChat ? "OPEN_NARROW_PRIMARY" : "SHOW_CHAT" });
+    else setSidebarPinned(v => !v);
+  };
   const [widths, setWidths] = useState(storedWidths);
   const [viewport, setViewport] = useState(window.innerWidth);
-  const layout = sidebarLayout(viewport, widths, sessionsOpen);
+  const layout = sidebarLayout(viewport, widths, showSessions);
   useEffect(() => {
     const resize = () => setViewport(window.innerWidth);
     window.addEventListener("resize", resize);
@@ -244,7 +296,7 @@ export const App: React.FC = () => {
     try { localStorage.setItem(WIDTH_KEY, JSON.stringify(widths)); } catch { /* 只在本次窗口生效 */ }
   }, [widths]);
   const resizeColumn = (key: keyof typeof widths, value: number) => {
-    const next = sidebarLayout(viewport, { ...widths, [key]: value }, sessionsOpen);
+    const next = sidebarLayout(viewport, { ...widths, [key]: value }, showSessions);
     setWidths(prev => ({ ...prev, [key]: next[key] }));
   };
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
@@ -256,20 +308,6 @@ export const App: React.FC = () => {
   const [hiddenRemoteIds, setHiddenRemoteIds] = useState<string[]>(
     loadHiddenSessions
   );
-  // 还没有对话时先记着工作目录和模型，等第一条消息建出对话再落到对话上
-  const [draftWorkingDir, setDraftWorkingDir] = useState<string | null>(null);
-  const [draftModelOverride, setDraftModelOverride] = useState<string | null>(
-    null
-  );
-
-  // 当前节点上的专家分身。取到之前是 null：这会儿按只有 default 处理，
-  // 花名册、@分身补全、圆桌这些一概不出现，界面和以前一样
-  const [botsWorkspace, setBotsWorkspace] = useState<BotsWorkspaceState | null>(
-    null
-  );
-  // 接下来这段对话发给哪位专家分身。跟着选中的对话走；没有选中对话时，
-  // 新开的对话也归在它名下
-  const [activeBotId, setActiveBotId] = useState<string>("default");
   const [botsSheetOpen, setBotsSheetOpen] = useState(false);
   const [roundtableOpen, setRoundtableOpen] = useState(false);
   // 正在生成的这一轮属于哪位分身，侧栏花名册里它的色点会呼吸
@@ -278,8 +316,7 @@ export const App: React.FC = () => {
   const pendingTextRef = useRef("");
   const pendingReasoningRef = useRef("");
   const rafIdRef = useRef<number | null>(null);
-  // 已被取消的请求：之后到达的残余事件一律丢弃，不能把"已取消"的状态再改回去
-  const cancelledReqIdRef = useRef<string | null>(null);
+  const [admitted, setAdmitted] = useState(false);
   // 流进行期间只保存关键状态，流结束立即写一次，其余时候空闲 400ms 防抖写
   const streamingRef = useRef(false);
   const streamJustEndedRef = useRef(false);
@@ -287,11 +324,11 @@ export const App: React.FC = () => {
   // 正在跑的这一轮属于哪个请求、哪个对话。事件回调和全局快捷键只认这两位
   const activeRequestIdRef = useRef<string | null>(null);
   const streamingThreadIdRef = useRef<string | null>(null);
-  const activeThreadIdRef = useRef<string | null>(null);
   const pendingApprovalRef = useRef<PendingApproval | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const catalogSeqRef = useRef(0);
-  const activeBotIdRef = useRef("default");
+  const healthSeqRef = useRef(0);
+  const switchingProfileRef = useRef(false);
   const botsSeqRef = useRef(0);
   const botsEscapeGuardRef = useRef<() => boolean>(() => false);
   // 正在进行的这一场圆桌。Esc 之后记下"用户叫停了"，调度器在请下一位发言之前看到就收场。
@@ -302,11 +339,10 @@ export const App: React.FC = () => {
     transcript: ChatMessage[];
   } | null>(null);
   // 发送前的准备（给永久 Bot Chat 绑会话）期间不算空闲，连按回车不会发出两条
-  const sendPendingRef = useRef(false);
+  const sendPendingRef = useRef<symbol | null>(null);
   // 正在进行的"绑定永久 Bot Chat"请求，按节点和分身各留一份
   const botChatBindsRef = useRef(new Map<string, Promise<string | null>>());
 
-  const activeProfileIdRef = useLatest(activeProfileId);
 
   const botsRef = useLatest(botsWorkspace);
   const connectionRef = useLatest(connection);
@@ -316,10 +352,6 @@ export const App: React.FC = () => {
     pendingApprovalRef.current =
       pendingApprovalOf(threads, streamingThreadIdRef.current) || null;
   }, [threads]);
-
-  useEffect(() => {
-    activeThreadIdRef.current = activeThreadId;
-  }, [activeThreadId]);
 
   useEffect(() => {
     try {
@@ -336,12 +368,6 @@ export const App: React.FC = () => {
     }
     toastTimerRef.current = window.setTimeout(() => setToast(null), TOAST_MS);
   }, []);
-
-  // 切换接下来对话发给哪位专家分身。ref 同步更新，紧接着的异步流程里读到的就是新值
-  const switchActiveBot = (botId: string) => {
-    activeBotIdRef.current = botId;
-    setActiveBotId(botId);
-  };
 
   // 发送、拿到会话 id、插话状态变化时保存一次，不随逐字增量写盘。
   const liveThread = threads.find(t => t.id === streamingThreadIdRef.current);
@@ -382,75 +408,51 @@ export const App: React.FC = () => {
   );
 
   const [revision, refreshSessions] = React.useReducer((n: number) => n + 1, 0);
-  const scope = scopeKey(activeProfileId, activeBotId, String(revision));
-  const [directory, setDirectory] = useState<{scope: string; rows: RemoteSessionSummary[]; error: string}>();
-  const [creating, setCreating] = useState("");
-  const [createFailure, setCreateFailure] = useState({ scope: "", error: "" });
-  const showSessions = sessionsOpen && sidebarPinned;
-
+  const scope = scopeKey(activeProfileId, inspectedBotId ?? "default", "");
+  const botSessionsReqSeqRef = useRef(new Map<string, number>());
+  type Directory = { rows: RemoteSessionSummary[]; error: string };
+  const [directories, setDirectories] = useState<Record<string, Directory>>({});
+  const listing = directories[scope];
+  // 即使窄窗进入聊天，主对话仍可能需要目录里的远端 id。
+  const needsDirectory = secondary || activeThreadId === canonicalThreadId(activeProfileId, "default");
   useEffect(() => {
-    if (!showSessions) return;
-    let stale = false;
-    setDirectory(undefined);
+    if (!needsDirectory) return;
+    const stale = beginDirectoryRequest(botSessionsReqSeqRef.current, scope);
+    const cache = (entry: Directory) => {
+      if (!stale()) setDirectories(prev => ({ ...prev, [scope]: entry }));
+    };
     collectSessions(offset => invoke<SessionPage>("list_bot_sessions", {
-      profileId: activeProfileId, botId: activeBotId, offset,
-    }), () => stale).then(rows => {
-      if (!stale) setDirectory({ scope, rows, error: "" });
-    }).catch(err => {
-      if (!stale) setDirectory({ scope, rows: [], error: errorText(err) });
-    });
-    return () => { stale = true; };
-  }, [scope, activeProfileId, activeBotId, showSessions]);
+      profileId: activeProfileId, botId: inspectedBotId ?? "default", offset,
+    }), stale).then(rows => cache({ rows, error: "" }))
+      .catch(err => cache({ rows: [], error: errorText(err) }));
+  }, [scope, activeProfileId, inspectedBotId, needsDirectory, revision]);
 
-  const openThread = useCallback((thread: ChatThread) => {
+  // 同步历史只能替换当前快照。后台刷新不派发任何导航事件。
+  const readThread = useCallback((thread: ChatThread) => {
     const { profileId, remoteSessionId: sessionId } = thread;
     const botId = thread.botId ?? "default";
-    if (profileId !== activeProfileIdRef.current) return;
-    switchActiveBot(botId);
-    setActiveThreadId(thread.id);
-    setSidebarPeekOpen(false);
-    if (streamingThreadIdRef.current === thread.id) return;
-    const seq = selection.current;
+    if (profileId !== navRef.current.activeProfileId || navRef.current.activeThreadId !== thread.id ||
+        streamingThreadIdRef.current === thread.id) return;
+    const seq = ++selection.current;
     if (!sessionId && !thread.isCanonicalBotChat) return;
     setPreview(thread);
     if (!sessionId) return;
+    setReadError("");
     setReading(true);
     invoke<RemoteMessageItem[]>("load_remote_session", { profileId, botId, sessionId })
       .then(items => {
-        if (seq !== selection.current || profileId !== activeProfileIdRef.current ||
-          botId !== activeBotIdRef.current || streamingThreadIdRef.current === thread.id) return;
+        if (seq !== selection.current || streamingThreadIdRef.current === thread.id) return;
         const messages = refreshedMessages(thread.messages, items);
         setPreview(prev => prev && { ...prev, messages, lastResponseId: messages.length > thread.messages.length ? null : thread.lastResponseId });
       })
       .catch(err => { if (seq === selection.current) setReadError(errorText(err)); })
       .finally(() => { if (seq === selection.current) setReading(false); });
-  }, [activeProfileIdRef, setActiveThreadId]);
+  }, []);
 
-  const createSession = async () => {
-    const profileId = activeProfileId;
-    const botId = activeBotId;
-    const seq = selection.current;
-    if (creating) return;
-    setSidebarPinned(true);
-    setSessionsOpen(true);
-    setCreating(scope);
-    setCreateFailure({ scope, error: "" });
-    try {
-      const id = await invoke<string>("create_bot_session", { profileId, botId });
-      const summary = { id, title: "新会话", source: "api_server", messageCount: 0, updatedAtMs: Date.now() };
-      const thread = sessionThread(profileId, botId, summary);
-      setThreads(prev => [thread, ...prev]);
-      if (selection.current !== seq || activeProfileIdRef.current !== profileId || activeBotIdRef.current !== botId) return;
-      setActiveThreadId(thread.id);
-      if (directory?.scope === scope && !directory.error) {
-        setDirectory(prev => prev && prev.scope === scope
-          ? { ...prev, rows: [summary, ...prev.rows.filter(row => row.id !== id)] } : prev);
-      } else refreshSessions();
-    } catch (err) {
-      if (selection.current === seq) setCreateFailure({ scope, error: errorText(err) });
-    } finally {
-      setCreating("");
-    }
+  const openThread = (thread: ChatThread, fromPalette = false) => {
+    if (thread.profileId !== navRef.current.activeProfileId) return;
+    navigate({ type: "SELECT_THREAD", thread, fromPalette });
+    readThread(thread);
   };
 
   // 技能、模型和服务端会话列表在后台静默拉取。只是锦上添花的东西：
@@ -469,32 +471,26 @@ export const App: React.FC = () => {
 
   // 专家分身表和目录一起在后台取。取不到就当这个节点只有 default，聊天照常
   const refreshBots = useCallback(async () => {
-    const profileId = activeProfileIdRef.current;
+    const profileId = navRef.current.activeProfileId;
     botsSeqRef.current += 1;
     const seq = botsSeqRef.current;
     try {
       const result = await invoke<BotsWorkspaceState>("fetch_bots_workspace");
       // 期间刷新过、或者切过节点的话，这份分身表已经过时了
-      if (botsSeqRef.current !== seq || activeProfileIdRef.current !== profileId) {
+      if (botsSeqRef.current !== seq || navRef.current.activeProfileId !== profileId) {
         return;
       }
       setBotsWorkspace(result);
-      // 当前这位分身已经不在节点上了（在别处删掉的），回到 default
-      if (!result.bots.some((bot) => bot.id === activeBotIdRef.current)) {
-        setActiveThreadId(null);
-        setSessionsOpen(false);
-        switchActiveBot("default");
-      }
     } catch {
       // 取不到分身表不影响聊天
     }
-  }, [activeProfileIdRef]);
+  }, []);
 
   // 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话上，返回会话 id。
   // 节点没有会话接口时返回 null；别的原因绑不上就把原因抛出来
   const bindBotChat = useCallback(
     (botId: string): Promise<string | null> => {
-      const profileId = activeProfileIdRef.current;
+      const profileId = navRef.current.activeProfileId;
       const key = `${profileId}:${botId}`;
       // 同一位分身的绑定不并发：两个请求都查不到会话的话，会建出两个 "Bot Chat"
       const inFlight = botChatBindsRef.current.get(key);
@@ -505,7 +501,7 @@ export const App: React.FC = () => {
           profileId, botId,
         });
         // 绑定期间切过节点的话，这个会话已经不属于当前节点了
-        if (activeProfileIdRef.current === profileId) {
+        if (navRef.current.activeProfileId === profileId) {
           setThreads((prev) =>
             prev.map((t) =>
               t.id === canonicalThreadId(profileId, botId)
@@ -524,39 +520,52 @@ export const App: React.FC = () => {
       );
       return task;
     },
-    [connectionRef, activeProfileIdRef]
+    [connectionRef]
   );
 
+  const switchProfile = useCallback((profileId: string) => {
+    navigate({ type: "SWITCH_PROFILE", profileId });
+    setCatalog(null);
+    setBotsWorkspace(null);
+    setConnection(null);
+    botsSeqRef.current++;
+    catalogSeqRef.current++;
+  }, [navigate]);
+
   const refreshHealth = useCallback(
-    async (silent = false) => {
+    async (silent = false, profileId?: string) => {
+      // 保存节点期间，焦点事件读到的旧配置不能抢回导航。
+      if (!profileId && switchingProfileRef.current) return;
+      switchingProfileRef.current = !!profileId;
+      const seq = ++healthSeqRef.current;
       if (!silent) setCheckingHealth(true);
       try {
-        const boot = await invoke<BootstrapState>("get_bootstrap_state");
-        setProfiles(boot.profiles);
-        if (boot.activeProfileId !== activeProfileIdRef.current) {
-          setActiveThreadId(null);
-          setSessionsOpen(false);
-          setBotsWorkspace(null);
-          setCatalog(null);
-          catalogSeqRef.current++;
-          botsSeqRef.current++;
-          switchActiveBot("default");
-          activeProfileIdRef.current = boot.activeProfileId;
+        if (profileId) switchProfile(profileId);
+        else {
+          const boot = await invoke<BootstrapState>("get_bootstrap_state");
+          if (seq !== healthSeqRef.current) return;
+          setProfiles(boot.profiles);
+          if (boot.activeProfileId !== navRef.current.activeProfileId) switchProfile(boot.activeProfileId);
         }
-        setActiveProfileId(boot.activeProfileId);
-        const status = await invoke<ConnectionStatus>("check_health");
+        const status = profileId
+          ? await invoke<ConnectionStatus>("switch_profile", { profileId })
+          : await invoke<ConnectionStatus>("check_health");
+        if (seq !== healthSeqRef.current) return;
         setConnection(status);
         if (status.ok) {
           void refreshCatalog();
           void refreshBots();
         }
       } catch (err) {
-        setConnection(failedConnection(err));
+        if (seq === healthSeqRef.current) setConnection(failedConnection(err));
       } finally {
-        if (!silent) setCheckingHealth(false);
+        if (seq === healthSeqRef.current) {
+          switchingProfileRef.current = false;
+          setCheckingHealth(false);
+        }
       }
     },
-    [failedConnection, refreshCatalog, refreshBots]
+    [failedConnection, refreshCatalog, refreshBots, switchProfile]
   );
 
   useEffect(() => {
@@ -575,56 +584,30 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("focus", onFocus);
   }, [refreshHealth]);
 
-  const handleSelectProfile = async (profileId: string) => {
-    activeProfileIdRef.current = profileId;
-    setActiveProfileId(profileId);
-    setActiveThreadId(null);
-    // 上一个节点的会话列表、分身表不能挂在下一个节点名下
-    setCatalog(null);
-    setBotsWorkspace(null);
-    switchActiveBot("default");
-    botsSeqRef.current += 1;
-    catalogSeqRef.current++;
-    setSessionsOpen(false);
-    setCheckingHealth(true);
-    try {
-      const status = await invoke<ConnectionStatus>("switch_profile", {
-        profileId,
-      });
-      setConnection(status);
-      if (status.ok) {
-        void refreshCatalog();
-        void refreshBots();
-      }
-    } catch (err) {
-      setConnection(failedConnection(err));
-    } finally {
-      setCheckingHealth(false);
-    }
-  };
-
-  const handleNewChat = useCallback(() => {
-    setActiveThreadId(null);
-  }, []);
+  const handleSelectProfile = (profileId: string) => refreshHealth(false, profileId);
+  const handleNewChat = () => navigate({ type: "NEW_DEFAULT_CHAT" });
 
   // 浏览分身只发 GET。没有绑定的主对话在首次发送时才创建。
   const handleSelectBot = (botId: string) => {
-    if (showSessions && botId === activeBotId && currentThread?.isCanonicalBotChat) {
-      refreshSessions();
-      if (currentThread?.remoteSessionId) openThread(currentThread);
-      return;
-    }
+    if (navRef.current.activeProfileId !== activeProfileId) return;
     const { thread } = ensureCanonicalBotThread(threadsRef.current, activeProfileId, { id: botId });
-    setSidebarPinned(true);
-    setSessionsOpen(true);
+    if (!narrow) setSidebarPinned(true);
     refreshSessions();
-    openThread(thread);
+    navigate({ type: "SELECT_BOT_ROSTER", botId });
+    readThread(thread);
   };
 
   const handleBotDeleted = (botId: string) => {
-    const threadId = canonicalThreadId(activeProfileIdRef.current, botId);
-    setThreads((prev) => prev.filter((t) => t.id !== threadId));
-    if (activeThreadIdRef.current === threadId) setActiveThreadId(null);
+    const threadId = canonicalThreadId(activeProfileId, botId);
+    setThreads(prev => prev.filter(t => t.id !== threadId));
+    const deletedScope = scopeKey(activeProfileId, botId, "");
+    beginDirectoryRequest(botSessionsReqSeqRef.current, deletedScope);
+    setDirectories(prev => {
+      const copy = { ...prev };
+      delete copy[deletedScope];
+      return copy;
+    });
+    if (navRef.current.activeProfileId === activeProfileId) navigate({ type: "BOT_DELETED_FALLBACK", deletedBotId: botId });
   };
 
   // 发起一场圆桌：建一段记着与会分身的空对话，把问题发进去讨论就开始
@@ -637,7 +620,7 @@ export const App: React.FC = () => {
     const thread: ChatThread = {
       id: `th_${now}`,
       title,
-      profileId: activeProfileIdRef.current,
+      profileId: navRef.current.activeProfileId,
       participantBotIds,
       sessionKey: sessionKeyOf(`th_${now}`),
       lastResponseId: null,
@@ -645,9 +628,7 @@ export const App: React.FC = () => {
       updatedAt: now,
     };
     setThreads((prev) => [thread, ...prev]);
-    setActiveThreadId(thread.id);
-    switchActiveBot("default");
-    setSidebarPeekOpen(false);
+    navigate({ type: "START_ROUNDTABLE", threadId: thread.id });
   };
 
   const handleOpenConfig = useCallback(async () => {
@@ -682,8 +663,8 @@ export const App: React.FC = () => {
     const thread = visibleThreads.find(t => t.id === id);
     const sessionId = thread?.remoteSessionId && scopeKey(activeProfileId, thread.botId ?? "default", thread.remoteSessionId);
     setThreads((prev) => prev.filter((t) => t.id !== id));
-    if (activeThreadIdRef.current === id) {
-      setActiveThreadId(null);
+    if (navRef.current.activeThreadId === id) {
+      navigate({ type: "ACTIVE_THREAD_DELETED", deletedThreadBotId: thread && resolveActualTargetBotId(nav, thread) });
     }
     if (sessionId) {
       // 服务端上的会话不删：别的平台可能还在用。只是从这里不再列出来
@@ -714,19 +695,15 @@ export const App: React.FC = () => {
     const requestId = activeRequestIdRef.current;
     if (!requestId) return;
     // 先记下这次取消，残余事件从此失效
-    cancelledReqIdRef.current = requestId;
+    const cancelledThreadId = streamingThreadIdRef.current;
     releaseStream();
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
     // 调度器在请下一位发言之前会看到它，不再往下进行
     if (roundtableRef.current) roundtableRef.current.cancelled = true;
-    try {
-      await invoke("cancel_stream", { requestId });
-    } catch (err) {
-      showToast(`停止请求没有送达：${errorText(err)}`);
-    }
+    // 在等待停止回执之前结算当前轮，迟到回执不能取消下一轮。
     setThreads((prev) =>
-      prev.map((thread) => ({
+      prev.map((thread) => thread.id !== cancelledThreadId ? thread : ({
         ...thread,
         messages: thread.messages.map((message) =>
           message.status === "streaming"
@@ -748,13 +725,18 @@ export const App: React.FC = () => {
         ),
       }))
     );
+    try {
+      await invoke("cancel_stream", { requestId });
+    } catch (err) {
+      showToast(`停止请求没有送达：${errorText(err)}`);
+    }
   }, [releaseStream, showToast]);
 
   const handleSteer = async (text: string) => {
     const requestId = activeRequestIdRef.current;
     const threadId = streamingThreadIdRef.current;
     const messageId = threadsRef.current.find(t => t.id === threadId)?.messages.find(m => m.status === "streaming")?.id;
-    if (!requestId || !messageId || threadId !== activeThreadIdRef.current) {
+    if (!requestId || !messageId || threadId !== navRef.current.activeThreadId) {
       showToast("运行状态已变化，内容已保留，请确认后发送");
       return false;
     }
@@ -848,6 +830,7 @@ export const App: React.FC = () => {
       showToast("等这一轮回答结束后再派生分支");
       return;
     }
+    const origin = selection.current;
     let forked = forkThreadAt(thread, messageId, `th_${Date.now()}`, Date.now());
     // 圆桌的分支是一段普通对话：成员的响应链接不上，第一轮带着讨论记录补种
     if (isRoundtableThread(thread)) {
@@ -883,14 +866,14 @@ export const App: React.FC = () => {
       }
     }
     setThreads((prev) => [forked, ...prev]);
-    if (activeProfileIdRef.current !== thread.profileId || activeThreadIdRef.current !== thread.id) return;
+    if (origin !== selection.current || navRef.current.activeThreadId !== thread.id) return;
     refreshSessions();
-    setActiveThreadId(forked.id);
+    navigate({ type: "SELECT_THREAD", thread: forked, fromPalette: true });
     showToast("已派生出新的对话分支");
   };
 
   const handleContinueIncomplete = () => {
-    const threadId = activeThreadIdRef.current;
+    const threadId = navRef.current.activeThreadId;
     // 续跑之后这条回答就算处理过了，续跑胶囊不再出现
     setThreads((prev) =>
       prev.map((thread) =>
@@ -912,20 +895,10 @@ export const App: React.FC = () => {
   // 工作目录和模型跟着对话走。还没有对话时先记成草稿，
   // 第一条消息建出对话时带过去，之后新开的对话又回到默认
   const overrideFor = (value: string | null, field: "workingDir" | "modelOverride") => {
-    const threadId = activeThreadIdRef.current;
+    updateDraft(d => ({ ...d, [field]: value }));
     if (preview) setPreview(prev => prev && { ...prev, [field]: value });
-    if (threadId && threadsRef.current.some((t) => t.id === threadId)) {
-      setThreads((prev) =>
-        prev.map((thread) =>
-          thread.id === threadId ? { ...thread, [field]: value } : thread
-        )
-      );
-    } else if (preview) return;
-    else if (field === "workingDir") {
-      setDraftWorkingDir(value);
-    } else {
-      setDraftModelOverride(value);
-    }
+    if (activeThreadId) setThreads(prev => prev.map(thread => thread.id === activeThreadId
+      ? { ...thread, [field]: value } : thread));
   };
 
   const handleSetWorkingDir = (dir: string | null) =>
@@ -951,6 +924,7 @@ export const App: React.FC = () => {
   const keysRef = useLatest({
     cancel: () => void handleCancelStream(),
     newChat: handleNewChat,
+    toggleSidebar,
     openConfig: () => void handleOpenConfig(),
     openPalette: () => openPalette(),
     decide: (approval: PendingApproval, choice: ApprovalChoice) =>
@@ -982,8 +956,7 @@ export const App: React.FC = () => {
           }
         } else if (e.metaKey && key === "b") {
           e.preventDefault();
-          setSidebarPeekOpen(false);
-          setSidebarPinned((v) => !v);
+          keysRef.current.toggleSidebar();
         } else if (e.metaKey && key === "n") {
           e.preventDefault();
           setPaletteOpen(false);
@@ -1042,7 +1015,7 @@ export const App: React.FC = () => {
   // 等散场再由发起方收尾
   const streamTurn = async (
     request: TurnRequest,
-    options: { speaker?: boolean } = {}
+    options: { speaker?: boolean; onAccepted?: () => void; onFailure?: (message: string) => void } = {}
   ): Promise<TurnOutcome> => {
     const { threadId, assistantMessage, requestId } = request;
     const assistantMessageId = assistantMessage.id;
@@ -1054,7 +1027,8 @@ export const App: React.FC = () => {
     setActiveRequestId(requestId);
     setStreamingBotId(request.botId);
     streamingRef.current = true;
-    cancelledReqIdRef.current = null;
+    setAdmitted(false);
+    let accepted = false;
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
 
@@ -1126,7 +1100,12 @@ export const App: React.FC = () => {
     const onEvent = new Channel<StreamEvent>();
     onEvent.onmessage = (ev) => {
       // 取消之后才姗姗来迟的事件直接丢弃
-      if (settled || cancelledReqIdRef.current === requestId) return;
+      if (settled || activeRequestIdRef.current !== requestId) return;
+      if (!accepted && ev.type !== "error") {
+        accepted = true;
+        setAdmitted(true);
+        options.onAccepted?.();
+      }
       switch (ev.type) {
         case "activity":
           setThreads(prev => patchMessage(prev, m => ({
@@ -1317,6 +1296,7 @@ export const App: React.FC = () => {
           if (!finish()) return;
           failure = ev.message;
           markFailed(ev.message);
+          options.onFailure?.(ev.message);
           break;
         }
       }
@@ -1345,15 +1325,16 @@ export const App: React.FC = () => {
       });
     } catch (err) {
       // 用户主动取消不算出错
-      if (cancelledReqIdRef.current === requestId) {
+      if (!settled && activeRequestIdRef.current !== requestId) {
         return { text, aborted: true, error: null };
       }
       if (!finish()) return { text, aborted: false, error: failure };
       failure = errorText(err);
       markFailed(failure);
+      options.onFailure?.(failure);
     }
     // 按 Esc 之后后端把任务掐掉，这个调用本身是正常返回的
-    if (cancelledReqIdRef.current === requestId) {
+    if (!settled && activeRequestIdRef.current !== requestId) {
       return { text, aborted: true, error: null };
     }
     return { text, aborted: false, error: failure };
@@ -1364,7 +1345,9 @@ export const App: React.FC = () => {
   // 整场算一次"正在生成"，按一次 Esc 全场叫停
   const runRoundtableTurn = async (
     thread: ChatThread,
-    input: RoundtableInput
+    input: RoundtableInput,
+    onAccepted: () => void,
+    onFailure: (message: string) => void
   ): Promise<void> => {
     const threadId = thread.id;
     const participantIds = thread.participantBotIds ?? [];
@@ -1488,7 +1471,7 @@ export const App: React.FC = () => {
           skillHint: null,
           botId: speaker.id,
         },
-        { speaker: true }
+        { speaker: true, onAccepted: turn === 1 ? onAccepted : undefined, onFailure }
       );
 
       if (outcome.aborted) {
@@ -1543,37 +1526,53 @@ export const App: React.FC = () => {
     text: string,
     attachments: ComposerAttachment[] = [],
     skillHint: string | null = null,
-    accepted?: () => void
+    fromDraft = false
   ) => {
     // 发送前的准备（给永久 Bot Chat 绑会话）期间也算在生成：连按回车不会发出两条
     if (activeRequestIdRef.current || sendPendingRef.current) {
       showToast("上一条消息正在处理，草稿已保留");
       return;
     }
-    sendPendingRef.current = true;
+    const pending = Symbol();
+    sendPendingRef.current = pending;
     try {
       // 文本附件的正文跟在消息后面，图片单独走结构化字段
       const prompt = buildPrompt(text, attachments);
       const images = imagesOf(attachments);
       const textFiles = attachments.filter((item) => item.kind === "text");
-      const draftCwd = draftWorkingDir;
-      const draftModel = draftModelOverride;
-
       const now = Date.now();
-      if (isReadingRemoteThread || readError || currentThread?.readOnly || effort.checking) return;
+      const origin = selection.current;
+      if (draftSlotKeyOf(navRef.current) !== draftKey || isReadingRemoteThread || readError ||
+          currentThread?.readOnly || effort.checking || (activeThreadId && !currentThread)) return;
+      if (!connection?.ok) {
+        showToast(connection?.error || "节点尚未连接，草稿已保留");
+        return;
+      }
       const existing = currentThread;
+      // 程序触发的续跑不消费输入框。/compact 也只消费命令本身，不清理未提交的附件。
+      const sent = { ...draft, attachments };
+      let acceptedKey: string | undefined;
+      const consume = (key: string) => {
+        if (!fromDraft) return;
+        acceptedKey = key;
+        setDraftsBySlot(prev => consumeDraft(prev, draftKey, sent, key));
+      };
+      const restore = (error: string) => {
+        const key = acceptedKey;
+        if (key) setDraftsBySlot(prev => ({ ...prev, [key]: returnDraft(prev[key] ?? emptyDraft(), sent) }));
+        if (!existing && !key) showToast(error);
+      };
 
       if (existing && isRoundtableThread(existing)) {
-        accepted?.();
         const run = runRoundtableTurn(existing, {
           text,
           prompt,
           textFiles,
           images,
           now,
-        });
+        }, () => consume(draftKey), restore);
         // 走到这里第一位成员的请求已经登记上了，后面按 Esc 停的就是它
-        sendPendingRef.current = false;
+        sendPendingRef.current = null;
         if (images.length > 0) {
           showToast("圆桌讨论不带图片：图片留在对话里，文字才会带给各位专家");
         }
@@ -1581,55 +1580,32 @@ export const App: React.FC = () => {
         return;
       }
 
-      // 这段对话发给哪位专家分身：已有的对话跟着自己走，新开的对话归在当前这位名下
-      const botId = existing ? existing.botId ?? "default" : activeBotIdRef.current;
-      const targetThreadId = existing ? existing.id : `th_${now}`;
-      if (!existing) {
-        effort.transfer(targetThreadId);
-        setActiveThreadId(targetThreadId);
-        // 草稿已经落到这条新对话上，之后新开的对话回到默认
-        setDraftWorkingDir(null);
-        setDraftModelOverride(null);
+      const botId = resolveActualTargetBotId(nav, existing);
+      if (!botId) return;
+      const targetThreadId = existing?.id ?? `th_${crypto.randomUUID()}`;
+      const previousResponseId = existing?.lastResponseId ?? null;
+      let remoteSessionId = existing?.remoteSessionId ?? null;
+      const workingDir = draft.workingDir;
+      const modelOverride = draft.modelOverride;
+      const sessionKey = existing?.sessionKey || sessionKeyOf(targetThreadId);
+      const conversationHistory = existing && needsHistorySeed(existing) ? historyTurnsOf(existing.messages) : [];
+
+      try {
+        if (existing?.isCanonicalBotChat && !remoteSessionId) {
+          remoteSessionId = await bindBotChat(botId);
+        } else if (!existing && botId !== "default" && connection.capabilities?.supportsSessionsApi) {
+          // 独立分身会话延迟到首发才创建，绝不复用永久主对话。
+          remoteSessionId = await invoke<string>("create_bot_session", { profileId: activeProfileId, botId });
+        }
+      } catch (err) {
+        showToast((existing ? "主对话绑定失败：" : "新建会话失败：") + errorText(err));
+        return;
+      }
+      if (selection.current !== origin) {
+        showToast("会话已切换，消息未发送，草稿已保留");
+        return;
       }
 
-      let previousResponseId: string | null = null;
-      let remoteSessionId: string | null = null;
-      let workingDir: string | null = null;
-      let modelOverride: string | null = null;
-      let sessionKey = sessionKeyOf(targetThreadId);
-      let conversationHistory: HistoryTurn[] = [];
-
-      if (existing) {
-        previousResponseId = existing.lastResponseId;
-        remoteSessionId = existing.remoteSessionId ?? null;
-        workingDir = existing.workingDir ?? null;
-        modelOverride = existing.modelOverride ?? null;
-        sessionKey = existing.sessionKey || sessionKeyOf(existing.id);
-        if (needsHistorySeed(existing)) {
-          conversationHistory = historyTurnsOf(existing.messages);
-        }
-        // 永久 Bot Chat 还没绑到服务端的会话上：发这一条之前补绑一次。
-        // 路由或鉴权失败不能退回普通会话。
-        if (existing.isCanonicalBotChat && !remoteSessionId) {
-          try {
-            remoteSessionId = await bindBotChat(botId);
-          } catch (err) {
-            showToast("主对话绑定失败：" + errorText(err));
-            return false;
-          }
-          // 绑定期间切过节点：这条消息不发了，发出去会落到另一个节点上
-          if (activeProfileIdRef.current !== activeProfileId) {
-            showToast("节点切换了，这条消息没有发出");
-            return;
-          }
-        }
-      } else {
-        workingDir = draftCwd;
-        modelOverride = draftModel;
-      }
-
-      accepted?.();
-      if (existing && activeThreadIdRef.current === existing.id) setActiveThreadId(existing.id);
       const userMessage: ChatMessage = {
         id: `u_${now}`,
         role: "user",
@@ -1652,15 +1628,31 @@ export const App: React.FC = () => {
 
       const base: ChatThread = existing ?? {
         id: targetThreadId, profileId: activeProfileId, sessionKey, workingDir, modelOverride,
-        ...(botId === "default" ? {} : { botId }),
+        botId,
         title: "新会话", lastResponseId: null, messages: [], updatedAt: now,
       };
       const updated: ChatThread = {
-        ...base, remoteSessionId,
+        ...base, remoteSessionId, workingDir, modelOverride,
         title: base.title === "新会话" ? text.slice(0, 32) : base.title,
         messages: [...base.messages, userMessage, assistantMessage], updatedAt: now,
       };
-      setThreads(prev => [updated, ...prev.filter(t => t.id !== updated.id)]);
+      const appendTurn = () => setThreads(prev => [updated, ...prev.filter(t => t.id !== updated.id)]);
+      if (existing) {
+        setPreview(null);
+        appendTurn();
+      }
+      const onAccepted = () => {
+        if (existing) {
+          consume(draftKey);
+          return;
+        }
+        const action = { type: "BIND_NEW_THREAD_CREATED", threadId: targetThreadId, botId } as const;
+        appendTurn();
+        consume(draftSlotKeyOf(reduceNav(nav, action)));
+        forgetLegacyEffort(activeProfileId, botId, "");
+        // 等待首帧时可能已经切走了。只写原槽和原会话，不切回、不抢焦点。
+        if (selection.current === origin && navRef.current.narrowView === nav.narrowView) navigate(action);
+      };
 
       const stream = streamTurn({
         requestId: `req_${now}`,
@@ -1677,15 +1669,17 @@ export const App: React.FC = () => {
         reasoningEffort: effort.level,
         skillHint,
         botId: botId === "default" ? null : botId,
-      });
+      }, { onAccepted, onFailure: restore });
       // 走到这里请求已经登记上了，之后按 Esc 停的就是它
-      sendPendingRef.current = false;
+      sendPendingRef.current = null;
       const outcome = await stream;
       // 这一轮出错：多半是这位分身这会儿路由不过去。顺手刷新分身表，面板里的提示条才是最新的
-      if (outcome.error !== null) void refreshBots();
-      if (activeProfileIdRef.current === activeProfileId && activeBotIdRef.current === botId) refreshSessions();
+      if (navRef.current.activeProfileId === activeProfileId && navRef.current.draftTargetBotId === botId) {
+        if (outcome.error !== null) void refreshBots();
+        refreshSessions();
+      }
     } finally {
-      sendPendingRef.current = false;
+      if (sendPendingRef.current === pending) sendPendingRef.current = null;
     }
   };
 
@@ -1698,7 +1692,9 @@ export const App: React.FC = () => {
     ...localThreads,
     ...historyRows(activeProfileId, "default", summaries, [], hiddenRemoteIds),
   ].sort((a, b) => b.updatedAt - a.updatedAt);
-  const listing = directory?.scope === scope ? directory : undefined;
+  const currentThread = preview?.profileId === activeProfileId && preview.id === activeThreadId
+    ? preview : localThreads.find(t => t.id === activeThreadId) ?? null;
+  const activeBotId = resolveActualTargetBotId(nav, currentThread) ?? "default";
   const rows = React.useMemo(() => historyRows(activeProfileId, activeBotId, listing?.rows ?? [], threads, hiddenRemoteIds),
     [activeProfileId, activeBotId, listing, threads, hiddenRemoteIds]);
   const canonical = ensureCanonicalBotThread(localThreads, activeProfileId, { id: activeBotId }).thread;
@@ -1706,30 +1702,27 @@ export const App: React.FC = () => {
   const main = mainRow ? { ...canonical, remoteSessionId: mainRow.remoteSessionId, readOnly: mainRow.readOnly } : canonical;
   useEffect(() => {
     if (listing && main.remoteSessionId && activeThreadId === main.id && preview && !preview.remoteSessionId && !sendPendingRef.current) {
-      openThread(main);
+      readThread(main);
     }
-  }, [listing, activeThreadId, main.remoteSessionId]);
+  }, [listing, activeThreadId, main.remoteSessionId, preview?.remoteSessionId, readThread]);
 
-  const currentThread = preview?.profileId === activeProfileId && preview.id === activeThreadId
-    ? preview : localThreads.find(t => t.id === activeThreadId) ?? null;
   const currentMessages = currentThread?.messages ?? [];
   const currentRow = rows.find(t => t.id === activeThreadId);
   const lastSync = useRef(new Map<string, number>());
   useEffect(() => {
     const syncMirror = () => {
       if (!currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
-      if (currentThread.messages.every(m => m.id.startsWith("rm_"))) openThread(currentThread);
+      if (currentThread.messages.every(m => m.id.startsWith("rm_"))) readThread(currentThread);
     };
     window.addEventListener("focus", syncMirror);
     return () => window.removeEventListener("focus", syncMirror);
-  }, [currentThread, reading, openThread]);
+  }, [currentThread, reading, readThread]);
   const remoteTime = listing?.rows.find(r => r.id === currentRow?.remoteSessionId)?.updatedAtMs ?? 0;
   const remoteChanged = currentThread && !reading && !activeRequestId &&
     currentThread.messages.some(m => !m.id.startsWith("rm_")) &&
     remoteTime > Math.max(currentThread.updatedAt, lastSync.current.get(currentThread.id) ?? 0) + 1000;
   const isReadingRemoteThread = reading;
   const showStageZero = !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
-  const bots = botsWorkspace?.bots ?? [];
   const rosterShown = showBotRoster(bots);
   const activeBot =
     activeBotId === "default"
@@ -1741,36 +1734,44 @@ export const App: React.FC = () => {
     : visibleThreads;
   // 节点上有两位以上分身时侧栏也值得打开：花名册在那里面
   const sidebarReachable = visibleThreads.length >= 2 || bots.length > 0;
-  const canUnlockHistoryNav = sidebarReachable || sidebarPinned;
+  const canUnlockHistoryNav = narrow || sidebarReachable || sidebarPinned;
   const canSteer = Boolean(connection?.capabilities?.supportsSteer);
   const jobsAvailable = Boolean(connection?.capabilities?.supportsJobsApi);
-  const activeWorkingDir = currentThread
-    ? currentThread.workingDir ?? null
-    : draftWorkingDir;
-  const activeModelOverride = currentThread
-    ? currentThread.modelOverride ?? null
-    : draftModelOverride;
-
+  const draftKey = draftSlotKeyOf(nav);
+  const draft = draftsBySlot[draftKey] ?? {
+    ...emptyDraft(currentThread), ...legacyEffort(activeProfileId, activeBotId, activeThreadId ?? ""),
+  };
+  const updateDraft = (change: (current: ComposerDraft) => ComposerDraft) => {
+    // 首发已消费并删除原槽后，晚读完的附件应落入空槽，不能复活旧快照。
+    const fallback = draftsBySlot[draftKey] ? emptyDraft(currentThread) : draft;
+    setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(prev[draftKey] ?? fallback) }));
+  };
+  const { workingDir: activeWorkingDir, modelOverride: activeModelOverride } = draft;
   const effort = useEffort(activeProfileId, activeBotId, activeThreadId ?? "",
     activeModelOverride ?? currentThread?.sessionModel ?? null, paletteOpen,
-    Boolean(currentThread?.readOnly || currentThread?.participantBotIds || readError));
+    Boolean(currentThread?.readOnly || currentThread?.participantBotIds || readError), draft, updateDraft);
   const continueHere = () => {
     if (!currentThread?.readOnly || currentThread.id !== confirmCopy || reading || readError ||
-        currentThread.profileId !== activeProfileId || (currentThread.botId ?? "default") !== activeBotId) return;
-    const { thread, draft } = continuation(currentThread, "th_" + crypto.randomUUID(), Date.now());
-    copyDraft.current(scopeKey(activeProfileId, activeBotId, thread.id), draft);
-    setThreads(prev => [thread, ...prev]);
-    setActiveThreadId(thread.id);
+        draftSlotKeyOf(navRef.current) !== draftKey) return;
+    const { thread, draft: fallback } = continuation(currentThread, "th_" + crypto.randomUUID(), Date.now());
+    const action = { type: "BIND_NEW_THREAD_CREATED", threadId: thread.id, botId: activeBotId } as const;
+    const target = draftSlotKeyOf(reduceNav(nav, action));
+    setDraftsBySlot(prev => {
+      const source = prev[draftKey] ?? draft;
+      return { ...prev, [target]: continuationDraft(source, fallback) };
+    });
+    setThreads(prev => [{ ...thread, workingDir: activeWorkingDir, modelOverride: activeModelOverride }, ...prev]);
+    navigate(action);
     showToast("已创建本地会话。确认内容后再发送");
   };
 
   const composerProps: Omit<ComposerProps, "centered"> = {
-    copyDraft,
-    draftKey: scopeKey(activeProfileId, activeBotId, activeThreadId ?? ""),
+    draft, draftKey, onDraftChange: updateDraft,
+    visible: showChat && !paletteOpen && !botsSheetOpen && !roundtableOpen && !jobsOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
     sendBlocked: effort.checking || reading || Boolean(readError || currentThread?.readOnly),
-    canSteer: canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
+    canSteer: admitted && canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
     skills: catalog?.skills ?? [],
     bots,
     activeBotId,
@@ -1798,75 +1799,68 @@ export const App: React.FC = () => {
     onSetModelOverride: handleSetModelOverride,
   };
 
+  const primary = (mode: "pinned" | "floating") => (
+    <Sidebar mode={mode} bots={bots} inspectedBotId={inspectedBotId}
+      onReturnToChat={narrow ? toggleSidebar : undefined}
+      activeBotId={activeBotId} streamingBotId={streamingBotId}
+      threads={visibleThreads} activeThreadId={activeThreadId}
+      onSelectThread={handleSelectThread} onDeleteThread={handleDeleteThread}
+      onSelectBot={handleSelectBot} onOpenBotsSheet={openBotsSheet}/>
+  );
+  const sessions = secondary && inspectedBotId && (
+    <SessionSidebar key={scope} bot={activeBot?.name ?? inspectedBotId}
+      rows={rows.filter(t => t !== mainRow && !t.isCanonicalBotChat)} main={main}
+      loading={!listing} error={listing?.error ?? ""} activeId={activeThreadId}
+      onBack={() => navigate({ type: "COLLAPSE_BOT_PANE" })}
+      onReturnAll={narrow ? () => navigate({ type: "NARROW_BACK" }) : undefined}
+      onCreate={() => navigate({ type: "NEW_BOT_CHAT", botId: inspectedBotId })}
+      onOpen={openThread}
+      onRefresh={() => { refreshSessions(); if (currentThread?.remoteSessionId) readThread(currentThread); }}/>
+  );
+
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-transparent text-zinc-900 dark:text-zinc-100">
       {/* 常驻态毛玻璃侧边栏（仅用户主动固定时占宽） */}
-      <SidebarMotion open={sidebarPinned && !layout.single}>
-        <ResizableColumn width={layout.bots} label="调整分身栏宽度" onResize={width => resizeColumn("bots", width)}>
-          <Sidebar
-            sessionsOpen={showSessions}
-            mode="pinned"
-            bots={bots}
-            activeBotId={activeBotId}
-            streamingBotId={streamingBotId}
-            threads={visibleThreads}
-            activeThreadId={activeThreadId}
-            onSelectThread={handleSelectThread}
-            onDeleteThread={handleDeleteThread}
-            onSelectBot={(botId) => void handleSelectBot(botId)}
-            onOpenBotsSheet={openBotsSheet}
-          />
-        </ResizableColumn>
-      </SidebarMotion>
-      <SidebarMotion open={showSessions}>
-        <ResizableColumn width={layout.sessions} label="调整会话栏宽度" onResize={width => resizeColumn("sessions", width)}>
-          <SessionSidebar key={scopeKey(activeProfileId, activeBotId, "")} bot={activeBot?.name ?? activeBotId}
-            rows={rows.filter(t => t !== mainRow && !t.isCanonicalBotChat)} main={main}
-            loading={!listing} error={listing?.error ?? ""} activeId={activeThreadId}
-            creating={Boolean(creating)} createError={createFailure.scope === scope ? createFailure.error : ""}
-            onBack={() => setSessionsOpen(false)} onCreate={createSession} onOpen={openThread}
-            onRefresh={() => { refreshSessions(); if (currentThread?.remoteSessionId) openThread(currentThread); }}/>
-        </ResizableColumn>
-      </SidebarMotion>
+      {narrow ? showPrimary && primary("pinned") : (
+        <SidebarMotion open={showPrimary}>
+          <ResizableColumn width={layout.bots} label="调整分身栏宽度" onResize={width => resizeColumn("bots", width)}>
+            {primary("pinned")}
+          </ResizableColumn>
+        </SidebarMotion>
+      )}
+      {narrow ? showSessions && sessions : (
+        <SidebarMotion open={showSessions}>
+          <ResizableColumn width={layout.sessions} label="调整会话栏宽度" onResize={width => resizeColumn("sessions", width)}>
+            {sessions}
+          </ResizableColumn>
+        </SidebarMotion>
+      )}
 
       {/* 触发区和抽屉共用离开事件，快速越过抽屉时也能收起。 */}
-      {!sidebarPinned && sidebarReachable && (
+      {!narrow && !sidebarPinned && sidebarReachable && (
         <div
           onMouseEnter={() => setSidebarPeekOpen(true)}
           onMouseLeave={() => setSidebarPeekOpen(false)}
           className="fixed left-0 top-11 bottom-0 w-2.5 z-30"
         >
           <SidebarMotion floating open={sidebarPeekOpen}>
-            <Sidebar
-              mode="floating"
-              bots={bots}
-              activeBotId={activeBotId}
-              streamingBotId={streamingBotId}
-              threads={visibleThreads}
-              activeThreadId={activeThreadId}
-              onSelectThread={handleSelectThread}
-              onDeleteThread={handleDeleteThread}
-              onSelectBot={handleSelectBot}
-              onOpenBotsSheet={openBotsSheet}
-            />
+            {primary("floating")}
           </SidebarMotion>
         </div>
       )}
 
       {/* 主舞台 */}
-      <main className="flex-1 min-w-0 h-full flex flex-col bg-white/95 dark:bg-[#141416]/95 backdrop-blur-md">
+      <main style={showChat ? undefined : { display: "none" }} className="flex-1 min-w-0 h-full flex flex-col bg-white/95 dark:bg-[#141416]/95 backdrop-blur-md">
         <TitleBar
           canShowSidebarToggle={canUnlockHistoryNav}
-          sidebarPinned={sidebarPinned}
-          onToggleSidebar={() => {
-            setSidebarPeekOpen(false);
-            setSidebarPinned((v) => !v);
-          }}
+          sidebarPinned={!narrow && sidebarPinned}
+          backToSessions={narrow && secondary}
+          onToggleSidebar={narrow && secondary ? () => navigate({ type: "NARROW_BACK" }) : toggleSidebar}
           profiles={profiles}
           activeProfileId={activeProfileId}
           connection={connection}
           checkingHealth={checkingHealth}
-          hasActiveMessages={Boolean(currentMessages.length)}
+          canStartNewChat={!!activeThreadId || !!inspectedBotId}
           activeBot={activeBot}
           totalBotsCount={bots.length}
           onNewChat={handleNewChat}
@@ -1884,7 +1878,7 @@ export const App: React.FC = () => {
           }
         >
           {readError ? (
-            <div role="alert" className="m-auto p-6 text-sm break-words">{readError} <button className="underline" onClick={() => currentThread && openThread(currentThread)}>重试</button></div>
+            <div role="alert" className="m-auto p-6 text-sm break-words">{readError} <button className="underline" onClick={() => currentThread && readThread(currentThread)}>重试</button></div>
           ) : showStageZero ? (
             currentThread && isRoundtableThread(currentThread) ? (
               /* 刚开的圆桌：议题当标题，把问题发出去讨论就开始 */
@@ -1892,17 +1886,17 @@ export const App: React.FC = () => {
                 <Users className="w-5 h-5 shrink-0 text-zinc-400 dark:text-zinc-500" />
                 {currentThread.title}
               </h1>
-            ) : activeBot && activeBot.id !== "default" ? (
+            ) : activeBotId !== "default" ? (
               /* 当前这位不是 default：标题换成它的名字，下面一行是它的职责 */
               <div className="flex flex-col items-center mb-6">
                 <h1 className="flex items-center gap-2.5 text-xl font-medium tracking-tight text-zinc-800 dark:text-zinc-200">
                   <span
                     className="w-2.5 h-2.5 rounded-full"
-                    style={{ backgroundColor: botAccentHex(activeBot.id) }}
+                    style={{ backgroundColor: botAccentHex(activeBotId) }}
                   />
-                  {activeBot.name}
+                  {activeBot?.name ?? "@" + activeBotId}
                 </h1>
-                {activeBot.description && (
+                {activeBot?.description && (
                   <p className="mt-2 max-w-md text-center text-xs leading-relaxed text-zinc-400 dark:text-zinc-500">
                     {activeBot.description}
                   </p>
@@ -1940,14 +1934,14 @@ export const App: React.FC = () => {
           {remoteChanged && currentThread && (
             <button className="text-xs mb-2 underline" onClick={() => {
               lastSync.current.set(currentThread.id, remoteTime);
-              openThread(currentThread);
+              readThread(currentThread);
             }}>服务端有更新，点击同步</button>
           )}
           {currentThread?.readOnly && !readError && !reading && (
             <div className="mx-6 mb-2 text-center text-xs text-zinc-600 dark:text-zinc-300">
               此会话只读，无法在原会话续聊。
               <button className="underline mr-3" onClick={() => setConfirmCopy(currentThread.id)}>在新会话继续</button>
-              <button disabled={Boolean(creating)} className="underline" onClick={createSession}>新建会话</button>
+              <button className="underline" onClick={handleNewChat}>新建会话</button>
             </div>
           )}
           {activeRequestId && streamingThreadIdRef.current !== activeThreadId &&
@@ -1963,7 +1957,7 @@ export const App: React.FC = () => {
             onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setConfirmCopy(null); } }}
             className="w-96 rounded-2xl bg-white dark:bg-zinc-900 p-5 shadow-xl">
             <h2 className="font-medium">在新会话继续</h2>
-            <p className="mt-3 text-sm leading-6">在当前节点的 @{activeBotId} 下复制已完成的可见对话文字和文字草稿。附件、工具记录、插话及失败轮次不复制。若没有草稿，最近被拒的提问会填入输入框。</p>
+            <p className="mt-3 text-sm leading-6">在当前节点的 @{activeBotId} 下复制已完成的可见对话文字和草稿（含未发送附件）。历史附件、工具记录、插话及失败轮次不复制。若没有草稿，最近被拒的提问会填入输入框。</p>
             <p className="mt-2 text-sm">原会话保持不变。确认后仅在本地创建，下次主动发送时才会一并提交上下文。</p>
             <div className="flex justify-end gap-4 mt-5 text-sm">
               <button autoFocus onClick={() => setConfirmCopy(null)}>取消</button>
@@ -1986,7 +1980,7 @@ export const App: React.FC = () => {
         currentModelOverride={activeModelOverride}
         threads={paletteThreads}
         bots={bots}
-        sidebarPinned={sidebarPinned}
+        sidebarPinned={showPrimary}
         canFork={Boolean(currentThread?.messages.length)}
         jobsAvailable={jobsAvailable}
         currentWorkingDir={activeWorkingDir}
@@ -1995,10 +1989,13 @@ export const App: React.FC = () => {
         onOpenBotsSheet={openBotsSheet}
         onOpenRoundtable={openRoundtable}
         onSelectBot={(botId) => void handleSelectBot(botId)}
-        onToggleSidebarPin={() => setSidebarPinned((v) => !v)}
+        onToggleSidebarPin={toggleSidebar}
         onSelectProfile={handleSelectProfile}
         onSelectModelOverride={handleSetModelOverride}
-        onSelectThread={handleSelectThread}
+        onSelectThread={id => {
+          const thread = paletteThreads.find(t => t.id === id);
+          if (thread) openThread(thread, true);
+        }}
         onForkCurrentThread={handleForkCurrentThread}
         onSetWorkingDir={handleSetWorkingDir}
         onRefreshHealth={() => void refreshHealth()}
@@ -2024,7 +2021,9 @@ export const App: React.FC = () => {
         isLocalGateway={Boolean(botsWorkspace?.isLocalGateway)}
         multiplexEnabled={Boolean(botsWorkspace?.multiplexEnabled)}
         models={catalog?.models ?? []}
-        onSelectBot={(botId) => void handleSelectBot(botId)}
+        onSelectBot={botId => {
+          if (overlaysRef.current.botsSheetOpen) handleSelectBot(botId);
+        }}
         onBotDeleted={handleBotDeleted}
         onRefreshBots={refreshBots}
         onNotify={showToast}

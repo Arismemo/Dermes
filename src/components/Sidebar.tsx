@@ -1,11 +1,12 @@
 import React from "react";
-import { Settings2, Trash2, Users } from "lucide-react";
+import { PanelLeft, Settings2, Trash2, Users } from "lucide-react";
 import { BotSummary, ChatThread } from "../types";
 import { botAccentHex, isRoundtableThread, showBotRoster } from "../lib/bots";
 
 interface SidebarProps {
   mode: "pinned" | "floating";
-  sessionsOpen?: boolean;
+  inspectedBotId?: string | null;
+  onReturnToChat?: () => void;
   /** 当前节点上的专家分身。至少两个时，侧栏顶部才出现分身花名册 */
   bots?: BotSummary[];
   /** 当前对话发给哪个专家分身 */
@@ -23,7 +24,8 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   mode,
-  sessionsOpen,
+  inspectedBotId,
+  onReturnToChat,
   bots = [],
   activeBotId = "default",
   streamingBotId = null,
@@ -60,7 +62,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     >
       {/* 常驻时顶部留出窗口红绿灯的位置，这一条顺便用来拖动窗口。
           侧栏的展开和收起统一走顶栏的按钮和 ⌘B，这里不放标题，也不放别针 */}
-      {!isFloating && <div data-tauri-drag-region className="h-11 shrink-0" />}
+      {onReturnToChat ? (
+        <div data-tauri-drag-region className="h-11 shrink-0 flex items-center pl-[84px]">
+          <button className="p-1.5" title="返回聊天 (⌘B)" onClick={onReturnToChat}><PanelLeft size={16}/></button>
+        </div>
+      ) : !isFloating && <div data-tauri-drag-region className="h-11 shrink-0" />}
 
       {/* 专家分身花名册：点一位就进它的永久 Bot Chat */}
       {showRoster && (
@@ -86,8 +92,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {bots.map((bot) => {
               // 当前就在这位分身名下（还没开普通对话，或者停在它的 Bot Chat 里）
               const isSelected =
-                activeBotId === bot.id &&
-                (sessionsOpen || !activeThreadId || activeThreadId.startsWith("botchat:"));
+                inspectedBotId === undefined
+                  ? activeBotId === bot.id && (!activeThreadId || activeThreadId.startsWith("botchat:"))
+                  : inspectedBotId === bot.id || (bot.id === "default" && activeBotId === "default" &&
+                    !!activeThreadId?.startsWith("botchat:"));
               const isWorking = bot.busy || streamingBotId === bot.id;
               const accent = botAccentHex(bot.id);
 

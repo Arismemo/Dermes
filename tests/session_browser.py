@@ -17,27 +17,37 @@ const sessions = JSON.parse(sessionStorage.mock || 'null') || {
 };
 const delay = ms => new Promise(r=>setTimeout(r,ms));
 window.calls = [];
+let node = "node";
+const profiles = [{id:"node",name:"Mock"}, {id:"two",name:"Second"}];
+const health = {ok:true, capabilities:{supportsSessionsApi:true,supportsRuns:true,supportsSteer:true}};
 window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   invoke: async (cmd, args={}) => {
     const {botId,offset,sessionId,profileId,payload,onEvent} = args;
     calls.push({cmd,botId,offset,sessionId,profileId,payload});
-    if (cmd==='get_bootstrap_state') return {activeProfileId:'node', profiles:[{id:'node',name:'Mock'}]};
-    if (cmd==='check_health') return {ok:true, capabilities:{supportsSessionsApi:true,supportsRuns:true,supportsSteer:true}};
-    if (cmd==='fetch_bots_workspace') return {bots:Object.keys(sessions).map(id=>({id,name:id,isDefault:id==='default'}))};
+    if (cmd==='get_bootstrap_state') return {activeProfileId:node,profiles};
+    if (cmd==='check_health') return health;
+    if (cmd==='switch_profile') { node=profileId; return health; }
+    if (cmd==='fetch_bots_workspace') return {bots:(window.singleBot?['default']:Object.keys(sessions)).map(id=>({id,name:id,isDefault:id==='default'}))};
     if (cmd==='fetch_workspace_catalog') return {models:[
       ...Array(5).fill({id:'luna',label:'luna',provider:'test'}),
       {id:'luna',label:'luna',provider:'other'}, {id:'luna-high',label:'luna',provider:'test'}
     ],skills:[],remoteSessions:root};
-    if (profileId && profileId!=='node') throw Error('profile');
+    if (profileId && profileId!==node) throw Error('profile');
     if (cmd==='reasoning_options') return { model:args.model||'test',provider:'mock',levels:botId==='writer'?[]:['low','high'] };
     if (cmd==='list_bot_sessions') {
+      if (botId==='coder' && window.pauseList && offset===0) {
+        window.pauseList=false;
+        await new Promise(r=>window.resumeList=r);
+        return {sessions:[row("stale","Stale result")],nextOffset:null};
+      }
       if (botId==='denied'&&!window.retry) throw Error('401');
       if (botId==='coder'&&window.slow) await delay(350);
       const all=sessions[botId];
       return {sessions:all.slice(offset,offset+200),nextOffset:all.length>offset+200?offset+200:null};
     }
     if (cmd==='create_bot_session') {
+      if (window.pauseCreate) await new Promise(r=>window.resumeCreate=r);
       if (window.failCreate) throw Error('404');
       const id='new-'+sessions[botId].length;
       sessions[botId].unshift(row(id,'新对话','api_server',Date.now()));
@@ -57,6 +67,11 @@ window.__TAURI_INTERNALS__ = {
       const {sessionId:id,botId:b,prompt} = payload;
       const emit = (type,data={})=>onEvent.onmessage({type,...data});
       window.emit=emit;
+      if (window.pauseSend) await new Promise(r=>window.resumeSend=r);
+      if (window.rejectSend) throw Error("401 denied");
+      if (payload.sessionKey.startsWith("group-")) {
+        emit("started"); emit("text_delta",{delta:"response"}); emit("completed"); return;
+      }
       emit('started',{sessionId:id,runId:'r',responseId:''});
       emit('queue_state',{queued:true});
       if (window.hold) await new Promise(r=>window.proceed=r);
@@ -77,6 +92,192 @@ window.__TAURI_INTERNALS__ = {
 class Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+
+def attach(text, slow=False):
+    text.evaluate("""(el,slow)=>{
+      const files=new DataTransfer();
+      const file=new File(["mock body"],"context.txt",{type:"text/plain"});
+      files.items.add(file);
+      if (slow) {
+        const read=File.prototype.text;
+        File.prototype.text=async function(){
+          File.prototype.text=read;
+          await new Promise(r=>window.finishRead=r);
+          return read.call(this);
+        };
+      }
+      const bytes=Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),c=>c.charCodeAt(0));
+      files.items.add(new File([bytes],"pixel.png",{type:"image/png"}));
+      el.dispatchEvent(new ClipboardEvent("paste",{clipboardData:files,bubbles:true,cancelable:true}));
+    }""",slow)
+    if not slow:
+        expect(text.page.locator("main").get_by_title("移除",exact=True)).to_have_count(2)
+
+
+def navigation(page):
+    page.add_init_script(MOCK)
+    page.set_default_timeout(4500)
+    errors=[]
+    page.on("pageerror",lambda error:errors.append(str(error)))
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.get_by_title("历史对话侧栏 (⌘B)").click()
+    text=page.locator("textarea")
+    main=page.locator("main")
+    primary=page.locator("aside:not([aria-label])")
+    secondary=page.locator("aside[aria-label]")
+    bot=lambda name: primary.locator(f'button[title*="(@{name})"]')
+    plus=page.get_by_title("新建对话 (⌘N)")
+    create=secondary.get_by_text("新建会话",exact=True)
+    files=main.get_by_title("移除",exact=True)
+    press=lambda key:page.keyboard.press("Meta+"+key)
+    def run(query):
+        press("k")
+        search=page.locator("input[type=text]")
+        search.fill(query)
+        search.press("Enter")
+    def send(value):
+        text.fill(value)
+        text.press("Enter")
+    def sends():
+        return page.evaluate("calls.filter(c=>c.cmd==='send_message')")
+    def single():
+        expect(text).to_have_count(1)
+        assert page.evaluate("original===document.querySelector('textarea')")
+    page.evaluate("window.original=document.querySelector('textarea')")
+    bot("coder").click()
+    text.fill("main draft")
+    attach(text,True)
+    plus.click()
+    page.evaluate("finishRead()")
+    expect(files).to_have_count(0)
+    for action in ["plus","shortcut","palette","slash"]:
+        bot("coder").click()
+        expect(text).to_have_value("main draft")
+        expect(files).to_have_count(2)
+        if action=="plus": plus.click()
+        if action=="shortcut": press("n")
+        if action=="palette": run("新建对话")
+        if action=="slash":
+            create.click()
+            send("/new")
+        expect(secondary).to_have_count(0)
+        expect(main.locator("h1")).to_have_text("Hermes")
+        expect(primary.locator("button.font-medium")).to_have_count(0)
+        expect(files).to_have_count(0)
+        expect(text).to_have_value("")
+        send("normal "+action)
+        expect(main).to_contain_text("answer normal "+action)
+        call=sends()[-1]
+        assert call["profileId"]=="node" and call["payload"]["botId"] is None
+        assert call["payload"]["sessionId"] is None and not call["payload"]["images"]
+        single()
+    bot("coder").click()
+    create.click()
+    send("/cwd /project")
+    text.fill("private draft")
+    attach(text)
+    press("n")
+    expect(files).to_have_count(0)
+    text.fill("ordinary draft")
+    run("切换节点：Second")
+    expect(text).to_have_value("")
+    text.fill("other node")
+    run("切换节点：Mock")
+    expect(text).to_have_value("ordinary draft")
+    bot("coder").click()
+    create.click()
+    expect(text).to_have_value("private draft")
+    expect(files).to_have_count(2)
+    page.wait_for_timeout(500)
+    stored=page.evaluate("JSON.parse(localStorage.dermes_drafts_v1)")
+    assert stored["new:node:coder"]["workingDir"]=="/project"
+    assert stored["new:two:default"]["text"]=="other node"
+    assert "attachments" not in str(stored) and "mock body" not in str(stored)
+    page.evaluate("window.pauseCreate=true")
+    text.press("Enter")
+    page.wait_for_function("!!window.resumeCreate")
+    press("n")
+    page.evaluate("window.pauseCreate=false; resumeCreate()")
+    expect(text).to_have_value("ordinary draft")
+    assert len(sends())==4
+    bot("coder").click()
+    create.click()
+    expect(files).to_have_count(2)
+    page.evaluate("window.rejectSend=true")
+    text.press("Enter")
+    expect(page.get_by_text("401 denied")).to_be_visible()
+    expect(text).to_have_value("private draft")
+    expect(files).to_have_count(2)
+    attach(text,True)
+    page.evaluate("window.rejectSend=false;window.pauseSend=true")
+    text.press("Enter")
+    page.wait_for_function("!!window.resumeSend")
+    expect(text).to_have_value("private draft")
+    press("n")
+    text.fill("newer")
+    page.evaluate("window.pauseSend=false;resumeSend()")
+    expect(primary.get_by_text("private draft",exact=True)).to_be_visible()
+    expect(text).to_have_value("newer")
+    assert sends()[-1]["payload"]["botId"]=="coder"
+    assert sends()[-1]["payload"]["workingDir"]=="/project"
+    assert sends()[-1]["payload"]["sessionId"].startswith("new-")
+    page.evaluate("finishRead()")
+    bot("coder").click()
+    create.click()
+    expect(text).to_have_value("")
+    expect(files).to_have_count(2)
+    expect(main.get_by_text("project",exact=True)).to_have_count(0)
+    bot("coder").click()
+    expect(text).to_have_value("main draft")
+    # 同一节点、同一分身，旧页晚于新请求返回也不能替换已刷新的列表。
+    page.evaluate("window.pauseList=true")
+    secondary.get_by_title("刷新会话").click()
+    page.wait_for_function("!!window.resumeList")
+    secondary.get_by_title("刷新会话").click()
+    page.evaluate("resumeList();window.resumeList=null")
+    expect(secondary).to_contain_text("Coder history")
+    expect(secondary).not_to_contain_text("Stale result")
+    page.evaluate("window.pauseList=true")
+    secondary.get_by_title("刷新会话").click()
+    page.wait_for_function("!!window.resumeList")
+    bot("writer").click()
+    expect(secondary).to_contain_text("Writer history")
+    secondary.get_by_title("返回分身列表").click()
+    page.evaluate("resumeList();window.dispatchEvent(new Event('focus'))")
+    expect(secondary).to_have_count(0)
+    run("private draft")
+    expect(main).to_contain_text("answer private draft")
+    expect(secondary).to_have_count(0)
+    page.set_viewport_size({"width":720,"height":640})
+    expect(primary).to_have_count(0)
+    press("b")
+    primary.locator(".group").filter(has_text="private draft").get_by_title("删除").click()
+    expect(main).to_be_visible()
+    expect(main.locator("h1")).to_have_text("coder")
+    expect(text).to_have_value("")
+    page.set_viewport_size({"width":1180,"height":740})
+    bot("coder").click()
+    primary.get_by_text("normal plus",exact=True).click()
+    expect(secondary).to_have_count(0)
+    expect(main).to_contain_text("answer normal plus")
+    bot("coder").click()
+    run("/group")
+    page.get_by_text("进入圆桌",exact=True).click()
+    expect(secondary).to_have_count(0)
+    send("discussion")
+    expect(main).to_contain_text("response")
+    assert [c["payload"]["botId"] for c in sends()[-3:]]==["default","empty","coder"]
+    assert all(c["payload"]["sessionKey"].startswith("group-") for c in sends()[-3:])
+    single()
+    page.reload()
+    expect(text).to_have_value("newer")
+    page.get_by_title("历史对话侧栏 (⌘B)").click()
+    bot("coder").click()
+    expect(text).to_have_value("main draft")
+    expect(files).to_have_count(0)
+    assert not errors,errors
+    print("new routes, draft persistence, async attachments, profile isolation, admission, deletion, roundtable passed")
 
 
 def check(page):
@@ -207,14 +408,16 @@ def check(page):
     expect(sidebar).to_contain_text("暂无会话")
     bot("empty").click()
     create=sidebar.get_by_text("新建会话",exact=True)
-    page.evaluate("window.failCreate=true")
     create.click()
-    expect(sidebar).to_contain_text("404")
+    assert not calls("create_bot_session")
+    page.evaluate("window.failCreate=true")
+    send("first")
+    expect(page.get_by_text("新建会话失败：404")).to_be_visible()
+    expect(text).to_have_value("first")
+    assert not calls("send_message")
     page.evaluate("window.failCreate=false")
     create.click()
-    expect(entry("新会话")).to_have_count(1)
-    create.click()
-    expect(entry("新会话")).to_have_count(2)
+    expect(text).to_have_value("first")
     for keyword in ["思考程度","思考强度","reasoning","effort"]:
         press("k")
         search.fill(keyword)
@@ -228,7 +431,7 @@ def check(page):
     send("first")
     assert calls("send_message")[-1]["payload"]["reasoningEffort"]=="high"
     expect(main).to_contain_text("已排队")
-    assert calls("send_message")[-1]["payload"]["sessionId"]=="new-1"
+    assert calls("send_message")[-1]["payload"]["sessionId"]=="new-0"
     assert calls("send_message")[-1]["payload"]["botId"]=="empty"
     page.evaluate("window.rejectSteer=true")
     send("rejected")
@@ -251,7 +454,7 @@ def check(page):
     expect(main.get_by_text("accepted note",exact=True)).to_have_count(1)
     send("second")
     expect(main).to_contain_text("answer second")
-    assert calls("send_message")[-1]["payload"]["sessionId"]=="new-1"
+    assert calls("send_message")[-1]["payload"]["sessionId"]=="new-0"
     page.reload()
     toggle.click()
     assert page.evaluate("localStorage.dermes_sidebar_widths_v1")==widths
@@ -263,6 +466,7 @@ def check(page):
     search.fill("effort")
     expect(panel).to_contain_text("high ✓")
     panel.get_by_text("思考强度 · 跟随默认",exact=True).click()
+    attach(text)
     page.evaluate("window.refuse=true")
     send("refused")
     expect(text).to_be_disabled()
@@ -272,11 +476,14 @@ def check(page):
     main.get_by_text("在新会话继续",exact=True).click()
     page.get_by_text("确认创建").click()
     expect(text).to_have_value("refused")
+    expect(text).to_be_focused()
+    expect(main.get_by_title("移除",exact=True)).to_have_count(2)
     assert len(calls("send_message"))==1
     page.evaluate("window.refuse=false")
     send("explicit next")
     expect(main).to_contain_text("answer explicit next")
     sent=calls("send_message")[-1]["payload"]
+    assert "mock body" in sent["prompt"] and len(sent["images"])==1
     assert sent["botId"]=="empty" and sent["sessionId"] is None and sent["previousResponseId"] is None
     assert [m["content"] for m in sent["conversationHistory"]]==["first","answer first","second","answer second"]
     page.evaluate("window.refuse=false")
@@ -292,19 +499,57 @@ def check(page):
     expect(text).to_have_value("bind two")
     assert len(calls("ensure_bot_chat"))==1
     print("empty, retries, creation, sends, steer, reopen, permission and binding passed")
-    page.set_viewport_size({"width":680,"height":520})
-    expect(page.locator("aside")).to_have_count(1)
-    assert main.bounding_box()["width"]>=476
-    sidebar.get_by_title("返回分身列表").click()
+    page.evaluate("window.original=document.querySelector('textarea')")
+    page.set_viewport_size({"width":720,"height":520})
+    def only(selector):
+        expect(page.locator("aside:visible, main:visible")).to_have_count(1)
+        expect(page.locator(selector)).to_be_visible()
+        assert page.locator(selector).bounding_box()["width"]==720
+        assert page.evaluate("original===document.querySelector('textarea')")
+    only("aside[aria-label]")
+    sidebar.get_by_title("返回全部").click()
+    only("aside:not([aria-label])")
     bot("writer").click()
-    expect(page.locator("aside")).to_have_count(1)
-    for _ in range(4):
-        press("b")
+    only("aside[aria-label]")
+    entry("Writer history").click()
+    only("main")
+    page.get_by_title("返回分身会话").click()
+    only("aside[aria-label]")
+    sidebar.get_by_title("收起会话栏").click()
+    only("main")
+    toggle.click()
+    only("aside:not([aria-label])")
+    page.get_by_title("返回聊天 (⌘B)").click()
+    only("main")
+    press("b")
+    bot("writer").click()
+    create.click()
+    only("main")
+    press("n")
+    only("main")
+    toggle.click()
+    bot("default").click()
+    only("main")
+    press("b")
+    bot("writer").click()
+    only("aside[aria-label]")
+    # 后台目录缩成只有 default 时显示当前聊天，保留原分身草稿，不得静默改发。
+    page.evaluate("window.singleBot=true;window.dispatchEvent(new Event('focus'))")
+    expect(sidebar).to_have_count(0)
+    only("main")
+    expect(text).to_have_value("bind two")
+    page.evaluate("window.singleBot=false;window.dispatchEvent(new Event('focus'))")
     expect(sidebar).to_be_visible()
+    only("aside[aria-label]")
+    page.set_viewport_size({"width":859,"height":520})
+    expect(main).not_to_be_visible()
+    page.set_viewport_size({"width":860,"height":520})
+    expect(page.locator("aside:visible")).to_have_count(2)
+    expect(main).to_be_visible()
     press("b")
     page.mouse.move(3,115)
-    expect(bot("writer")).to_be_visible()
-    assert main.bounding_box()["width"]==680
+    expect(page.locator('.drawer-motion[data-open="true"] button[title*="(@writer)"]')).to_be_visible()
+    assert main.bounding_box()["width"]==860
     page.mouse.move(560,205)
     expect(page.locator("aside")).to_have_count(0)
     press("b")
@@ -335,7 +580,9 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(channel="chrome", headless=True)
         try:
             page = browser.new_page(viewport={"width":1180,"height":740})
-            check(page)
+            navigation(page)
+            page.close()
+            check(browser.new_page(viewport={"width":1180,"height":740}))
         finally:
             browser.close()
             server.shutdown()

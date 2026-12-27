@@ -329,6 +329,8 @@ test("侧栏的花名册只在两位以上分身时出现，出现后也不带�
   assert.ok(!floating({}).includes("data-tauri-drag-region"));
   assert.equal(litBots(floating({ activeThreadId: "botchat:local:coder" })), 1);
   assert.equal(litBots(floating({ activeThreadId: null })), 1);
+  assert.equal(litBots(floating({ activeThreadId: null, activeBotId: "default", inspectedBotId: null })), 0);
+  assert.equal(litBots(floating({ activeThreadId: "t3", inspectedBotId: "coder" })), 1);
   // 停在普通对话上时，亮的是那一行对话，不是分身
   assert.equal(litBots(floating({ activeThreadId: "t1" })), 0);
   // 花名册在两种侧栏形态里都排在对话列表前面
@@ -354,10 +356,15 @@ test("顶栏的分身身份胶囊只在两位以上分身时出现", () => {
     activeProfileId: "local",
     connection: null,
     checkingHealth: false,
-    hasActiveMessages: false,
+    canStartNewChat: false,
     onNewChat() {},
     onOpenCommandPalette() {},
   };
+  const narrow = render(React.createElement(TitleBar, {
+    ...props, canStartNewChat: true, canShowSidebarToggle: true, backToSessions: true,
+  }));
+  assert.match(narrow, /返回分身会话/);
+  assert.match(narrow, /新建对话 \(⌘N\)/);
   // 只有一位分身：顶栏和以前一模一样
   assert.equal(render(React.createElement(TitleBar, { ...props, activeBot: bots[1], totalBotsCount: 1 })), render(React.createElement(TitleBar, props)));
 
@@ -557,6 +564,9 @@ test("二级栏始终可返回、可新建和进入主对话，失败与空结�
   const empty = html({});
   assert.match(empty, /新建会话/);
   assert.match(empty, /返回分身列表/);
+  const narrow = html({ onReturnAll() {} });
+  assert.match(narrow, /返回全部/);
+  assert.match(narrow, /收起会话栏/);
   assert.match(empty, /主对话 · Bot Chat/);
   assert.match(empty, /暂无会话/);
   assert.doesNotMatch(empty, /历史对话|lucide-pin/);
