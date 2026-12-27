@@ -87,6 +87,9 @@ pub struct SendMessagePayload {
     /// 只在没有 previous_response_id、也没有 session_id 时使用，三者从不同时出现。
     #[serde(default)]
     pub conversation_history: Vec<ConversationTurn>,
+    /// 发给哪个专家分身。为空或 `default` 时走节点自己的地址，否则走 `/p/<bot_id>/` 作用域路由。
+    #[serde(default)]
+    pub bot_id: Option<String>,
 }
 
 /// 取出要随请求发送的历史。已经能靠响应链或会话续接时不带，免得覆盖服务端自己的记录。
@@ -303,6 +306,40 @@ fn parse_capabilities(cap: &Value) -> NodeCapabilities {
     }
 }
 
+/// 请求指定的专家分身是不是 default 以外的。是的话这一轮要走 `/p/<bot_id>/` 作用域路由。
+fn secondary_bot_of(bot_id: Option<&str>) -> Option<&str> {
+    crate::bots::secondary_bot_of(bot_id)
+}
+
+/// 分身路由被网关拒绝时的指引。只有发给具名分身的请求才会用到；别的情况返回 `None`，照常报错。
+///
+/// 铁律 16：`/p/<bot>` 回 404 说明网关没有多路复用，绝不能改发到 default 去顶替，
+/// 那会把发给这个分身的任务写进 default 的记忆里。
+fn bot_routing_error(bot: &str, status: reqwest::StatusCode) -> Option<String> {
+    match status.as_u16() {
+        404 | 405 => Some(format!(
+            "网关未启用多路复用（/p/{bot} 返回 404）。请打开专家分身面板一键开启，或在 ~/.hermes/config.yaml 设置 gateway.multiplex_profiles: true 后重启 hermes gateway"
+        )),
+        401 | 403 => Some(format!(
+            "分身 @{bot} 拒绝了这把 API Key（/p/{bot}/ 按分身自己的 API_SERVER_KEY 校验）。请确认 ~/.hermes/profiles/{bot}/.env 里的 API_SERVER_KEY，改过之后重启 hermes gateway"
+        )),
+        _ => None,
+    }
+}
+
+/// 请求失败时给用户看的原因。发给具名分身的请求遇到路由被拒，换成该怎么做。
+pub(crate) fn describe_request_failure(
+    bot_id: Option<&str>,
+    status: reqwest::StatusCode,
+    detail: &str,
+) -> String {
+    match secondary_bot_of(bot_id) {
+        Some(bot) => bot_routing_error(bot, status),
+        None => None,
+    }
+    .unwrap_or_else(|| describe_http_failure(status, detail))
+}
+
 /// 发一轮对话。节点支持 Runs 且这条会话不在 `previous_response_id` 链上时优先走 `/v1/runs`，
 /// 这样才有服务端真停止、插话和审批；否则走兼容所有版本的 `/v1/responses`。
 pub async fn execute_agent_turn(
@@ -328,6 +365,12 @@ async fn execute_agent_turn_with(
     run_id_slot: Arc<Mutex<Option<String>>>,
     emit: &(dyn Fn(StreamEvent) + Sync),
 ) -> Result<(), String> {
+    // 专家分身的作用域路由：整个节点配置派生成 `/p/<bot_id>/` 前缀，密钥与隧道沿用。
+    // 代号不合法就什么都不发。
+    let profile = match secondary_bot_of(payload.bot_id.as_deref()) {
+        Some(bot) => profile.scoped_to_bot(Some(bot))?,
+        None => profile,
+    };
     let prefer_runs = match transport_of(&profile) {
         Transport::Runs => true,
         Transport::Responses => false,
@@ -526,7 +569,7 @@ async fn stream_via_runs_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_http_failure(status, &detail);
+            let message = describe_request_failure(payload.bot_id.as_deref(), status, &detail);
             emit(StreamEvent::Error {
                 message: message.clone(),
             });
@@ -582,7 +625,7 @@ async fn stream_via_runs_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_http_failure(status, &detail);
+            let message = describe_request_failure(payload.bot_id.as_deref(), status, &detail);
             emit(StreamEvent::Error {
                 message: message.clone(),
             });
@@ -657,7 +700,7 @@ async fn stream_via_responses_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_http_failure(status, &detail);
+            let message = describe_request_failure(payload.bot_id.as_deref(), status, &detail);
             emit(StreamEvent::Error {
                 message: message.clone(),
             });
@@ -1654,6 +1697,7 @@ mod tests {
             skill_hint: None,
             session_id: None,
             conversation_history: Vec::new(),
+            bot_id: None,
         }
     }
 
@@ -1840,6 +1884,24 @@ mod tests {
             Client::new(),
             profile(base_url),
             &payload,
+            &|event| emitted.lock().unwrap().push(event),
+        )
+        .await;
+        (result, emitted.into_inner().unwrap())
+    }
+
+    /// 用给定的节点配置走完整入口（能力位按全支持算）
+    async fn run_turn_on(
+        node: &ProfileConfig,
+        payload: SendMessagePayload,
+    ) -> (Result<(), String>, Vec<StreamEvent>) {
+        let emitted: StdMutex<Vec<StreamEvent>> = StdMutex::new(Vec::new());
+        let result = execute_agent_turn_with(
+            Client::new(),
+            node.clone(),
+            all_runs(),
+            payload,
+            Arc::new(Mutex::new(None)),
             &|event| emitted.lock().unwrap().push(event),
         )
         .await;
@@ -4084,5 +4146,137 @@ mod tests {
                 other => panic!("测试只关心 started / error: {other:?}"),
             }
         }
+    }
+
+    // ---------- 专家分身的作用域路由 ----------
+
+    /// 一个按真实 v1.1.1 形态应答的 Runs 节点，但只认 `/p/coder/` 前缀下的路径
+    fn coder_runs_node(events: Vec<Vec<u8>>) -> impl Fn(&str, &[u8]) -> Reply {
+        move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/p/coder/v1/runs" => {
+                json_reply(202, r#"{"run_id":"run_abc","status":"started","replayed":false}"#)
+            }
+            (method, path) if method == "GET" && path == "/p/coder/v1/runs/run_abc" => json_reply(
+                200,
+                r#"{"run_id":"run_abc","status":"running","session_id":"sess_9","execution_generation":3}"#,
+            ),
+            (method, path) if method == "GET" && path == "/p/coder/v1/runs/run_abc/events" => {
+                sse_reply(events.clone())
+            }
+            _ => json_reply(404, "{\"error\":\"Unknown or unconfigured profile\",\"code\":\"profile_unknown\"}"),
+        }
+    }
+
+    fn bot_payload(bot: &str) -> SendMessagePayload {
+        let mut payload = payload("帮 coder 看一下这段并发代码", None);
+        payload.bot_id = Some(bot.to_string());
+        payload
+    }
+
+    fn paths_of(log: &RequestLog) -> Vec<String> {
+        requests(log).iter().map(|(head, _)| request_target(head).1).collect()
+    }
+
+    #[tokio::test]
+    async fn bot_scoped_turns_stay_under_the_profile_prefix() {
+        let (base_url, log) = spawn_mock(coder_runs_node(vec![
+            run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "看完了。" }))),
+            run_frame(1, "run.completed", &run_event("run.completed", json!({ "status": "completed" }))),
+        ]))
+        .await;
+
+        let (result, emitted, run_id) = run_turn(&base_url, all_runs(), bot_payload(" coder ")).await;
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(run_id.as_deref(), Some("run_abc"));
+        assert!(emitted.iter().any(|event| matches!(event, StreamEvent::TextDelta { delta } if delta == "看完了。")), "{emitted:?}");
+        // 创建、查状态、订阅事件三步都落在 /p/coder/ 下，没有任何一次请求发到节点的裸地址上
+        assert_eq!(paths_of(&log), ["/p/coder/v1/runs", "/p/coder/v1/runs/run_abc", "/p/coder/v1/runs/run_abc/events"]);
+    }
+
+    #[tokio::test]
+    async fn unrouted_bot_reports_multiplex_guidance_and_never_falls_back_to_default() {
+        // 网关没有多路复用：/p/coder/ 下的请求都回 404 profile_unknown（实测 v1.1.1 的应答）
+        let (base_url, log) = spawn_mock(|_, _| {
+            json_reply(404, "{\"error\":\"Unknown or unconfigured profile\",\"code\":\"profile_unknown\"}")
+        })
+        .await;
+
+        let (result, emitted, run_id) = run_turn(&base_url, all_runs(), bot_payload("coder")).await;
+
+        let message = result.unwrap_err();
+        assert!(message.contains("网关未启用多路复用（/p/coder 返回 404）"), "{message}");
+        assert!(message.contains("gateway.multiplex_profiles: true"), "{message}");
+        // Runs 回 404 后照常退回 Responses 兜底，但兜底请求仍然带着分身前缀：
+        // 铁律 16，绝不能改发到节点的裸地址，让 default 顶替这个分身
+        assert_eq!(paths_of(&log), ["/p/coder/v1/runs", "/p/coder/v1/responses"]);
+        assert!(run_id.is_none());
+        assert!(emitted.iter().any(|event| matches!(event, StreamEvent::Error { message } if message.contains("网关未启用多路复用"))), "{emitted:?}");
+    }
+
+    #[tokio::test]
+    async fn bot_rejecting_the_key_explains_the_per_profile_gateway_key() {
+        // 多路复用的网关按分身自己的 API_SERVER_KEY 校验 /p/<bot>/，密钥对不上回 401（实测 v1.1.1 的应答）
+        let (base_url, _) = spawn_mock(|_, _| {
+            json_reply(401, "{\"error\":{\"message\":\"Invalid gateway API key (API_SERVER_KEY)\",\"type\":\"gateway_auth_error\",\"code\":\"gateway_auth_failed\"}}")
+        })
+        .await;
+
+        let (result, _, _) = run_turn(&base_url, all_runs(), bot_payload("coder")).await;
+
+        let message = result.unwrap_err();
+        assert!(message.contains("分身 @coder 拒绝了这把 API Key"), "{message}");
+        assert!(message.contains("~/.hermes/profiles/coder/.env"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn responses_transport_keeps_the_profile_prefix() {
+        let chunks = vec![
+            sse("response.created", &json!({"type":"response.created","response":{"id":"resp_42"}})),
+            sse("response.output_text.delta", &json!({"type":"response.output_text.delta","delta":"看完了"})),
+            sse("response.completed", &json!({"type":"response.completed","response":{"id":"resp_42","status":"completed"}})),
+        ];
+        let (base_url, log) = spawn_mock(move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/p/coder/v1/responses" => sse_reply(chunks.clone()),
+            _ => json_reply(404, "{}"),
+        })
+        .await;
+        let mut node = profile(&base_url);
+        node.transport = Some("responses".to_string());
+
+        let (result, emitted) = run_turn_on(&node, bot_payload("coder")).await;
+
+        assert_eq!(result, Ok(()));
+        assert!(emitted.iter().any(|event| matches!(event, StreamEvent::TextDelta { delta } if delta == "看完了")), "{emitted:?}");
+        assert_eq!(paths_of(&log), ["/p/coder/v1/responses"]);
+    }
+
+    #[tokio::test]
+    async fn invalid_bot_id_sends_nothing() {
+        let (base_url, log) = spawn_mock(coder_runs_node(vec![])).await;
+
+        for bad in ["../coder", "Coder", "a b"] {
+            let (result, emitted, run_id) = run_turn(&base_url, all_runs(), bot_payload(bad)).await;
+            let err = result.unwrap_err();
+            assert!(err.starts_with("分身代号"), "{bad}: {err}");
+            assert!(emitted.is_empty(), "{bad}: {emitted:?}");
+            assert!(run_id.is_none());
+        }
+        assert!(requests(&log).is_empty(), "代号不合法时不该发出任何请求");
+    }
+
+    #[test]
+    fn secondary_bot_of_ignores_default_and_blank_ids() {
+        assert_eq!(secondary_bot_of(None), None);
+        assert_eq!(secondary_bot_of(Some("")), None);
+        assert_eq!(secondary_bot_of(Some("  ")), None);
+        assert_eq!(secondary_bot_of(Some(" default ")), None);
+        assert_eq!(secondary_bot_of(Some(" coder ")), Some("coder"));
+        // default 以外的请求失败时不换成指引，照常用原原因
+        let status = reqwest::StatusCode::NOT_FOUND;
+        assert_eq!(describe_request_failure(Some("default"), status, "{\"error\":\"gone\"}"), "Hermes 返回 HTTP 404: gone");
+        assert_eq!(describe_request_failure(None, reqwest::StatusCode::UNAUTHORIZED, "{}"), "API Key 认证失败 (401)");
+        // 具名分身的其他失败原因也照常报，不硬套路由指引
+        assert_eq!(describe_request_failure(Some("coder"), reqwest::StatusCode::BAD_REQUEST, "{\"error\":\"bad\"}"), "Hermes 返回 HTTP 400: bad");
     }
 }

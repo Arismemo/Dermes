@@ -4,7 +4,7 @@
 //! 列表类接口一律退化成空列表，操作类接口给出一句提示；绝不 panic，
 //! 也不参与"节点在不在线"的判定，顶栏不会因为它们报红灯。
 use crate::config::ProfileConfig;
-use crate::hermes::{concise_error, describe_http_failure, encode_path};
+use crate::hermes::{concise_error, describe_http_failure, describe_request_failure, encode_path};
 use reqwest::Method;
 use reqwest::Client;
 use serde::Serialize;
@@ -541,6 +541,64 @@ pub async fn create_cron_job(
     Ok(())
 }
 
+/// 分身永久主对话在服务端上的会话标题。与 Hermes 的 `BOT_CHAT_TITLE` 逐字一致。
+pub const BOT_CHAT_TITLE: &str = "Bot Chat";
+
+/// 找到当前作用域下名为 "Bot Chat" 的服务端会话，没有就建一个，返回它的会话 id。
+///
+/// Hermes 只对标题恰好是 "Bot Chat" 的会话注入队友花名册和 `message_agent` 工具，
+/// 所以分身的永久主对话必须绑到这样一个会话上，光在本地把对话叫这个名字没有用。
+/// 官方把这类会话设为隐藏，查找时要带上 include_hidden。
+pub async fn ensure_bot_chat(
+    client: &Client,
+    profile: &ProfileConfig,
+    bot_id: Option<&str>,
+) -> Result<String, String> {
+    let query = format!(
+        "/api/sessions?limit=200&title={}&include_hidden=1",
+        encode_path(BOT_CHAT_TITLE)
+    );
+    let response = request(client, profile, Method::GET, &query, None).await?;
+    let status = response.status();
+    if is_unsupported(status) {
+        // 具名分身回 404 多半是网关没开多路复用，按铁律 16 给指引；其余情况就是这个节点没有会话接口
+        return Err(if crate::bots::secondary_bot_of(bot_id).is_some() {
+            describe_request_failure(bot_id, status, "")
+        } else {
+            "当前服务端没有会话接口（/api/sessions），无法绑定永久 Bot Chat".to_string()
+        });
+    }
+    let listing = response.json::<Value>().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(describe_request_failure(bot_id, status, &listing.to_string()));
+    }
+    let existing = listing["data"].as_array().and_then(|items| {
+        items
+            .iter()
+            .find(|item| item["title"].as_str().is_some_and(|title| title.trim() == BOT_CHAT_TITLE))
+    });
+    if let Some(id) = existing.and_then(|session| first_str(session, &["id", "session_id"])) {
+        return Ok(id.to_string());
+    }
+
+    // 只带标题去建：服务端对 "Bot Chat" 有专门的处理，多带别的字段会被拒
+    let body = json!({ "title": BOT_CHAT_TITLE });
+    let response = request(client, profile, Method::POST, "/api/sessions", Some(&body)).await?;
+    let status = response.status();
+    if is_unsupported(status) {
+        return Err("当前服务端没有会话接口（/api/sessions），无法绑定永久 Bot Chat".to_string());
+    }
+    let created = response.json::<Value>().await.unwrap_or(Value::Null);
+    if !status.is_success() {
+        return Err(describe_http_failure(status, &created.to_string()));
+    }
+    // 新会话的 id 在 session 对象里；个别版本直接放在顶层
+    first_str(&created["session"], &["id", "session_id"])
+        .or_else(|| first_str(&created, &["id", "session_id"]))
+        .map(str::to_string)
+        .ok_or_else(|| "服务端没有返回会话 id".to_string())
+}
+
 /// 对一个定时任务做一件事：`run`（立即触发）、`pause`、`resume`、`delete`。
 pub async fn control_cron_job(
     client: &Client,
@@ -1065,6 +1123,82 @@ mod tests {
         assert_eq!(
             fork_session(&Client::new(), &profile(&base_url), "s", None).await,
             Err("Hermes 返回 HTTP 409: session is busy".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_chat_binds_to_the_hidden_session_titled_bot_chat() {
+        // 官方把永久 Bot Chat 设为隐藏：查找要带标题过滤和 include_hidden（实测 v1.1.1 的接口）
+        let (base_url, log) = spawn_mock(|method, path, authorized, _| {
+            assert!(authorized);
+            assert_eq!(method, "GET");
+            assert_eq!(path, "/api/sessions?limit=200&title=Bot%20Chat&include_hidden=1");
+            json_reply(200, "{\"object\":\"list\",\"data\":[{\"id\":\"other\",\"title\":\"Bot Chat 备份\"},{\"id\":\"botchat_7\",\"title\":\" Bot Chat \"}]}")
+        })
+        .await;
+        assert_eq!(ensure_bot_chat(&Client::new(), &profile(&base_url), None).await, Ok("botchat_7".to_string()));
+        // 已经有了就不再发创建请求
+        assert_eq!(log.lock().unwrap().len(), 1);
+
+        // 没有：只带标题去建，id 从 session 对象里取
+        let (base_url, log) = spawn_mock(|method, path, _, body| {
+            match (method, path) {
+                ("GET", "/api/sessions?limit=200&title=Bot%20Chat&include_hidden=1") => {
+                    json_reply(200, "{\"object\":\"list\",\"data\":[{\"id\":\"n1\",\"title\":\"新对话\"}]}")
+                }
+                ("POST", "/api/sessions") => {
+                    assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({ "title": "Bot Chat" }));
+                    json_reply(201, "{\"object\":\"hermes.session\",\"session\":{\"id\":\"api_1\",\"title\":\"Bot Chat\"}}")
+                }
+                other => panic!("不该有这个请求: {other:?}"),
+            }
+        })
+        .await;
+        assert_eq!(ensure_bot_chat(&Client::new(), &profile(&base_url), None).await, Ok("api_1".to_string()));
+        assert_eq!(log.lock().unwrap().len(), 2);
+
+        // 个别版本把新会话的 id 直接放在顶层
+        let (base_url, _) = spawn_mock(|method, _, _, _| match method {
+            "GET" => json_reply(200, "{\"data\":[]}"),
+            _ => json_reply(201, "{\"session_id\":\"top_1\"}"),
+        })
+        .await;
+        assert_eq!(ensure_bot_chat(&Client::new(), &profile(&base_url), None).await, Ok("top_1".to_string()));
+
+        // 分身作用域下网关没开多路复用：按铁律 16 给出开启指引，不去创建
+        let (base_url, log) = spawn_mock(|_, _, _, _| {
+            json_reply(404, "{\"error\":\"Unknown or unconfigured profile\",\"code\":\"profile_unknown\"}")
+        })
+        .await;
+        let mut scoped = profile(&base_url);
+        scoped.base_url.push_str("/p/coder");
+        let err = ensure_bot_chat(&Client::new(), &scoped, Some("coder")).await.unwrap_err();
+        assert!(err.contains("网关未启用多路复用（/p/coder 返回 404）"), "{err}");
+        assert_eq!(log.lock().unwrap().len(), 1);
+
+        // 节点自己没有会话接口
+        let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(404, "Not Found")).await;
+        let err = ensure_bot_chat(&Client::new(), &profile(&base_url), None).await.unwrap_err();
+        assert!(err.contains("没有会话接口"), "{err}");
+
+        // 创建被拒、或者没带回 id：原因原样报出
+        let (base_url, _) = spawn_mock(|method, _, _, _| match method {
+            "GET" => json_reply(200, "{\"data\":[]}"),
+            _ => json_reply(409, "{\"error\":\"title already taken\"}"),
+        })
+        .await;
+        assert_eq!(
+            ensure_bot_chat(&Client::new(), &profile(&base_url), None).await,
+            Err("Hermes 返回 HTTP 409: title already taken".to_string())
+        );
+        let (base_url, _) = spawn_mock(|method, _, _, _| match method {
+            "GET" => json_reply(200, "{\"data\":[]}"),
+            _ => json_reply(201, "{}"),
+        })
+        .await;
+        assert_eq!(
+            ensure_bot_chat(&Client::new(), &profile(&base_url), None).await,
+            Err("服务端没有返回会话 id".to_string())
         );
     }
 
