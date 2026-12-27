@@ -106,6 +106,36 @@ fn default_config() -> AppConfig {
     }
 }
 
+impl ProfileConfig {
+    /// 派生指向某个专家分身的连接：路径加上 `/p/<bot_id>`，API Key 与 SSH 隧道沿用本节点的。
+    ///
+    /// `bot_id` 为空或是 `default` 时原样返回。代号的合法性在这里再校验一次：拼进 URL 的东西
+    /// 不信任前端传来的原样输入。
+    pub fn scoped_to_bot(&self, bot_id: Option<&str>) -> Result<ProfileConfig, String> {
+        let Some(bot) = crate::bots::secondary_bot_of(bot_id) else {
+            return Ok(self.clone());
+        };
+        let bot = crate::bots::validate_bot_id(bot)?;
+        let mut derived = self.clone();
+        derived.base_url = with_bot_prefix(&self.base_url, &bot);
+        Ok(derived)
+    }
+}
+
+/// 给 `base_url` 换上 `/p/<bot>` 前缀。节点地址已经固定在某个 `/p/<name>` 下时替换那一段：
+/// 原样保留的话，发给 B 分身的消息会沿着旧前缀落进 A 分身的记忆里。
+fn with_bot_prefix(base_url: &str, bot: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    let prefix = format!("/p/{}", crate::hermes::encode_path(bot));
+    match base.rsplit_once('/') {
+        Some((head, last)) if !last.is_empty() => match head.strip_suffix("/p") {
+            Some(root) => format!("{root}{prefix}"),
+            None => format!("{base}{prefix}"),
+        },
+        _ => format!("{base}{prefix}"),
+    }
+}
+
 /// 去掉 `base_url` 末尾多余的 `/` 和误填的 `/v1`，否则请求路径会拼成 `/v1/v1/responses`。
 /// 两种结尾可能交错出现（`//v1/`），所以要循环剥离到不再变化为止。
 /// 只动结尾：`/p/coder` 这类多代理路由前缀和 `/v1beta` 这类真实路径都原样保留。
@@ -616,5 +646,60 @@ mod tests {
         let mut profile = sample_config().profiles[1].clone();
         profile.ssh_tunnel = Some("   ".to_string());
         assert!(!profile.to_public().has_ssh_tunnel);
+    }
+
+    fn node(base_url: &str) -> ProfileConfig {
+        ProfileConfig {
+            id: "local".to_string(),
+            name: "Local Hermes".to_string(),
+            base_url: base_url.to_string(),
+            api_key: "sk-test".to_string(),
+            model: "hermes-agent".to_string(),
+            ssh_tunnel: None,
+            transport: None,
+        }
+    }
+
+    #[test]
+    fn scoped_to_bot_prefixes_the_path_and_keeps_key_and_tunnel() {
+        let mut profile = node("http://127.0.0.1:8642");
+        profile.ssh_tunnel = Some("ssh -N -L 8642:127.0.0.1:8642 user@remote-host".to_string());
+        let scoped = profile.scoped_to_bot(Some(" coder ")).unwrap();
+
+        // 代号两侧的空白被去掉，密钥与隧道沿用节点自己的那份
+        assert_eq!(scoped.base_url, "http://127.0.0.1:8642/p/coder");
+        assert_eq!(scoped.api_key, profile.api_key);
+        assert_eq!(scoped.ssh_tunnel, profile.ssh_tunnel);
+        assert_eq!(scoped.id, profile.id);
+        assert_eq!(profile.base_url, "http://127.0.0.1:8642", "原节点不受影响");
+
+        // 末尾带斜杠的地址不会拼出双斜杠
+        assert_eq!(node("http://127.0.0.1:8642/").scoped_to_bot(Some("coder")).unwrap().base_url, "http://127.0.0.1:8642/p/coder");
+    }
+
+    #[test]
+    fn scoped_to_bot_leaves_default_requests_on_the_node_address() {
+        let profile = node("http://127.0.0.1:8642/p/coder");
+        for bot in [None, Some(""), Some("   "), Some("default")] {
+            assert_eq!(profile.scoped_to_bot(bot).unwrap().base_url, "http://127.0.0.1:8642/p/coder", "{bot:?}");
+        }
+    }
+
+    #[test]
+    fn scoped_to_bot_swaps_a_pinned_profile_prefix() {
+        let profile = node("https://hermes.example.com/p/coder");
+        // 节点已经固定在 coder 下：发给 reviewer 的请求不能沿着 coder 的前缀发出去
+        assert_eq!(profile.scoped_to_bot(Some("reviewer")).unwrap().base_url, "https://hermes.example.com/p/reviewer");
+        assert_eq!(profile.scoped_to_bot(Some("coder")).unwrap().base_url, "https://hermes.example.com/p/coder");
+    }
+
+    #[test]
+    fn scoped_to_bot_rejects_ids_that_are_not_plain_handles() {
+        let profile = node("http://127.0.0.1:8642");
+        for bad in ["../etc", "a/b", "Coder", "hermes gateway", "a.b", "x?y=1"] {
+            let err = profile.scoped_to_bot(Some(bad)).unwrap_err();
+            assert!(err.starts_with("分身代号"), "{bad}: {err}");
+        }
+        assert_eq!(profile.base_url, "http://127.0.0.1:8642");
     }
 }

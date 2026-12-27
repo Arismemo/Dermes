@@ -1,4 +1,5 @@
 //! Dermes 桌面客户端的后端入口：注册 Tauri Commands、挂载毛玻璃、管理流与 SSH 隧道的生命周期。
+pub mod bots;
 pub mod config;
 pub mod hermes;
 pub mod management;
@@ -76,6 +77,33 @@ async fn health_through_tunnel(state: &AppState, profile: &ProfileConfig) -> Con
     status
 }
 
+/// 新建分身后等网关接管它的最长时间
+const SERVE_WAIT: Duration = Duration::from_secs(6);
+
+/// 取节点连接并派生到某个专家分身：先确保隧道活着，再换上 `/p/<bot_id>/` 前缀和分身自己的网关密钥。
+/// 代号不合法时在碰隧道之前就报错。
+async fn bot_profile(state: &AppState, bot_id: Option<&str>) -> Result<ProfileConfig, String> {
+    if let Some(bot) = bots::secondary_bot_of(bot_id) {
+        bots::validate_bot_id(bot)?;
+    }
+    let profile = tunneled_profile(state).await?;
+    bots::scoped_profile_for_bot(&profile, bot_id, &bots::hermes_home_dir())
+}
+
+/// 只有本机直连的网关才能直接读写分身目录：远端节点读不到那边的文件。
+fn ensure_local_gateway(profile: &ProfileConfig) -> Result<(), String> {
+    if bots::is_direct_local_profile(profile) {
+        return Ok(());
+    }
+    Err("只有本机直连的网关支持管理本机的专家分身，远端节点请在服务器上用 hermes profile 管理".to_string())
+}
+
+async fn local_gateway(state: &AppState) -> Result<ProfileConfig, String> {
+    let profile = tunneled_profile(state).await?;
+    ensure_local_gateway(&profile)?;
+    Ok(profile)
+}
+
 /// 管理类命令的共同前置：取当前节点，并确保隧道活着。
 async fn tunneled_profile(state: &AppState) -> Result<ProfileConfig, String> {
     let profile = active_profile(state).await?;
@@ -132,9 +160,13 @@ async fn delete_session_remote(
     management::delete_remote_session(&state.http_client, &profile, session_id.trim()).await
 }
 
+// 定时任务按分身各存各的：带上 `bot_id` 就落在那个分身自己的任务表里，不带就是 default 的。
 #[tauri::command]
-async fn fetch_jobs(state: State<'_, Arc<AppState>>) -> Result<Vec<CronJobItem>, String> {
-    let profile = tunneled_profile(&state).await?;
+async fn fetch_jobs(
+    bot_id: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<CronJobItem>, String> {
+    let profile = bot_profile(&state, bot_id.as_deref()).await?;
     management::list_cron_jobs(&state.http_client, &profile).await
 }
 
@@ -143,9 +175,10 @@ async fn create_cron_job(
     name: String,
     schedule: String,
     prompt: String,
+    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let profile = tunneled_profile(&state).await?;
+    let profile = bot_profile(&state, bot_id.as_deref()).await?;
     management::create_cron_job(&state.http_client, &profile, name, schedule, prompt).await
 }
 
@@ -153,10 +186,70 @@ async fn create_cron_job(
 async fn control_cron_job(
     job_id: String,
     action: String,
+    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let profile = tunneled_profile(&state).await?;
+    let profile = bot_profile(&state, bot_id.as_deref()).await?;
     management::control_cron_job(&state.http_client, &profile, job_id.trim(), action.trim()).await
+}
+
+/// 当前节点的专家分身目录与多路复用状态。
+#[tauri::command]
+async fn fetch_bots_workspace(
+    state: State<'_, Arc<AppState>>,
+) -> Result<bots::BotsWorkspaceState, String> {
+    let profile = tunneled_profile(&state).await?;
+    Ok(bots::list_bots_workspace(&state.http_client, &profile).await)
+}
+
+/// 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话，返回会话 id。
+#[tauri::command]
+async fn ensure_bot_chat(
+    bot_id: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let profile = bot_profile(&state, bot_id.as_deref()).await?;
+    management::ensure_bot_chat(&state.http_client, &profile, bot_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn get_bot_soul(bot_id: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    local_gateway(&state).await?;
+    bots::read_local_bot_soul_in(&bots::hermes_home_dir(), &bot_id)
+}
+
+#[tauri::command]
+async fn create_bot(
+    input: bots::CreateBotInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bots::BotSummary, String> {
+    let profile = local_gateway(&state).await?;
+    let created = bots::create_local_bot(&bots::hermes_home_dir(), &profile.api_key, input).await?;
+    // 分身建好后，运行中的网关要花一点时间接管它；等一小会儿，界面刷新时多半已经能路由
+    bots::wait_until_served(&state.http_client, &profile, &created.id, SERVE_WAIT).await;
+    Ok(created)
+}
+
+#[tauri::command]
+async fn update_bot(
+    input: bots::UpdateBotInput,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bots::BotSummary, String> {
+    local_gateway(&state).await?;
+    bots::write_bot_files_in(&bots::hermes_home_dir(), &input)
+}
+
+#[tauri::command]
+async fn delete_bot(bot_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    local_gateway(&state).await?;
+    bots::delete_local_bot(&bots::hermes_home_dir(), &bot_id).await
+}
+
+/// 在本机 `~/.hermes/config.yaml` 里写入 `gateway.multiplex_profiles: true`。返回这次有没有改动。
+#[tauri::command]
+async fn enable_multiplex_config(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
+    local_gateway(&state).await?;
+    bots::enable_local_multiplex_in(&bots::hermes_home_dir())
 }
 
 #[tauri::command]
@@ -201,6 +294,10 @@ async fn send_message(
     let app = state.inner().clone();
     let profile = active_profile(&app).await?;
     let request_id = payload.request_id.clone();
+    // 专家分身的作用域路由。代号不合法就什么都不发，也不登记这条流。
+    // 登记的是派生后的连接：按 Esc 停止、插话时才会打到 /p/<bot_id>/ 下。
+    let profile =
+        bots::scoped_profile_for_bot(&profile, payload.bot_id.as_deref(), &bots::hermes_home_dir())?;
     let run_id_slot = Arc::new(Mutex::new(None));
 
     // SSH 握手最长要等 4.5s。这段等待放进任务里做，句柄先登记：
@@ -309,9 +406,11 @@ async fn respond_approval(
     run_id: String,
     approval_id: Option<String>,
     choice: String,
+    // 这条审批属于哪个专家分身；不带就是 default
+    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    submit_approval(&state, &run_id, approval_id.as_deref(), &choice).await
+    submit_approval(&state, &run_id, approval_id.as_deref(), &choice, bot_id.as_deref()).await
 }
 
 /// 回答一条挂起的审批。用户看着卡片想多久都可能，这期间 SSH 隧道也许已经断了：
@@ -321,11 +420,12 @@ async fn submit_approval(
     run_id: &str,
     approval_id: Option<&str>,
     choice: &str,
+    bot_id: Option<&str>,
 ) -> Result<(), String> {
     if !matches!(choice, "once" | "session" | "always" | "deny") {
         return Err(format!("无效的审批决定: {choice}"));
     }
-    let profile = tunneled_profile(state).await?;
+    let profile = bot_profile(state, bot_id).await?;
     hermes::respond_run_approval(
         &state.http_client,
         &profile,
@@ -501,7 +601,7 @@ mod tests {
         wait_for_starts(&marker, 1).await;
         state.tunnel.lock().await.stop().await;
 
-        submit_approval(&state, "run_abc", Some("ap_1"), "once").await.unwrap();
+        submit_approval(&state, "run_abc", Some("ap_1"), "once", None).await.unwrap();
 
         // 先把隧道重新拉起来，再把审批结果送出去
         wait_for_starts(&marker, 2).await;
@@ -524,10 +624,78 @@ mod tests {
 
         let started = std::time::Instant::now();
         for choice in ["forever", "", "ONCE"] {
-            let err = submit_approval(&state, "run_abc", Some("ap_1"), choice).await.unwrap_err();
+            let err = submit_approval(&state, "run_abc", Some("ap_1"), choice, None).await.unwrap_err();
             assert_eq!(err, format!("无效的审批决定: {choice}"));
         }
         // 校验在前：没有去等隧道端口，也没有拉起隧道进程
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn approval_for_a_bot_is_answered_under_its_profile_prefix() {
+        let (port, seen) = spawn_hermes().await;
+        let dir = TempDir::new("bot-approval");
+        let marker = dir.0.join("started.log");
+        let base_url = format!("http://127.0.0.1:{port}");
+        let ssh_tunnel = format!("ssh -N -L {port}:127.0.0.1:8642 user@remote-host");
+        let state = app_state(Some(ssh_tunnel.clone()), &base_url, fake_ssh(&dir, &marker));
+        state.tunnel.lock().await.ensure_tunnel("remote", Some(&ssh_tunnel), &base_url).await.unwrap();
+
+        // 分身 coder 的审批：请求发到 /p/coder/ 下，不是节点的裸地址
+        submit_approval(&state, "run_abc", Some("ap_1"), "once", Some("coder")).await.unwrap();
+        let heads = seen.lock().unwrap().clone();
+        assert!(heads.iter().any(|head| head.starts_with("POST /p/coder/v1/runs/run_abc/approval ")), "{heads:?}");
+        assert!(!heads.iter().any(|head| head.starts_with("POST /v1/runs/")), "{heads:?}");
+
+        // default 的审批照常走裸地址
+        submit_approval(&state, "run_abc", Some("ap_1"), "once", Some("default")).await.unwrap();
+        let heads = seen.lock().unwrap().clone();
+        assert!(heads.iter().any(|head| head.starts_with("POST /v1/runs/run_abc/approval ")), "{heads:?}");
+
+        state.tunnel.lock().await.stop().await;
+    }
+
+    #[test]
+    fn bot_files_can_only_be_managed_on_a_direct_local_gateway() {
+        let direct = ProfileConfig {
+            id: "local".to_string(),
+            name: "Local Hermes".to_string(),
+            base_url: "http://127.0.0.1:8642".to_string(),
+            api_key: "test-key".to_string(),
+            model: "hermes-agent".to_string(),
+            ssh_tunnel: None,
+            transport: None,
+        };
+        assert_eq!(ensure_local_gateway(&direct), Ok(()));
+        // 经 SSH 隧道的远端节点、非回环地址：分身目录不在本机，不许当成本机的去读写
+        let tunneled = ProfileConfig {
+            ssh_tunnel: Some("ssh -N -L 18642:127.0.0.1:8642 user@remote-host".to_string()),
+            ..direct.clone()
+        };
+        let err = ensure_local_gateway(&tunneled).unwrap_err();
+        assert!(err.contains("只有本机直连的网关"), "{err}");
+        let remote = ProfileConfig {
+            base_url: "https://hermes.example.com".to_string(),
+            ..direct.clone()
+        };
+        assert!(ensure_local_gateway(&remote).is_err());
+    }
+
+    #[tokio::test]
+    async fn invalid_bot_id_is_rejected_before_touching_the_node() {
+        // 节点端口上没有人监听：真去确认隧道的话要等满探测窗口才报错，
+        // 而不合法的代号不该走到那一步
+        let closed = crate::test_support::unique_port();
+        let base_url = format!("http://127.0.0.1:{closed}");
+        let dir = TempDir::new("bot-id");
+        let marker = dir.0.join("started.log");
+        let ssh_tunnel = format!("ssh -N -L {closed}:127.0.0.1:8642 user@remote-host");
+        let state = app_state(Some(ssh_tunnel), &base_url, fake_ssh(&dir, &marker));
+
+        let started = std::time::Instant::now();
+        let err = submit_approval(&state, "run_abc", Some("ap_1"), "once", Some("../coder")).await.unwrap_err();
+        assert!(err.starts_with("分身代号"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         assert!(!marker.exists());
     }
@@ -571,6 +739,13 @@ pub fn run() {
             fetch_jobs,
             create_cron_job,
             control_cron_job,
+            fetch_bots_workspace,
+            ensure_bot_chat,
+            get_bot_soul,
+            create_bot,
+            update_bot,
+            delete_bot,
+            enable_multiplex_config,
             open_config_in_editor,
             open_external_url
         ])
