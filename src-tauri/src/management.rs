@@ -289,7 +289,7 @@ pub(crate) fn parse_session_rows(value: &Value, full: bool) -> Vec<RemoteSession
                     let title = ["title", "preview", "name"]
                         .iter()
                         .filter_map(|key| non_empty(&item[*key]))
-                        .map(|text| clip(text, TITLE_PREVIEW_CHARS))
+                        .map(|text| clip(text.split("<context_ref dermes=").next().unwrap_or_default(), TITLE_PREVIEW_CHARS))
                         .find(|text| !text.is_empty())
                         .unwrap_or_else(|| "新对话".to_string());
                     Some(RemoteSessionSummary {

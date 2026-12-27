@@ -1,3 +1,4 @@
+import { extractWorkspaceRefTokens, type ExpandedRefsBlock, type WorkspaceScope } from "./lib/contextRefs";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
 import { AgentInspectorModal, type InspectorEntry } from "./components/AgentInspectorModal";
@@ -183,6 +184,7 @@ function useLatest<T>(value: T) {
 
 /** 发起一轮流式回答要的东西。消息怎么续接（响应链、会话 id、补种的历史）由调用方定好 */
 interface TurnRequest {
+  workspaceContext?: string;
   requestId: string;
   threadId: string;
   /** 已经追加进对话的占位回答，事件到达后往它上面写 */
@@ -1434,6 +1436,7 @@ export const App: React.FC = () => {
         payload: {
           requestId,
           prompt: request.prompt,
+          workspaceContext: request.workspaceContext,
           images: request.images,
           // 同一对话的各轮用同一个会话键，服务端据此把上下文归到一起
           sessionKey: request.sessionKey,
@@ -1786,7 +1789,43 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Never expand attachments, generated continuations or a roundtable transcript.
+      // The block lives only in this invocation, never in a draft or ChatMessage.
+      let contextRefs: string[] | undefined;
+      let workspaceContext: string | undefined;
+      const refs = extractWorkspaceRefTokens(text, new Set(bots.map(b => b.id.toLowerCase())),
+        new Set(skills.map(s => s.name.toLowerCase())));
+      if (fromDraft && (refs.includeGitDiff || refs.filePaths.length)) {
+        if (!workspace) {
+          if (refs.includeGitDiff || refs.filePaths.some(p => /[./]/.test(p))) {
+            showToast(botsWorkspace?.isLocalGateway ? "请先用 /cwd 绑定工作目录，引用仅按文字发送" : "远端节点不支持安全引用本机文件，引用仅按文字发送");
+          }
+        } else {
+          try {
+            const block = await invoke<ExpandedRefsBlock>("expand_local_context_refs", {
+              ...workspace, botId, sessionId: remoteSessionId, ...refs,
+            });
+            const current = latestWorkspace.current;
+            if (selection.current !== origin || current.key !== workspaceKey ||
+                (current.sessionId && current.sessionId !== remoteSessionId) ||
+                accessDenied(directoryRef.current[destination])) {
+              showToast("会话或工作区已切换，未发送引用，草稿已保留");
+              return;
+            }
+            if (block.skippedNotices.length) showToast(block.skippedNotices[0]);
+            if (block.appendedMarkdown) {
+              contextRefs = block.resolvedLabels;
+              workspaceContext = block.appendedMarkdown;
+            }
+          } catch (err) {
+            showToast(errorText(err));
+            return;
+          }
+        }
+      }
+
       const userMessage: ChatMessage = {
+        contextRefs,
         id: `u_${now}`,
         role: "user",
         content: text,
@@ -1842,7 +1881,7 @@ export const App: React.FC = () => {
         requestId: newRequestId(),
         threadId: targetThreadId,
         assistantMessage,
-        prompt,
+        prompt, workspaceContext,
         images,
         sessionKey,
         previousResponseId,
@@ -1934,6 +1973,15 @@ export const App: React.FC = () => {
     setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(prev[draftKey] ?? fallback) }));
   };
   const activeWorkingDir = draft.workingDir;
+  const workspace: WorkspaceScope | undefined = activeWorkingDir && botsWorkspace?.isLocalGateway &&
+      !round && !currentThread?.participantBotIds && connection?.ok && !denied ? {
+    profileId: activeProfileId, botId: activeBotId, workingDir: activeWorkingDir,
+    sessionId: currentThread?.remoteSessionId ?? null, expectedTransport: native ? "gateway" : "api",
+  } : undefined;
+  // First send can bind an initially empty Bot Chat while expansion awaits IPC.
+  const workspaceKey = JSON.stringify([draftKey, workspace?.profileId, workspace?.botId,
+    workspace?.workingDir, workspace?.expectedTransport]);
+  const latestWorkspace = useLatest({ key: workspaceKey, sessionId: workspace?.sessionId });
   const activeModelOverride = React.useMemo(() => normalizeModelOverride(draft.modelOverride, models), [draft.modelOverride, models]);
   const activeProfile = profiles.find(p => p.id === activeProfileId);
   const computeScope = scopeKey(activeProfileId, activeBotId, "");
@@ -2009,7 +2057,7 @@ export const App: React.FC = () => {
     bots,
     activeBotId,
     isCanonicalBotChat: Boolean(currentThread?.isCanonicalBotChat),
-    workingDir: activeWorkingDir,
+    workingDir: activeWorkingDir, workspace,
     compute, onOpenCompute: openCompute, onChangeEffort: changeEffort, onClearCompute: () => applyCompute(null, null),
     onSend: handleSend,
     onSteer: handleSteer,

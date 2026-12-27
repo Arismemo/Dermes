@@ -7,6 +7,7 @@ mod native_gateway;
 mod skills;
 mod memories;
 mod transport;
+mod workspace_refs;
 pub mod tunnel;
 use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
 
@@ -404,6 +405,61 @@ async fn enable_multiplex_config(
     bots::enable_local_multiplex_in(&bots::hermes_home_dir())
 }
 
+async fn workspace_backend(
+    state: &AppState,
+    profile_id: &str,
+    bot_id: Option<&str>,
+    expected_transport: &str,
+) -> Result<BackendTransport, String> {
+    let profile = active_profile(state).await?;
+    if profile.id != profile_id || !bots::is_direct_local_profile(&profile) {
+        return Err("节点已切换或为远端，无法安全引用本机工作区".into());
+    }
+    let route = TransportRouter(state).backend(&profile, bot_id).await?;
+    route.require_engine(Some(expected_transport))?;
+    Ok(route)
+}
+
+#[tauri::command]
+async fn complete_workspace_path(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    bot_id: Option<String>,
+    expected_transport: String,
+    session_id: Option<String>,
+    working_dir: String,
+    query: String,
+) -> Result<Vec<workspace_refs::WorkspacePathCandidate>, String> {
+    workspace_backend(&state, &profile_id, bot_id.as_deref(), &expected_transport)
+        .await?
+        .complete_workspace(session_id.as_deref(), &working_dir, query)
+        .await
+}
+
+#[tauri::command]
+async fn expand_local_context_refs(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    bot_id: Option<String>,
+    expected_transport: String,
+    session_id: Option<String>,
+    working_dir: String,
+    file_paths: Vec<String>,
+    include_git_diff: bool,
+) -> Result<workspace_refs::ExpandedRefsBlock, String> {
+    let route =
+        workspace_backend(&state, &profile_id, bot_id.as_deref(), &expected_transport).await?;
+    if let (BackendTransport::Gateway(native), Some(id)) = (&route, session_id) {
+        native.workspace_cwd(&id).await?;
+    }
+    workspace_refs::expand_workspace_references(
+        workspace_refs::canonical_root(&working_dir)?,
+        file_paths,
+        include_git_diff,
+    )
+    .await
+}
+
 #[tauri::command]
 async fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> Result<BootstrapState, String> {
     let config = config::load_or_init_config()?;
@@ -469,6 +525,9 @@ async fn send_turn(
     let profile = active_profile(&app).await?;
     if profile.id != profile_id {
         return Err("节点已切换，消息没有发出".to_string().into());
+    }
+    if payload.workspace_context.is_some() && (!bots::is_direct_local_profile(&profile) || payload.working_dir.is_none()) {
+        return Err("当前节点不能安全接收本机工作区引用".to_owned().into());
     }
     let request_id = payload.request_id.clone();
     bots::validate_bot_id(payload.bot_id.as_deref().unwrap_or("default"))?;
@@ -1018,6 +1077,8 @@ pub fn run() {
             config_loader: Arc::new(config::load_or_init_config),
         }))
         .invoke_handler(tauri::generate_handler![
+            complete_workspace_path,
+            expand_local_context_refs,
             get_bootstrap_state,
             check_health,
             switch_profile,

@@ -283,9 +283,28 @@ impl BackendTransport {
         }
     }
 
+    pub async fn complete_workspace(
+        &self,
+        session: Option<&str>,
+        dir: &str,
+        query: String,
+    ) -> Result<Vec<crate::workspace_refs::WorkspacePathCandidate>, String> {
+        use crate::workspace_refs as refs;
+        let root = refs::canonical_root(dir)?;
+        refs::query_dir(&root, &query)?;
+        if let (Self::Gateway(native), Some(id)) = (self, session) {
+            if let Some(items) = native.workspace_paths(id, &root, &query).await? {
+                return Ok(items);
+            }
+        }
+        tokio::task::spawn_blocking(move || refs::complete_local_workspace_paths(&root, &query))
+            .await
+            .map_err(|_| "工作区检索失败".into())
+    }
+
     pub async fn execute(
         &self,
-        payload: SendMessagePayload,
+        mut payload: SendMessagePayload,
         run: Arc<Mutex<Option<String>>>,
         channel: Channel<StreamEvent>,
     ) -> Result<(), ApiFailure> {
@@ -299,6 +318,10 @@ impl BackendTransport {
             Self::Api(api) => {
                 if payload.bot_id.as_deref().unwrap_or("default").trim() != api.bot {
                     return Err("消息与连接的分身不匹配".to_string().into());
+                }
+                if let Some(context) = payload.workspace_context.take() {
+                    payload.prompt.push_str("\n\n");
+                    payload.prompt.push_str(&context);
                 }
                 let caps = match api.capabilities.get() {
                     Some(caps) => caps.clone(),
@@ -684,6 +707,43 @@ mod tests {
             }
         });
         (p, seen)
+    }
+
+    #[tokio::test]
+    async fn workspace_block_sent_once_to_local_api_and_never_to_ssh() {
+        let mut app = state();
+        let (mut p, log) = mock("api").await;
+        let route = TransportRouter(&app)
+            .backend(&p, Some("coder"))
+            .await
+            .unwrap();
+        let payload: SendMessagePayload = serde_json::from_value(json!({
+            "requestId":"req_mock","sessionKey":"s","botId":"coder","prompt":"review @diff",
+            "workingDir":"/tmp/mock","workspaceContext":"<context_ref>fixture</context_ref>"
+        }))
+        .unwrap();
+        let _ = route
+            .execute(payload, Default::default(), Channel::new(|_| Ok(())))
+            .await;
+        let requests = log.lock().await;
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.contains("fixture") && r.starts_with("POST /p/coder/"))
+                .count(),
+            1
+        );
+        drop(requests);
+        p.ssh_tunnel = Some("ssh mock".into());
+        app.config_loader = Arc::new(move || {
+            Ok(AppConfig {
+                active_profile: p.id.clone(),
+                profiles: vec![p.clone()],
+            })
+        });
+        assert!(
+            matches!(crate::workspace_backend(&app,"one",Some("coder"),"api").await, Err(e) if e.contains("远端"))
+        );
     }
 
     #[tokio::test]

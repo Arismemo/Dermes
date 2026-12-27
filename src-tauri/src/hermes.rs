@@ -72,6 +72,7 @@ const MAX_HISTORY_CHARS: usize = 8000;
 pub struct SendMessagePayload {
     pub request_id: String,
     pub prompt: String,
+    pub workspace_context: Option<String>,
     #[serde(default)]
     pub images: Vec<ImageAttachmentInput>,
     pub previous_response_id: Option<String>,
@@ -534,7 +535,7 @@ pub(crate) fn build_extra_instructions(working_dir: Option<&str>, skill_hint: Op
 }
 
 /// `~/x` 写成家目录下的绝对路径再发给服务端。
-fn expand_tilde(path: &str) -> String {
+pub(crate) fn expand_tilde(path: &str) -> String {
     match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir()
             .map(|home| home.join(rest).to_string_lossy().to_string())
@@ -1824,6 +1825,7 @@ mod tests {
             previous_response_id: previous.map(str::to_string),
             session_key: SESSION_KEY.to_string(),
             working_dir: None,
+            workspace_context: None,
             model_override: None,
             provider_override: None,
             reasoning_effort: None,
