@@ -516,7 +516,7 @@ export const App: React.FC = () => {
     catalogSeqRef.current += 1;
     const seq = catalogSeqRef.current;
     try {
-      const result = await invoke<WorkspaceCatalog>("fetch_workspace_catalog", { includeSessions: false });
+      const result = await invoke<WorkspaceCatalog>("fetch_workspace_catalog", { profileId: navRef.current.activeProfileId, includeSessions: false });
       // 期间切过节点的话，这份目录已经不属于当前节点了
       if (catalogSeqRef.current === seq) setCatalog(result);
     } catch {
@@ -535,7 +535,7 @@ export const App: React.FC = () => {
         .filter(([, entry]) => entry.status === "unauthorized")
         .map(([key]) => JSON.parse(key) as string[])
         .filter(([id]) => id === profileId).map(([, bot]) => bot);
-      const result = await invoke<BotsWorkspaceState>("fetch_bots_workspace", { excluded });
+      const result = await invoke<BotsWorkspaceState>("fetch_bots_workspace", { profileId, excluded });
       // 期间刷新过、或者切过节点的话，这份分身表已经过时了
       if (botsSeqRef.current !== seq || navRef.current.activeProfileId !== profileId) {
         return;
@@ -839,23 +839,6 @@ export const App: React.FC = () => {
     }
   };
 
-  // 一张审批属于哪位专家分身的任务：圆桌里记在发言上，其余看对话发给谁
-  const botOfApproval = (approvalId: string): string | null => {
-    for (const thread of threadsRef.current) {
-      const message = thread.messages.find(
-        (item) =>
-          item.pendingApproval?.approvalId === approvalId ||
-          item.approvalHistory?.some(
-            (record) => record.approvalId === approvalId
-          )
-      );
-      if (!message) continue;
-      const botId = message.authorBotId ?? thread.botId ?? "default";
-      return botId === "default" ? null : botId;
-    }
-    return null;
-  };
-
   const handleDecideApproval = useCallback(
     async (approval: PendingApproval, choice: ApprovalChoice) => {
       const markResolved = (resolvedChoice: string | undefined) =>
@@ -863,6 +846,7 @@ export const App: React.FC = () => {
           prev.map((thread) => ({
             ...thread,
             messages: thread.messages.map((message) =>
+              message.pendingApproval?.requestId === approval.requestId &&
               message.pendingApproval?.approvalId === approval.approvalId
                 ? {
                     ...message,
@@ -881,8 +865,7 @@ export const App: React.FC = () => {
           runId: approval.runId,
           approvalId: approval.approvalId,
           choice,
-          // 请求要打到这位分身自己的作用域下，不带就是 default 的
-          botId: botOfApproval(approval.approvalId),
+          requestId: approval.requestId,
         });
       } catch (err) {
         markResolved(undefined);
@@ -923,6 +906,7 @@ export const App: React.FC = () => {
     ) {
       try {
         const forkedSessionId = await invoke<string | null>("fork_session", {
+          profileId: thread.profileId,
           sessionId: thread.remoteSessionId,
           title: forked.title,
           // 分支还是同一位专家分身的对话，服务端也在它的作用域下派生
@@ -1308,6 +1292,7 @@ export const App: React.FC = () => {
           setThreads((prev) =>
             patchMessage(prev, (message) =>
               withRequestedApproval(message, {
+                requestId,
                 runId: ev.runId,
                 approvalId: ev.approvalId,
                 toolName: ev.toolName,
@@ -2120,6 +2105,7 @@ export const App: React.FC = () => {
 
       {/* 定时任务：一周才碰两次的东西，只在叫它的时候出现 */}
       <JobsSheet
+        profileId={activeProfileId}
         open={jobsOpen}
         onClose={() => setJobsOpen(false)}
         escapeGuardRef={jobsEscapeGuardRef}
@@ -2129,6 +2115,7 @@ export const App: React.FC = () => {
 
       {/* 专家分身：花名册、新建、改 SOUL.md。单分身时这里是唯一能建第二位的入口 */}
       <BotsSheet
+        profileId={activeProfileId}
         open={botsSheetOpen}
         onClose={() => setBotsSheetOpen(false)}
         escapeGuardRef={botsEscapeGuardRef}

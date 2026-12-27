@@ -10,7 +10,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileConfig {
     pub id: String,
     pub name: String,
@@ -22,7 +22,7 @@ pub struct ProfileConfig {
     pub model: String,
     #[serde(default)]
     pub ssh_tunnel: Option<String>,
-    /// 对话走哪条传输：`auto`（按节点能力自动选）、`runs` 或 `responses`。
+    /// 引擎策略：auto、gateway、api，或锁定 HTTP 端点的 runs、responses。
     /// 不写就是 auto，所以旧配置文件不用改。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,

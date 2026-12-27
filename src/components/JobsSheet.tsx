@@ -26,6 +26,7 @@ type JobAction = "run" | "pause" | "resume" | "delete";
 type BotFilter = "all" | string;
 
 interface JobsSheetProps {
+  profileId: string;
   open: boolean;
   onClose: () => void;
   /**
@@ -44,6 +45,7 @@ interface JobsSheetProps {
 const storeOf = (job: CronJobItem) => job.botId ?? "default";
 
 export const JobsSheet: React.FC<JobsSheetProps> = ({
+  profileId,
   open,
   onClose,
   escapeGuardRef,
@@ -63,6 +65,8 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
 
   // 读列表时要用当下最新的过滤条件和分身表，所以各留一份 ref
   const botFilterRef = useRef<BotFilter>("all");
+  const profileRef = useRef(profileId);
+  profileRef.current = profileId;
   const botsRef = useRef(bots);
   botsRef.current = bots;
   const setBotFilter = (next: BotFilter) => {
@@ -93,8 +97,8 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
       const lists = await Promise.all(
         stores.map((botId) =>
           botId === null
-            ? invoke<CronJobItem[]>("fetch_jobs")
-            : invoke<CronJobItem[]>("fetch_jobs", { botId }).catch((err) => {
+            ? invoke<CronJobItem[]>("fetch_jobs", { profileId })
+            : invoke<CronJobItem[]>("fetch_jobs", { profileId, botId }).catch((err) => {
                 if (!merged) throw err;
                 return [] as CronJobItem[];
               })
@@ -106,16 +110,18 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
         return botId ? items.map((item) => ({ ...item, botId })) : items;
       });
       // 读取期间用户又换了过滤条件：这份结果已经过时，不留下
-      if (botFilterRef.current !== filter) return;
+      if (profileRef.current !== profileId || botFilterRef.current !== filter) return;
       setJobs(list);
     } catch (err) {
-      if (botFilterRef.current !== filter) return;
+      if (profileRef.current !== profileId || botFilterRef.current !== filter) return;
       setError(String(err));
     } finally {
       // 更晚开始的那一次读取还在路上时，转圈要留给它
-      if (botFilterRef.current === filter) setLoading(false);
+      if (profileRef.current === profileId && botFilterRef.current === filter) setLoading(false);
     }
-  }, []);
+  }, [profileId]);
+
+  useEffect(() => { setJobs([]); }, [profileId]);
 
   useEffect(() => {
     setConfirmDeleteId(null);
@@ -149,6 +155,7 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
     setLoading(true);
     try {
       await invoke("create_cron_job", {
+        profileId,
         name: formatBotJobName(targetBot, prompt.trim().slice(0, 28)),
         schedule: schedule.trim(),
         prompt: prompt.trim(),
@@ -168,6 +175,7 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
       // 暂停、恢复、删除都要回到这条任务所在的那个分身的任务表里去做
       const owner = storeOf(job);
       await invoke("control_cron_job", {
+        profileId,
         jobId: job.id,
         action,
         botId: owner === "default" ? null : owner,

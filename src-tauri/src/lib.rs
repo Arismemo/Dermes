@@ -3,7 +3,9 @@ pub mod bots;
 pub mod config;
 pub mod hermes;
 pub mod management;
+mod transport;
 pub mod tunnel;
+use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,7 +16,7 @@ use tauri::{Manager, RunEvent, State};
 use tokio::sync::Mutex;
 
 use crate::config::{AppConfig, BootstrapState, ProfileConfig};
-use crate::hermes::{ApiFailure, ConnectionStatus, NodeCapabilities, SendMessagePayload, StreamEvent};
+use crate::hermes::{ApiFailure, SendMessagePayload, StreamEvent};
 use crate::management::{CronJobItem, RemoteMessageItem, WorkspaceCatalog};
 use crate::tunnel::TunnelManager;
 
@@ -23,7 +25,7 @@ use crate::tunnel::TunnelManager;
 pub struct ActiveStreamEntry {
     pub abort_handle: tokio::task::AbortHandle,
     pub run_id: Arc<Mutex<Option<String>>>,
-    pub profile: ProfileConfig,
+    backend: Arc<tokio::sync::OnceCell<BackendTransport>>,
 }
 
 pub struct AppState {
@@ -31,8 +33,8 @@ pub struct AppState {
     tunnel: Mutex<TunnelManager>,
     http_client: reqwest::Client,
     active_streams: Mutex<HashMap<String, ActiveStreamEntry>>,
-    /// 各节点最近一次健康检查探测到的能力位。发消息时先看这里，没查过才现探。
-    capabilities: Mutex<HashMap<String, NodeCapabilities>>,
+    /// 按节点缓存握手决议与能力。
+    capabilities: Mutex<HashMap<String, Arc<NodeRoute>>>,
     /// 从磁盘读最新的 `config.toml`。测试换成不碰真实配置的实现。
     config_loader: Arc<dyn Fn() -> Result<AppConfig, String> + Send + Sync>,
 }
@@ -47,47 +49,26 @@ async fn active_profile(state: &AppState) -> Result<ProfileConfig, String> {
         .find(|profile| profile.id == fresh.active_profile)
         .cloned()
         .ok_or_else(|| "config.toml 中至少需要配置一个 [[profiles]]".to_string())?;
-    *state.config.lock().await = fresh;
-    Ok(profile)
-}
-
-/// 隧道就绪后做一次健康检查和能力探测。隧道起不来也算一种连接状态，交给前端展示原因。
-async fn health_through_tunnel(state: &AppState, profile: &ProfileConfig) -> ConnectionStatus {
-    let tunnel = state
-        .tunnel
-        .lock()
-        .await
-        .ensure_tunnel(&profile.id, profile.ssh_tunnel.as_deref(), &profile.base_url)
-        .await;
-    if let Err(message) = tunnel {
-        return ConnectionStatus {
-            ok: false,
-            latency_ms: None,
-            active_model: profile.model.clone(),
-            error: Some(message),
-            capabilities: NodeCapabilities::default(),
-        };
-    }
-    let status = hermes::check_node_health(&state.http_client, profile).await;
+    // 删除节点或轮换凭据时释放旧缓存，已登记的轮次独立保留自己的快照。
     state
         .capabilities
         .lock()
         .await
-        .insert(profile.id.clone(), status.capabilities.clone());
-    status
+        .retain(|_, node| fresh.profiles.iter().any(|p| node.matches(p)));
+    *state.config.lock().await = fresh;
+    Ok(profile)
 }
 
-/// 新建分身后等网关接管它的最长时间
-const SERVE_WAIT: Duration = Duration::from_secs(6);
-
-/// 取节点连接并派生到某个专家分身：先确保隧道活着，再换上 `/p/<bot_id>/` 前缀和分身自己的网关密钥。
-/// 代号不合法时在碰隧道之前就报错。
-async fn bot_profile(state: &AppState, bot_id: Option<&str>) -> Result<ProfileConfig, String> {
-    if let Some(bot) = bots::secondary_bot_of(bot_id) {
-        bots::validate_bot_id(bot)?;
+async fn backend(
+    state: &AppState,
+    expected: Option<&str>,
+    bot: Option<&str>,
+) -> Result<BackendTransport, String> {
+    let profile = active_profile(state).await?;
+    if expected.is_some_and(|id| profile.id != id) {
+        return Err("节点已切换，请重新打开会话".into());
     }
-    let profile = tunneled_profile(state).await?;
-    bots::scoped_profile_for_bot(&profile, bot_id)
+    TransportRouter(state).backend(&profile, bot).await
 }
 
 /// 只有本机直连的网关才能直接读写分身目录：远端节点读不到那边的文件。
@@ -95,175 +76,172 @@ fn ensure_local_gateway(profile: &ProfileConfig) -> Result<(), String> {
     if bots::is_direct_local_profile(profile) {
         return Ok(());
     }
-    Err("只有本机直连的网关支持管理本机的专家分身，远端节点请在服务器上用 hermes profile 管理".to_string())
+    Err(
+        "只有本机直连的网关支持管理本机的专家分身，远端节点请在服务器上用 hermes profile 管理"
+            .to_string(),
+    )
 }
 
-async fn local_gateway(state: &AppState) -> Result<ProfileConfig, String> {
-    let profile = tunneled_profile(state).await?;
-    ensure_local_gateway(&profile)?;
-    Ok(profile)
-}
-
-/// 管理类命令的共同前置：取当前节点，并确保隧道活着。
-async fn tunneled_profile(state: &AppState) -> Result<ProfileConfig, String> {
+async fn local_gateway(state: &AppState, expected: &str) -> Result<BackendTransport, String> {
     let profile = active_profile(state).await?;
-    state
-        .tunnel
-        .lock()
-        .await
-        .ensure_tunnel(&profile.id, profile.ssh_tunnel.as_deref(), &profile.base_url)
-        .await?;
-    Ok(profile)
+    if profile.id != expected {
+        return Err("节点已切换，请重新打开分身目录".into());
+    }
+    ensure_local_gateway(&profile)?;
+    TransportRouter(state).backend(&profile, None).await
 }
 
 /// 技能、模型、服务端会话三份目录一次取齐。
 /// 这些接口在旧版或受限反代上可能不存在，取不到就给空列表，不往上抛错。
 #[tauri::command]
 async fn fetch_workspace_catalog(
+    profile_id: String,
     include_sessions: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<WorkspaceCatalog, String> {
-    let profile = tunneled_profile(&state).await?;
-    Ok(management::fetch_catalog(&state.http_client, &profile, include_sessions.unwrap_or(true)).await)
-}
-
-// 前端选择和磁盘节点可能在请求途中切换。只使用校验过的这一份连接。
-async fn session_profile(state: &AppState, profile_id: &str, bot_id: &str) -> Result<ProfileConfig, String> {
-    bots::validate_bot_id(bot_id)?;
-    let profile = bot_profile(state, Some(bot_id)).await?;
-    if profile.id != profile_id {
-        return Err("节点已切换，请重新打开会话".into());
-    }
-    Ok(profile)
+    Ok(backend(&state, Some(&profile_id), None)
+        .await?
+        .catalog(include_sessions.unwrap_or(true))
+        .await)
 }
 
 #[tauri::command]
 async fn reasoning_options(
-    profile_id: String, bot_id: String, model: Option<String>, provider: Option<String>, state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    bot_id: String,
+    model: Option<String>,
+    provider: Option<String>,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<management::EffortOptions, String> {
-    let profile = session_profile(&state, &profile_id, &bot_id).await?;
-    management::fetch_efforts(&state.http_client, &profile, model.as_deref(), provider.as_deref()).await
+    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    route.efforts(model.as_deref(), provider.as_deref()).await
 }
 
 #[tauri::command]
 async fn fetch_sessions_page(
-    profile_id: String, bot_id: Option<String>, limit: u32, offset: u32,
+    profile_id: String,
+    bot_id: Option<String>,
+    limit: u32,
+    offset: u32,
     state: State<'_, Arc<AppState>>,
 ) -> Result<management::SessionsPageResult, String> {
     let bot = bot_id.as_deref().unwrap_or("default");
-    let profile = session_profile(&state, &profile_id, bot).await?;
-    Ok(management::fetch_sessions_page(&state.http_client, &profile, Some(bot), limit, offset).await)
+    let route = backend(&state, Some(&profile_id), Some(bot)).await?;
+    Ok(route.sessions(limit, offset).await)
 }
 
 #[tauri::command]
 async fn list_bot_sessions(
-    profile_id: String, bot_id: String, offset: u64, state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    bot_id: String,
+    offset: u64,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<management::SessionPage, String> {
-    let profile = session_profile(&state, &profile_id, &bot_id).await?;
-    management::session_page(&state.http_client, &profile, offset).await
+    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    route.page(offset).await
 }
 
 #[tauri::command]
 async fn create_bot_session(
-    profile_id: String, bot_id: String, state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    bot_id: String,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
-    let profile = session_profile(&state, &profile_id, &bot_id).await?;
-    management::create_session(&state.http_client, &profile).await
+    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    route.create().await
 }
 
 #[tauri::command]
 async fn load_remote_session(
-    session_id: String, profile_id: String, bot_id: String, state: State<'_, Arc<AppState>>,
+    session_id: String,
+    profile_id: String,
+    bot_id: String,
+    state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<RemoteMessageItem>, String> {
-    let profile = session_profile(&state, &profile_id, &bot_id).await?;
-    management::fetch_session_messages(&state.http_client, &profile, session_id.trim()).await
+    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    route.messages(session_id.trim()).await
 }
 
 #[tauri::command]
 async fn fork_session(
+    profile_id: String,
     session_id: String,
     title: Option<String>,
     bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Option<String>, String> {
-    fork_session_for(
-        &state,
-        &session_id,
-        title.as_deref().map(str::trim).filter(|title| !title.is_empty()),
-        bot_id.as_deref(),
-    )
-    .await
-}
-
-async fn fork_session_for(
-    state: &AppState,
-    session_id: &str,
-    title: Option<&str>,
-    bot_id: Option<&str>,
-) -> Result<Option<String>, String> {
-    let profile = bot_profile(state, bot_id).await?;
-    management::fork_session(&state.http_client, &profile, session_id.trim(), title).await
+    let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
+    route
+        .fork(
+            session_id.trim(),
+            title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty()),
+        )
+        .await
 }
 
 #[tauri::command]
 async fn delete_session_remote(
+    profile_id: String,
     session_id: String,
     bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    delete_session_for(&state, &session_id, bot_id.as_deref()).await
-}
-
-async fn delete_session_for(
-    state: &AppState,
-    session_id: &str,
-    bot_id: Option<&str>,
-) -> Result<(), String> {
-    let profile = bot_profile(state, bot_id).await?;
-    management::delete_remote_session(&state.http_client, &profile, session_id.trim()).await
+    backend(&state, Some(&profile_id), bot_id.as_deref())
+        .await?
+        .delete(session_id.trim())
+        .await
 }
 
 // 定时任务按分身各存各的：带上 `bot_id` 就落在那个分身自己的任务表里，不带就是 default 的。
 #[tauri::command]
 async fn fetch_jobs(
+    profile_id: String,
     bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<CronJobItem>, String> {
-    let profile = bot_profile(&state, bot_id.as_deref()).await?;
-    management::list_cron_jobs(&state.http_client, &profile).await
+    let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
+    route.jobs().await
 }
 
 #[tauri::command]
 async fn create_cron_job(
+    profile_id: String,
     name: String,
     schedule: String,
     prompt: String,
     bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let profile = bot_profile(&state, bot_id.as_deref()).await?;
-    management::create_cron_job(&state.http_client, &profile, name, schedule, prompt).await
+    let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
+    route.create_job(name, schedule, prompt).await
 }
 
 #[tauri::command]
 async fn control_cron_job(
+    profile_id: String,
     job_id: String,
     action: String,
     bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    let profile = bot_profile(&state, bot_id.as_deref()).await?;
-    management::control_cron_job(&state.http_client, &profile, job_id.trim(), action.trim()).await
+    let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
+    route.control_job(job_id.trim(), action.trim()).await
 }
 
 /// 当前节点的专家分身目录与多路复用状态。
 #[tauri::command]
 async fn fetch_bots_workspace(
+    profile_id: String,
     excluded: Option<Vec<String>>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotsWorkspaceState, String> {
-    let profile = tunneled_profile(&state).await?;
-    Ok(bots::list_bots_workspace(&excluded.unwrap_or_default(), &state.http_client, &profile).await)
+    Ok(backend(&state, Some(&profile_id), None)
+        .await?
+        .bots(&excluded.unwrap_or_default())
+        .await)
 }
 
 /// 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话，返回会话 id。
@@ -273,47 +251,60 @@ async fn ensure_bot_chat(
     bot_id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
-    let profile = session_profile(&state, &profile_id, &bot_id).await?;
-    management::ensure_bot_chat(&state.http_client, &profile, Some(&bot_id)).await
+    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    route.ensure_chat().await
 }
 
 #[tauri::command]
-async fn get_bot_soul(bot_id: String, state: State<'_, Arc<AppState>>) -> Result<String, String> {
-    local_gateway(&state).await?;
+async fn get_bot_soul(
+    profile_id: String,
+    bot_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    local_gateway(&state, &profile_id).await?;
     bots::read_local_bot_soul_in(&bots::hermes_home_dir(), &bot_id)
 }
 
 #[tauri::command]
 async fn create_bot(
+    profile_id: String,
     input: bots::CreateBotInput,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotSummary, String> {
-    let profile = local_gateway(&state).await?;
+    let profile = local_gateway(&state, &profile_id).await?;
     let created = bots::create_local_bot(&bots::hermes_home_dir(), input).await?;
     // 分身建好后，运行中的网关要花一点时间接管它；等一小会儿，界面刷新时多半已经能路由
-    bots::wait_until_served(&state.http_client, &profile, &created.id, SERVE_WAIT).await;
+    profile.wait_until_served(&created.id).await;
     Ok(created)
 }
 
 #[tauri::command]
 async fn update_bot(
+    profile_id: String,
     input: bots::UpdateBotInput,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotSummary, String> {
-    local_gateway(&state).await?;
+    local_gateway(&state, &profile_id).await?;
     bots::write_bot_files_in(&bots::hermes_home_dir(), &input)
 }
 
 #[tauri::command]
-async fn delete_bot(bot_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    local_gateway(&state).await?;
+async fn delete_bot(
+    profile_id: String,
+    bot_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    local_gateway(&state, &profile_id).await?;
     bots::delete_local_bot(&bots::hermes_home_dir(), &bot_id).await
 }
 
 /// 在本机 `~/.hermes/config.yaml` 里写入 `gateway.multiplex_profiles: true`。返回这次有没有改动。
 #[tauri::command]
-async fn enable_multiplex_config(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
-    local_gateway(&state).await?;
+async fn enable_multiplex_config(
+    profile_id: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    local_gateway(&state, &profile_id).await?;
     bots::enable_local_multiplex_in(&bots::hermes_home_dir())
 }
 
@@ -322,7 +313,11 @@ async fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> Result<Bootstra
     let config = config::load_or_init_config()?;
     *state.config.lock().await = config.clone();
     Ok(BootstrapState {
-        profiles: config.profiles.iter().map(ProfileConfig::to_public).collect(),
+        profiles: config
+            .profiles
+            .iter()
+            .map(ProfileConfig::to_public)
+            .collect(),
         active_profile_id: config.active_profile,
         config_path: config::config_file_path().display().to_string(),
     })
@@ -331,7 +326,7 @@ async fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> Result<Bootstra
 #[tauri::command]
 async fn check_health(state: State<'_, Arc<AppState>>) -> Result<ConnectionStatus, String> {
     let profile = active_profile(&state).await?;
-    Ok(health_through_tunnel(&state, &profile).await)
+    Ok(TransportRouter(&state).health(&profile).await)
 }
 
 #[tauri::command]
@@ -347,7 +342,7 @@ async fn switch_profile(
         .cloned()
         .ok_or_else(|| "config.toml 中至少需要配置一个 [[profiles]]".to_string())?;
     *state.config.lock().await = config;
-    Ok(health_through_tunnel(&state, &profile).await)
+    Ok(TransportRouter(&state).health(&profile).await)
 }
 
 #[tauri::command]
@@ -359,65 +354,48 @@ async fn send_message(
 ) -> Result<(), ApiFailure> {
     let app = state.inner().clone();
     let profile = active_profile(&app).await?;
-    if profile.id != profile_id { return Err("节点已切换，消息没有发出".to_string().into()); }
+    if profile.id != profile_id {
+        return Err("节点已切换，消息没有发出".to_string().into());
+    }
     let request_id = payload.request_id.clone();
-    // 专家分身的作用域路由。代号不合法就什么都不发，也不登记这条流。
-    // 登记的是派生后的连接：按 Esc 停止、插话时才会打到 /p/<bot_id>/ 下。
-    let profile =
-        bots::scoped_profile_for_bot(&profile, payload.bot_id.as_deref())?;
-    let run_id_slot = Arc::new(Mutex::new(None));
+    bots::validate_bot_id(payload.bot_id.as_deref().unwrap_or("default"))?;
+    let run_id = Arc::new(Mutex::new(None));
+    let route = Arc::new(tokio::sync::OnceCell::new());
 
-    // SSH 握手最长要等 4.5s。这段等待放进任务里做，句柄先登记：
-    // 期间按 Esc 才能立刻取消，而不是等隧道起来之后才开始生成、又拦不住。
+    // 加锁后再启动，既能在握手期取消，也不会让同名请求覆盖活动轮次。
+    let mut streams = app.active_streams.lock().await;
+    if streams.contains_key(&request_id) {
+        return Err("该请求正在执行".to_string().into());
+    }
     let handle = tokio::spawn({
-        let client = app.http_client.clone();
-        let task_state = app.clone();
-        let task_profile = profile.clone();
-        let run_id_slot = run_id_slot.clone();
+        let app = app.clone();
+        let route = route.clone();
+        let run_id = run_id.clone();
         async move {
-            task_state
-                .tunnel
-                .lock()
-                .await
-                .ensure_tunnel(
-                    &task_profile.id,
-                    task_profile.ssh_tunnel.as_deref(),
-                    &task_profile.base_url,
-                )
+            let transport = route
+                .get_or_try_init(|| async {
+                    TransportRouter(&app)
+                        .backend(&profile, payload.bot_id.as_deref())
+                        .await
+                })
                 .await?;
-            // 能力位以最近一次健康检查为准；还没检查过就现探一次
-            let cached = task_state
-                .capabilities
-                .lock()
-                .await
-                .get(&task_profile.id)
-                .cloned();
-            let caps = match cached {
-                Some(caps) => caps,
-                None => hermes::probe_capabilities(&client, &task_profile).await,
-            };
-            hermes::execute_agent_turn(
-                client,
-                task_profile,
-                caps,
-                payload,
-                run_id_slot,
-                on_event,
-            )
-            .await
+            transport.execute(payload, run_id, on_event).await
         }
     });
-    state.active_streams.lock().await.insert(
+    streams.insert(
         request_id.clone(),
         ActiveStreamEntry {
             abort_handle: handle.abort_handle(),
-            run_id: run_id_slot,
-            profile,
+            run_id,
+            backend: route.clone(),
         },
     );
-
+    drop(streams);
     let result = handle.await;
-    state.active_streams.lock().await.remove(&request_id);
+    app.active_streams
+        .lock()
+        .await
+        .retain(|_, e| !Arc::ptr_eq(&e.backend, &route));
 
     match result {
         Ok(inner) => inner,
@@ -434,17 +412,35 @@ async fn cancel_stream(request_id: String, state: State<'_, Arc<AppState>>) -> R
     let Some(entry) = entry else {
         return Ok(());
     };
-    // 流已经拿到 run_id：先通知服务端停掉 Agent，不然任务会在远端接着跑。
-    // 本地流同时掐断，不等这个请求回来。
-    if let Some(run_id) = entry.run_id.lock().await.clone() {
-        let client = state.http_client.clone();
-        let profile = entry.profile.clone();
+    entry.abort_handle.abort();
+    if let (Some(route), Some(run)) = (
+        entry.backend.get().cloned(),
+        entry.run_id.lock().await.clone(),
+    ) {
         tokio::spawn(async move {
-            let _ = hermes::stop_run(&client, &profile, &run_id).await;
+            let _ = route.stop(&run).await;
         });
     }
-    entry.abort_handle.abort();
     Ok(())
+}
+
+async fn active_turn(
+    state: &AppState,
+    request_id: &str,
+) -> Result<(BackendTransport, String), String> {
+    let (backend, run) = state
+        .active_streams
+        .lock()
+        .await
+        .get(request_id)
+        .map(|e| (e.backend.get().cloned(), e.run_id.clone()))
+        .ok_or_else(|| "当前没有正在运行的任务".to_string())?;
+    let id = run
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "任务尚未建立插话通道".to_string())?;
+    Ok((backend.ok_or_else(|| "任务尚未建连".to_string())?, id))
 }
 
 #[tauri::command]
@@ -453,54 +449,33 @@ async fn steer_stream(
     text: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), ApiFailure> {
-    let entry = {
-        let streams = state.active_streams.lock().await;
-        streams
-            .get(&request_id)
-            .map(|entry| (entry.run_id.clone(), entry.profile.clone()))
-    };
-    let (run_id_slot, profile) = entry.ok_or_else(|| "当前没有正在运行的任务".to_string())?;
-    let run_id = run_id_slot
-        .lock()
-        .await
-        .clone()
-        .ok_or_else(|| "任务尚未建立插话通道".to_string())?;
-    hermes::steer_run(&state.http_client, &profile, &run_id, text.trim()).await
+    let (route, run) = active_turn(&state, &request_id).await?;
+    route.steer(&run, text.trim()).await
 }
 
 #[tauri::command]
 async fn respond_approval(
+    request_id: String,
     run_id: String,
     approval_id: Option<String>,
     choice: String,
-    // 这条审批属于哪个专家分身；不带就是 default
-    bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    submit_approval(&state, &run_id, approval_id.as_deref(), &choice, bot_id.as_deref()).await
+    validate_choice(&choice)?;
+    let (route, run) = active_turn(&state, &request_id).await?;
+    if run != run_id {
+        return Err("审批与当前任务不匹配".into());
+    }
+    route
+        .approve(&state, &run, approval_id.as_deref(), &choice)
+        .await
 }
 
-/// 回答一条挂起的审批。用户看着卡片想多久都可能，这期间 SSH 隧道也许已经断了：
-/// 取节点配置时顺手确认隧道还活着，断了就重连，再把审批结果发出去。
-async fn submit_approval(
-    state: &AppState,
-    run_id: &str,
-    approval_id: Option<&str>,
-    choice: &str,
-    bot_id: Option<&str>,
-) -> Result<(), String> {
+fn validate_choice(choice: &str) -> Result<(), String> {
     if !matches!(choice, "once" | "session" | "always" | "deny") {
         return Err(format!("无效的审批决定: {choice}"));
     }
-    let profile = bot_profile(state, bot_id).await?;
-    hermes::respond_run_approval(
-        &state.http_client,
-        &profile,
-        run_id.trim(),
-        approval_id,
-        choice,
-    )
-    .await
+    Ok(())
 }
 
 #[tauri::command]
@@ -526,6 +501,49 @@ fn open_external_url(url: String) -> Result<(), String> {
         .spawn()
         .map_err(|err| format!("无法打开链接: {}", err))?;
     Ok(())
+}
+
+// 旧集成测试直接提供节点和分身，没有 Tauri 请求句柄。通过同一分发层建立它们的连接。
+#[cfg(test)]
+async fn session_profile(
+    state: &AppState,
+    profile_id: &str,
+    bot: &str,
+) -> Result<ProfileConfig, String> {
+    Ok(backend(state, Some(profile_id), Some(bot))
+        .await?
+        .profile()
+        .clone())
+}
+
+#[cfg(test)]
+async fn fork_session_for(
+    state: &AppState,
+    id: &str,
+    title: Option<&str>,
+    bot: Option<&str>,
+) -> Result<Option<String>, String> {
+    backend(state, None, bot).await?.fork(id, title).await
+}
+
+#[cfg(test)]
+async fn delete_session_for(state: &AppState, id: &str, bot: Option<&str>) -> Result<(), String> {
+    backend(state, None, bot).await?.delete(id).await
+}
+
+#[cfg(test)]
+async fn submit_approval(
+    state: &AppState,
+    run: &str,
+    id: Option<&str>,
+    choice: &str,
+    bot: Option<&str>,
+) -> Result<(), String> {
+    validate_choice(choice)?;
+    backend(state, None, bot)
+        .await?
+        .approve(state, run, id, choice)
+        .await
 }
 
 /// 给测试分配互不相同的本地端口，供 mock 服务和"无人监听的端口"场景使用。

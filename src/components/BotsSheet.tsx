@@ -16,6 +16,7 @@ import { botAccentHex } from "../lib/bots";
 const MAX_ID_LENGTH = 64;
 
 interface BotsSheetProps {
+  profileId: string;
   open: boolean;
   onClose: () => void;
   /**
@@ -47,6 +48,7 @@ function errorText(err: unknown): string {
 
 /** 专家分身管理：花名册、新建分身、编辑 SOUL.md 与绑定模型、本机开启网关多路复用 */
 export const BotsSheet: React.FC<BotsSheetProps> = ({
+  profileId,
   open,
   onClose,
   escapeGuardRef,
@@ -116,7 +118,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
     // 不然编辑框是空的，一保存就把原来的 SOUL.md 换成模板了
     let soul = "";
     try {
-      soul = await invoke<string>("get_bot_soul", { botId: bot.id });
+      soul = await invoke<string>("get_bot_soul", { profileId, botId: bot.id });
     } catch (err) {
       setError(`读取 @${bot.id} 的 SOUL.md 失败：${errorText(err)}`);
       return;
@@ -136,6 +138,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
     try {
       if (editingId === "NEW") {
         const created = await invoke<BotSummary>("create_bot", {
+          profileId,
           input: {
             id: idInput.trim().toLowerCase(),
             name: nameInput.trim() || idInput.trim(),
@@ -151,6 +154,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
         onClose();
       } else if (editingId) {
         await invoke<BotSummary>("update_bot", {
+          profileId,
           input: {
             id: editingId,
             name: nameInput.trim() || editingId,
@@ -177,7 +181,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
     }
     setConfirmDeleteId(null);
     try {
-      await invoke("delete_bot", { botId });
+      await invoke("delete_bot", { profileId, botId });
       onBotDeleted?.(botId);
       await onRefreshBots();
       onNotify(`已删除分身 @${botId}`);
@@ -188,7 +192,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
 
   const handleEnableMultiplex = async () => {
     try {
-      const changed = await invoke<boolean>("enable_multiplex_config");
+      const changed = await invoke<boolean>("enable_multiplex_config", { profileId });
       await onRefreshBots();
       onNotify(
         changed

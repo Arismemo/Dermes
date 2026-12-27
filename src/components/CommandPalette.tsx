@@ -594,7 +594,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="px-4 py-2 border-t border-black/[0.05] dark:border-white/[0.07] bg-black/[0.015] dark:bg-white/[0.02] flex items-center justify-between gap-3 text-[11px] text-zinc-400">
           <span className="truncate">
             {connection?.ok
-              ? `● 已连接 · ${connection.activeModel}${
+              ? `● 已连接${connection.activeTransport ? ` · ${connection.activeTransport === "gateway" ? "Gateway" : "API"}` : ""} · ${connection.activeModel}${
                   connection.latencyMs !== null
                     ? ` · ${connection.latencyMs}ms`
                     : ""
