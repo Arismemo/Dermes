@@ -410,10 +410,18 @@ async fn workspace_backend(
     profile_id: &str,
     bot_id: Option<&str>,
     expected_transport: &str,
+    ssh_target: Option<&str>,
 ) -> Result<BackendTransport, String> {
     let profile = active_profile(state).await?;
-    if profile.id != profile_id || !bots::is_direct_local_profile(&profile) {
-        return Err("节点已切换或为远端，无法安全引用本机工作区".into());
+    let permitted = match ssh_target {
+        Some(target) => {
+            expected_transport == "gateway"
+                && profile.workspace_ssh_target().as_deref() == Some(target)
+        }
+        None => bots::is_direct_local_profile(&profile),
+    };
+    if profile.id != profile_id || !permitted {
+        return Err("工作区节点已切换或远端连接方式不受支持，请重新连接".into());
     }
     let route = TransportRouter(state).backend(&profile, bot_id).await?;
     route.require_engine(Some(expected_transport))?;
@@ -429,10 +437,44 @@ async fn complete_workspace_path(
     session_id: Option<String>,
     working_dir: String,
     query: String,
+    ssh_target: Option<String>,
 ) -> Result<Vec<workspace_refs::WorkspacePathCandidate>, String> {
-    workspace_backend(&state, &profile_id, bot_id.as_deref(), &expected_transport)
-        .await?
-        .complete_workspace(session_id.as_deref(), &working_dir, query)
+    workspace_backend(
+        &state,
+        &profile_id,
+        bot_id.as_deref(),
+        &expected_transport,
+        ssh_target.as_deref(),
+    )
+    .await?
+    .complete_workspace(session_id.as_deref(), &working_dir, query)
+    .await
+}
+
+// Resolve on the SSH host. Before admission only a verified directory is
+// returned to the UI, never the referenced bytes.
+#[tauri::command]
+async fn prepare_ssh_workspace(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    bot_id: Option<String>,
+    session_id: Option<String>,
+    working_dir: String,
+    ssh_target: String,
+) -> Result<String, String> {
+    let route = workspace_backend(
+        &state,
+        &profile_id,
+        bot_id.as_deref(),
+        "gateway",
+        Some(&ssh_target),
+    )
+    .await?;
+    let BackendTransport::Gateway(native) = route else {
+        return Err("远端工作区需要 SSH 网关".into());
+    };
+    native
+        .verify_remote_dir(session_id.as_deref(), &working_dir, "")
         .await
 }
 
@@ -447,8 +489,14 @@ async fn expand_local_context_refs(
     file_paths: Vec<String>,
     include_git_diff: bool,
 ) -> Result<workspace_refs::ExpandedRefsBlock, String> {
-    let route =
-        workspace_backend(&state, &profile_id, bot_id.as_deref(), &expected_transport).await?;
+    let route = workspace_backend(
+        &state,
+        &profile_id,
+        bot_id.as_deref(),
+        &expected_transport,
+        None,
+    )
+    .await?;
     if let (BackendTransport::Gateway(native), Some(id)) = (&route, session_id) {
         native.workspace_cwd(&id).await?;
     }
@@ -525,6 +573,15 @@ async fn send_turn(
     let profile = active_profile(&app).await?;
     if profile.id != profile_id {
         return Err("节点已切换，消息没有发出".to_string().into());
+    }
+    if let Some(refs) = &payload.ssh_refs {
+        if expected_transport.as_deref() != Some("gateway")
+            || profile.workspace_ssh_target().as_ref() != Some(&refs.target)
+            || !payload.working_dir.as_deref().is_some_and(|s| s.starts_with('/') && s.len() > 1)
+            || payload.workspace_context.is_some()
+        {
+            return Err("SSH 工作区或节点已变化，消息没有发出".to_owned().into());
+        }
     }
     if payload.workspace_context.is_some() && (!bots::is_direct_local_profile(&profile) || payload.working_dir.is_none()) {
         return Err("当前节点不能安全接收本机工作区引用".to_owned().into());
@@ -1079,6 +1136,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             complete_workspace_path,
             expand_local_context_refs,
+            prepare_ssh_workspace,
             get_bootstrap_state,
             check_health,
             switch_profile,

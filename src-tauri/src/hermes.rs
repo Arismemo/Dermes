@@ -73,6 +73,7 @@ pub struct SendMessagePayload {
     pub request_id: String,
     pub prompt: String,
     pub workspace_context: Option<String>,
+    pub ssh_refs: Option<crate::workspace_refs::SshRefs>,
     #[serde(default)]
     pub images: Vec<ImageAttachmentInput>,
     pub previous_response_id: Option<String>,
@@ -133,6 +134,7 @@ pub enum StreamEvent {
     Activity { name: String, running: bool, failed: bool },
     QueueState { queued: bool },
     PendingSteer { text: String },
+    WorkspaceResolved { labels: Vec<String>, notice: Option<String> },
     #[serde(rename_all = "camelCase")]
     Started {
         response_id: String,
@@ -1826,6 +1828,7 @@ mod tests {
             session_key: SESSION_KEY.to_string(),
             working_dir: None,
             workspace_context: None,
+            ssh_refs: None,
             model_override: None,
             provider_override: None,
             reasoning_effort: None,

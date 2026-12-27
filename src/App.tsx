@@ -185,6 +185,7 @@ function useLatest<T>(value: T) {
 /** 发起一轮流式回答要的东西。消息怎么续接（响应链、会话 id、补种的历史）由调用方定好 */
 interface TurnRequest {
   workspaceContext?: string;
+  sshRefs?: { target: string; filePaths: string[]; includeGitDiff: boolean };
   requestId: string;
   threadId: string;
   /** 已经追加进对话的占位回答，事件到达后往它上面写 */
@@ -1253,6 +1254,16 @@ export const App: React.FC = () => {
         case "queue_state":
           setThreads(prev => patchMessage(prev, m => ({ ...m, queued: ev.queued })));
           break;
+        case "workspace_resolved":
+          setThreads(prev => prev.map(thread => {
+            if (thread.id !== threadId) return thread;
+            const index = thread.messages.findIndex(m => m.id === assistantMessageId) - 1;
+            if (thread.messages[index]?.role !== "user") return thread;
+            return { ...thread, messages: thread.messages.map((m, i) =>
+              i === index ? { ...m, contextRefs: ev.labels } : m) };
+          }));
+          if (ev.notice && navRef.current.activeThreadId === threadId) showToast(ev.notice);
+          break;
         case "pending_steer":
           setThreads(prev => patchMessage(prev, m => ({
             ...m, additions: markUndelivered(m.additions, ev.text, requestId),
@@ -1437,6 +1448,7 @@ export const App: React.FC = () => {
           requestId,
           prompt: request.prompt,
           workspaceContext: request.workspaceContext,
+          sshRefs: request.sshRefs,
           images: request.images,
           // 同一对话的各轮用同一个会话键，服务端据此把上下文归到一起
           sessionKey: request.sessionKey,
@@ -1793,18 +1805,25 @@ export const App: React.FC = () => {
       // The block lives only in this invocation, never in a draft or ChatMessage.
       let contextRefs: string[] | undefined;
       let workspaceContext: string | undefined;
+      let sshRefs: TurnRequest["sshRefs"];
+      let submitDir = workingDir;
       const refs = extractWorkspaceRefTokens(text, new Set(bots.map(b => b.id.toLowerCase())),
         new Set(skills.map(s => s.name.toLowerCase())));
       if (fromDraft && (refs.includeGitDiff || refs.filePaths.length)) {
         if (!workspace) {
           if (refs.includeGitDiff || refs.filePaths.some(p => /[./]/.test(p))) {
-            showToast(botsWorkspace?.isLocalGateway ? "请先用 /cwd 绑定工作目录，引用仅按文字发送" : "远端节点不支持安全引用本机文件，引用仅按文字发送");
+            showToast(botsWorkspace?.isLocalGateway || sshTarget ? "请先用 /cwd 绑定工作目录，引用仅按文字发送" : "远端节点不支持安全引用本机文件，引用仅按文字发送");
           }
         } else {
           try {
-            const block = await invoke<ExpandedRefsBlock>("expand_local_context_refs", {
-              ...workspace, botId, sessionId: remoteSessionId, ...refs,
-            });
+            const scope = { ...workspace, botId, sessionId: remoteSessionId };
+            let block: ExpandedRefsBlock | undefined;
+            if (workspace.sshTarget) {
+              submitDir = await invoke<string>("prepare_ssh_workspace", scope);
+              sshRefs = { target: workspace.sshTarget, ...refs };
+            } else {
+              block = await invoke<ExpandedRefsBlock>("expand_local_context_refs", { ...scope, ...refs });
+            }
             const current = latestWorkspace.current;
             if (selection.current !== origin || current.key !== workspaceKey ||
                 (current.sessionId && current.sessionId !== remoteSessionId) ||
@@ -1812,8 +1831,8 @@ export const App: React.FC = () => {
               showToast("会话或工作区已切换，未发送引用，草稿已保留");
               return;
             }
-            if (block.skippedNotices.length) showToast(block.skippedNotices[0]);
-            if (block.appendedMarkdown) {
+            if (block?.skippedNotices.length) showToast(block.skippedNotices[0]);
+            if (block?.appendedMarkdown) {
               contextRefs = block.resolvedLabels;
               workspaceContext = block.appendedMarkdown;
             }
@@ -1881,13 +1900,13 @@ export const App: React.FC = () => {
         requestId: newRequestId(),
         threadId: targetThreadId,
         assistantMessage,
-        prompt, workspaceContext,
+        prompt, workspaceContext, sshRefs,
         images,
         sessionKey,
         previousResponseId,
         sessionId: remoteSessionId,
         conversationHistory,
-        workingDir,
+        workingDir: submitDir,
         modelOverride: compute.requestModel,
         reasoningEffort: compute.reasoningEffort,
         skillHint,
@@ -1973,17 +1992,18 @@ export const App: React.FC = () => {
     setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(prev[draftKey] ?? fallback) }));
   };
   const activeWorkingDir = draft.workingDir;
-  const workspace: WorkspaceScope | undefined = activeWorkingDir && botsWorkspace?.isLocalGateway &&
+  const activeProfile = profiles.find(p => p.id === activeProfileId);
+  const sshTarget = native && activeProfile?.hasSshTunnel ? activeProfile.workspaceSshTarget : undefined;
+  const workspace: WorkspaceScope | undefined = activeWorkingDir && (botsWorkspace?.isLocalGateway || sshTarget) &&
       !round && !currentThread?.participantBotIds && connection?.ok && !denied ? {
-    profileId: activeProfileId, botId: activeBotId, workingDir: activeWorkingDir,
+    profileId: activeProfileId, botId: activeBotId, workingDir: activeWorkingDir, sshTarget,
     sessionId: currentThread?.remoteSessionId ?? null, expectedTransport: native ? "gateway" : "api",
   } : undefined;
   // First send can bind an initially empty Bot Chat while expansion awaits IPC.
   const workspaceKey = JSON.stringify([draftKey, workspace?.profileId, workspace?.botId,
-    workspace?.workingDir, workspace?.expectedTransport]);
+    workspace?.workingDir, workspace?.expectedTransport, workspace?.sshTarget]);
   const latestWorkspace = useLatest({ key: workspaceKey, sessionId: workspace?.sessionId });
   const activeModelOverride = React.useMemo(() => normalizeModelOverride(draft.modelOverride, models), [draft.modelOverride, models]);
-  const activeProfile = profiles.find(p => p.id === activeProfileId);
   const computeScope = scopeKey(activeProfileId, activeBotId, "");
   const sessionModel = currentThread?.sessionModel !== "hermes-agent" ? currentThread?.sessionModel : null;
   const runtimeModel = sessionModel || catalog?.runtimeModel || (activeBotId === "default" ? connection?.activeModel : null);

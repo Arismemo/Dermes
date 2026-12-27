@@ -1,5 +1,7 @@
 //! The workspace is an explicit, per-turn binding. Never infer it from a node,
 //! a session's launch folder, or the process cwd.
+mod remote;
+pub use remote::SshRefs;
 use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::fs;
@@ -33,7 +35,7 @@ const IGNORED_DIRS: &[&str] = &[
     ".hermes",
 ];
 
-#[derive(Serialize, Debug, PartialEq)]
+#[derive(serde::Deserialize, Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePathCandidate {
     relative_path: String,
@@ -43,30 +45,31 @@ pub struct WorkspacePathCandidate {
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ExpandedRefsBlock {
-    appended_markdown: String,
-    resolved_labels: Vec<String>,
-    skipped_notices: Vec<String>,
+    pub(crate) appended_markdown: String,
+    pub(crate) resolved_labels: Vec<String>,
+    pub(crate) skipped_notices: Vec<String>,
 }
+
+const SECRET_NAMES: &[&str] = &[
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "id_dsa",
+    "id_ecdsa",
+    "authorized_keys",
+    "known_hosts",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    "credentials.json",
+];
 
 fn protected(component: &str) -> bool {
     let name = component.trim().to_lowercase();
     let name = name.as_str();
     IGNORED_DIRS.contains(&name)
-        || matches!(
-            name,
-            ".env"
-                | "id_rsa"
-                | "id_ed25519"
-                | "id_dsa"
-                | "id_ecdsa"
-                | "authorized_keys"
-                | "known_hosts"
-                | ".netrc"
-                | ".npmrc"
-                | ".pypirc"
-                | ".git-credentials"
-                | "credentials.json"
-        )
+        || SECRET_NAMES.contains(&name)
         || (name.starts_with(".env.")
             && !matches!(name, ".env.example" | ".env.sample" | ".env.template"))
         || matches!(
@@ -285,6 +288,16 @@ fn read_ref(root: &Path, rel: &str) -> Result<String, &'static str> {
 }
 
 impl ExpandedRefsBlock {
+    fn finish(mut self) -> Self {
+        if !self.resolved_labels.is_empty() {
+            self.appended_markdown = format!(
+                "<context_ref dermes=\"{}\">\n{}\n</context_ref>",
+                self.resolved_labels.join(" "),
+                self.appended_markdown
+            );
+        }
+        self
+    }
     fn push(&mut self, label: String, block: String) {
         let sep = if self.appended_markdown.is_empty() {
             ""
@@ -338,14 +351,7 @@ pub async fn expand_workspace_references(
                 Err(reason) => result.skipped_notices.push(reason.into()),
             }
         }
-        if !result.resolved_labels.is_empty() {
-            result.appended_markdown = format!(
-                "<context_ref dermes=\"{}\">\n{}\n</context_ref>",
-                result.resolved_labels.join(" "),
-                result.appended_markdown
-            );
-        }
-        result
+        result.finish()
     })
     .await
     .map_err(|_| "工作区读取失败".into())

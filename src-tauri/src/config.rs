@@ -62,6 +62,8 @@ pub struct ProfilePublic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     pub has_ssh_tunnel: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_ssh_target: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +87,16 @@ impl ProfileConfig {
         text
     }
 
+    // Process-local route equality check. Never disclose the SSH command or its options.
+    pub(crate) fn workspace_ssh_target(&self) -> Option<String> {
+        use std::{collections::hash_map::RandomState, hash::BuildHasher, sync::OnceLock};
+        static ROUTES: OnceLock<RandomState> = OnceLock::new();
+        let ssh = self.ssh_tunnel.as_deref()?.trim();
+        if ssh.is_empty() {return None;}
+        Some(format!("{:016x}", ROUTES.get_or_init(RandomState::new)
+            .hash_one((&self.id, &self.base_url, ssh))))
+    }
+
     pub fn to_public(&self) -> ProfilePublic {
         ProfilePublic {
             id: self.id.clone(),
@@ -93,6 +105,7 @@ impl ProfileConfig {
             model: self.model.clone(),
             provider: self.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
             reasoning_effort: self.reasoning_effort.as_ref().map(|s| s.trim().to_ascii_lowercase()),
+            workspace_ssh_target: self.workspace_ssh_target(),
             has_ssh_tunnel: self
                 .ssh_tunnel
                 .as_ref()
@@ -653,6 +666,11 @@ mod tests {
             })
         );
         assert_eq!(public[1].has_ssh_tunnel, true);
+        let mut changed = cfg.profiles[1].clone();
+        let bound = public[1].workspace_ssh_target.as_ref().unwrap();
+        assert_eq!(changed.workspace_ssh_target().as_ref(), Some(bound));
+        changed.ssh_tunnel = Some("ssh different-target".into());
+        assert_ne!(changed.workspace_ssh_target().as_ref(), Some(bound));
 
         let state = BootstrapState {
             profiles: public,

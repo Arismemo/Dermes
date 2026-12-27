@@ -332,7 +332,7 @@ impl NativeGatewayTransport {
 
     pub(crate) async fn execute(
         &self,
-        p: SendMessagePayload,
+        mut p: SendMessagePayload,
         run: Arc<Mutex<Option<String>>>,
         channel: Channel<StreamEvent>,
     ) -> Result<(), ApiFailure> {
@@ -359,6 +359,18 @@ impl NativeGatewayTransport {
         }
         if p.workspace_context.is_some() && (self.local_home.is_none() || snapshot["info"]["terminal_backend"] != "local") {
             return Err("会话未确认使用本机终端，未发送工作区引用".to_owned().into());
+        }
+        let mut resolved = None;
+        if let Some(refs) = p.ssh_refs.take() {
+            let root = self.check_host(&snapshot["info"])?;
+            if p.working_dir.as_ref() != Some(&root) || p.session_id.as_deref().is_some_and(|requested| requested != sid) {
+                return Err("远端会话或目录已变化，请重新打开后再发送".to_owned().into());
+            }
+            let block = self.expand_remote(&root, &refs).await?;
+            p.workspace_context = Some(block.appended_markdown);
+            resolved = Some(StreamEvent::WorkspaceResolved {
+                labels: block.resolved_labels, notice: block.skipped_notices.into_iter().next(),
+            });
         }
         let mut subscription = self.connection.subscribe(sid).map_err(str::to_owned)?;
         let params = self.submit_params(&p, &snapshot).await?;
@@ -400,6 +412,9 @@ impl NativeGatewayTransport {
             run_id: Some(id.into()),
             session_id: Some(sid.into()),
         })?;
+        if let Some(event) = resolved {
+            emit(event)?;
+        }
         if receipt["status"] == "queued" {
             emit(StreamEvent::QueueState { queued: true })?;
         }

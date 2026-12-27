@@ -224,6 +224,7 @@ fn parse_ssh_args(ssh_cmd: &str) -> Vec<String> {
 
 /// 同一 SSH 目标的远端 CLI 和独占 WS 端口转发。不能把 API 的 -N/-L、后台运行、
 /// 终端分配或用户命令带入这两次调用。无法可靠拆出唯一目标时拒绝。
+#[derive(Clone)]
 pub(crate) struct GatewaySsh {
     program: PathBuf,
     options: Vec<String>,
