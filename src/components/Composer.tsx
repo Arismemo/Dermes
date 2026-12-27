@@ -23,6 +23,8 @@ const MAX_IMAGES = 6;
 
 export interface ComposerProps {
   centered: boolean;
+  draftKey: string;
+  readOnly?: boolean;
   isStreaming: boolean;
   /** 这会儿发不出去（比如正在读服务端会话的历史）。输入框照常可以打字，只是先不发送 */
   sendBlocked?: boolean;
@@ -43,9 +45,10 @@ export interface ComposerProps {
   onSend: (
     text: string,
     attachments: ComposerAttachment[],
-    skillHint: string | null
+    skillHint: string | null,
+    accepted?: () => void
   ) => void;
-  onSteer: (text: string) => void;
+  onSteer: (text: string) => Promise<boolean>;
   onCancel: () => void;
   onNotify: (text: string) => void;
   onOpenCommandPalette: (query: string) => void;
@@ -67,6 +70,8 @@ function dirLabel(dir: string): string {
 
 export const Composer: React.FC<ComposerProps> = ({
   centered,
+  draftKey,
+  readOnly,
   isStreaming,
   sendBlocked = false,
   canSteer,
@@ -89,8 +94,23 @@ export const Composer: React.FC<ComposerProps> = ({
   onSetWorkingDir,
   onSetModelOverride,
 }) => {
-  const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  // 一个 Composer，按节点、分身和对话分别保留草稿。文件异步读完也回到原草稿。
+  type Draft = { input: string; attachments: ComposerAttachment[] };
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const draft = drafts[draftKey] ?? { input: "", attachments: [] };
+  const { input, attachments } = draft;
+  const update = (change: (d: Draft) => Draft) => setDrafts(prev => ({
+    ...prev, [draftKey]: change(prev[draftKey] ?? draft),
+  }));
+  const setInput = (value: string) => update(d => ({ ...d, input: value }));
+  const setAttachments = (change: (a: ComposerAttachment[]) => ComposerAttachment[]) =>
+    update(d => ({ ...d, attachments: change(d.attachments) }));
+  const accepted = () => {
+    update(d => ({
+      input: d.input === input ? "" : d.input,
+      attachments: d.attachments.filter(a => !attachments.includes(a)),
+    }));
+  };
   const [dragOver, setDragOver] = useState(false);
   // 光标前那个还没写完的 @，以及浮层里高亮的是第几项
   const [mention, setMention] = useState<{
@@ -103,6 +123,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const caretAfterRenderRef = useRef<number | null>(null);
   // 用户按 Esc 关掉过哪个 @ 的补全，在换到下一个 @ 之前不再弹
   const dismissedTokenRef = useRef<number | null>(null);
+
+  React.useLayoutEffect(() => { setMention(null); dismissedTokenRef.current = null; }, [draftKey]);
 
   const skillToken = mention?.token ?? null;
   const skillIndex = mention?.index ?? 0;
@@ -264,6 +286,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const submit = () => {
+    if (readOnly || sendBlocked) return;
     const trimmed = input.trim();
     const command = trimmed ? parseSlashCommand(trimmed) : null;
     if (command) {
@@ -272,34 +295,27 @@ export const Composer: React.FC<ComposerProps> = ({
       setMention(null);
       return;
     }
-    // 历史还没读回来：这会儿发出去，读回来的记录会把新消息盖掉。草稿和附件都留着，等一下再发
-    if (sendBlocked) {
-      if (trimmed || attachments.length > 0) {
-        onNotify("正在读取这段会话的历史，稍等一下再发送");
-      }
-      return;
-    }
     if (!trimmed) {
       // 只有附件、没写文字也可以直接发
       if (!isStreaming && attachments.length > 0) {
-        onSend("看一下这些内容", attachments, null);
-        setAttachments([]);
+        onSend("看一下这些内容", attachments, null, accepted);
       }
       return;
     }
     if (isStreaming) {
+      if (attachments.length) { onNotify("插话仅支持文字，附件已留在草稿中"); return; }
       if (canSteer) {
-        onSteer(trimmed);
         setInput("");
+        void onSteer(trimmed).then(ok => {
+          if (!ok) update(d => ({ ...d, input: d.input ? input + "\n" + d.input : input }));
+        });
         setMention(null);
       } else {
         onNotify("当前节点不支持运行中插话，等这一轮结束后再发送");
       }
       return;
     }
-    onSend(trimmed, attachments, skillHintOf(trimmed, skills));
-    setInput("");
-    setAttachments([]);
+    onSend(trimmed, attachments, skillHintOf(trimmed, skills), accepted);
     setMention(null);
   };
 
@@ -416,9 +432,9 @@ export const Composer: React.FC<ComposerProps> = ({
               onKeyUp={syncCaret}
               onClick={syncCaret}
               onPaste={handlePaste}
-              disabled={isStreaming && !canSteer}
+              disabled={readOnly || (isStreaming && !canSteer)}
               placeholder={
-                steerMode
+                readOnly ? "只读会话" : steerMode
                   ? "补充一句要求，Enter 插话给正在运行的任务..."
                   : "发消息给 Hermes..."
               }
@@ -438,7 +454,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!canSubmit}
+                disabled={!canSubmit || sendBlocked || readOnly}
                 title={buttonTitle}
                 className={`w-7 h-7 rounded-xl text-white flex items-center justify-center shrink-0 disabled:opacity-20 transition-colors ${
                   steerMode

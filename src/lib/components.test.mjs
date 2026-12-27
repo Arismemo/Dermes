@@ -548,3 +548,31 @@ test("圆桌发起器没打开时什么都不渲染，打开时列出全部分�
   assert.ok(/<button type="submit" disabled="" class="[^"]*">进入圆桌<\/button>/.test(html), html.slice(-400));
 });
 
+
+test("二级栏始终可返回、可新建和进入主对话，失败与空结果分开", () => {
+  const { SessionSidebar } = components("SessionSidebar.tsx");
+  const html = extra => render(React.createElement(SessionSidebar, {
+    bot: "Coder", rows: [], main: { id: "m", title: "Bot Chat" }, activeId: "m", ...extra,
+  }));
+  const empty = html({});
+  assert.match(empty, /新建会话/);
+  assert.match(empty, /返回分身列表/);
+  assert.match(empty, /主对话 · Bot Chat/);
+  assert.match(empty, /暂无会话/);
+  assert.doesNotMatch(empty, /历史对话|lucide-pin/);
+  assert.match(html({ error: "401" }), /重试/);
+  assert.doesNotMatch(html({ error: "404" }), /暂无会话/);
+  assert.match(html({ rows: [{ id: "a", source: "cron", readOnly: true, title: "任务" }] }), /自动任务/);
+});
+
+test("折叠执行记录时仍能直接看到已接收与未处理的插话", () => {
+  const { MessageItem } = components("MessageItem.tsx");
+  const html = render(React.createElement(MessageItem, { message: {
+    role: "assistant", status: "done", content: "", additions: [
+      { id: "1", text: "第一条补充", status: "accepted" }, { id: "2", text: "第二条补充", status: "undelivered" }
+    ],
+  }}));
+  assert.match(html, /1 条插话/);
+  assert.equal(html.split("第一条补充").length, 2);
+  assert.match(html, /本轮未处理/);
+});

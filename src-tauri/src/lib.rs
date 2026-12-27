@@ -126,22 +126,37 @@ async fn fetch_workspace_catalog(
     Ok(management::fetch_catalog(&state.http_client, &profile).await)
 }
 
-#[tauri::command]
-async fn load_remote_session(
-    session_id: String,
-    bot_id: Option<String>,
-    state: State<'_, Arc<AppState>>,
-) -> Result<Vec<RemoteMessageItem>, String> {
-    load_session_for(&state, &session_id, bot_id.as_deref()).await
+// 前端选择和磁盘节点可能在请求途中切换。只使用校验过的这一份连接。
+async fn session_profile(state: &AppState, profile_id: &str, bot_id: &str) -> Result<ProfileConfig, String> {
+    bots::validate_bot_id(bot_id)?;
+    let profile = bot_profile(state, Some(bot_id)).await?;
+    if profile.id != profile_id {
+        return Err("节点已切换，请重新打开会话".into());
+    }
+    Ok(profile)
 }
 
-/// 读服务端会话、派生、删除这三个动作按分身各走各的作用域。
-async fn load_session_for(
-    state: &AppState,
-    session_id: &str,
-    bot_id: Option<&str>,
+#[tauri::command]
+async fn list_bot_sessions(
+    profile_id: String, bot_id: String, offset: u64, state: State<'_, Arc<AppState>>,
+) -> Result<management::SessionPage, String> {
+    let profile = session_profile(&state, &profile_id, &bot_id).await?;
+    management::session_page(&state.http_client, &profile, offset).await
+}
+
+#[tauri::command]
+async fn create_bot_session(
+    profile_id: String, bot_id: String, state: State<'_, Arc<AppState>>,
+) -> Result<String, String> {
+    let profile = session_profile(&state, &profile_id, &bot_id).await?;
+    management::create_session(&state.http_client, &profile).await
+}
+
+#[tauri::command]
+async fn load_remote_session(
+    session_id: String, profile_id: String, bot_id: String, state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<RemoteMessageItem>, String> {
-    let profile = bot_profile(state, bot_id).await?;
+    let profile = session_profile(&state, &profile_id, &bot_id).await?;
     management::fetch_session_messages(&state.http_client, &profile, session_id.trim()).await
 }
 
@@ -234,11 +249,12 @@ async fn fetch_bots_workspace(
 /// 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话，返回会话 id。
 #[tauri::command]
 async fn ensure_bot_chat(
-    bot_id: Option<String>,
+    profile_id: String,
+    bot_id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
-    let profile = bot_profile(&state, bot_id.as_deref()).await?;
-    management::ensure_bot_chat(&state.http_client, &profile, bot_id.as_deref()).await
+    let profile = session_profile(&state, &profile_id, &bot_id).await?;
+    management::ensure_bot_chat(&state.http_client, &profile, Some(&bot_id)).await
 }
 
 #[tauri::command]
@@ -317,11 +333,13 @@ async fn switch_profile(
 #[tauri::command]
 async fn send_message(
     state: State<'_, Arc<AppState>>,
+    profile_id: String,
     payload: SendMessagePayload,
     on_event: Channel<StreamEvent>,
 ) -> Result<(), String> {
     let app = state.inner().clone();
     let profile = active_profile(&app).await?;
+    if profile.id != profile_id { return Err("节点已切换，消息没有发出".into()); }
     let request_id = payload.request_id.clone();
     // 专家分身的作用域路由。代号不合法就什么都不发，也不登记这条流。
     // 登记的是派生后的连接：按 Esc 停止、插话时才会打到 /p/<bot_id>/ 下。
@@ -581,7 +599,7 @@ mod tests {
                     if head.starts_with("POST") || head.starts_with("GET") || head.starts_with("DELETE") {
                         log.lock().unwrap().push(head);
                     }
-                    let body = "{}";
+                    let body = r#"{"data":[]}"#;
                     let response = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
@@ -696,12 +714,14 @@ mod tests {
         state.tunnel.lock().await.ensure_tunnel("remote", Some(&ssh_tunnel), &base_url).await.unwrap();
 
         // 读、派生、删除分身 coder 名下的会话：三个请求都发到 /p/coder/ 下
-        load_session_for(&state, "s_1", Some("coder")).await.unwrap();
+        let profile = session_profile(&state, "remote", "coder").await.unwrap();
+        management::fetch_session_messages(&state.http_client, &profile, "s_1").await.unwrap();
         fork_session_for(&state, "s_1", None, Some("coder")).await.unwrap();
         delete_session_for(&state, "s_1", Some("coder")).await.unwrap();
 
         // 不带分身就是 default 的会话，走节点的裸地址
-        load_session_for(&state, "s_2", None).await.unwrap();
+        let profile = session_profile(&state, "remote", "default").await.unwrap();
+        management::fetch_session_messages(&state.http_client, &profile, "s_2").await.unwrap();
         fork_session_for(&state, "s_2", None, None).await.unwrap();
         delete_session_for(&state, "s_2", None).await.unwrap();
 
@@ -796,6 +816,8 @@ pub fn run() {
             steer_stream,
             respond_approval,
             fetch_workspace_catalog,
+            list_bot_sessions,
+            create_bot_session,
             load_remote_session,
             fork_session,
             delete_session_remote,
@@ -819,7 +841,7 @@ pub fn run() {
                 let _ = window_vibrancy::apply_vibrancy(
                     &window,
                     window_vibrancy::NSVisualEffectMaterial::Sidebar,
-                    None,
+                    Some(window_vibrancy::NSVisualEffectState::Inactive),
                     None,
                 );
             }

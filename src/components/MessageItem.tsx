@@ -36,6 +36,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     if (message.role === "user") {
       return (
         <div className="flex flex-col items-end py-2.5 gap-1.5">
+          {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">追加指令</span>}
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
               {message.images.map((src, idx) => (
@@ -94,7 +95,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         <ExecutionTrace
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}
-          steeredNotes={message.steeredNotes}
+          steeredNotes={message.additions?.filter(a => a.status === "accepted").map(a => a.text) ?? message.steeredNotes}
           usage={message.usage}
           approval={message.pendingApproval}
           approvalHistory={message.approvalHistory}
@@ -118,6 +119,32 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </div>
         ) : null}
 
+        {message.status === "streaming" && Boolean(message.activities?.length) && (
+          <p role="status" className="my-1 truncate text-xs text-teal-700 dark:text-teal-300">
+            {message.activities?.map(a => {
+              const subject = { memory: "记忆", skill_manage: "技能", compact: "上下文" }[a.name];
+              return <span key={a.name} className={a.failed ? "mr-3 text-amber-700 dark:text-amber-300" : "mr-3"}>
+                {a.failed ? subject + "处理失败" : a.name === "compact" ? "正在压缩上下文…" : "正在处理" + subject + "…"}
+              </span>;
+            })}
+          </p>
+        )}
+        {message.status === "streaming" && !message.activities?.length && !message.content && (
+          <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300">
+            {message.queued ? "已排队，等待运行" : message.runId || message.responseId ? "正在生成…" : "正在发送…"}
+          </p>
+        )}
+        {message.additions?.map(note => (
+          <div key={note.id} className="mt-2 ml-auto max-w-[85%] w-fit rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3 py-2 selectable-text">
+            <p className="text-sm whitespace-pre-wrap break-words">{note.text}</p>
+            <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300 mt-1 break-words">
+              {{ pending: "正在追加…", accepted: "追加指令已接收", failed: "追加失败", undelivered: "本轮未处理，请确认后重新发送" }[note.status]}
+              {note.error && " · " + note.error}
+            </p>
+          </div>
+        ))}
+
+        {message.status === "cancelled" && <p className="text-xs text-zinc-600 dark:text-zinc-300">本轮已中断</p>}
         {message.status === "incomplete" && onContinueIncomplete && (
           <div className="mt-2.5">
             <button

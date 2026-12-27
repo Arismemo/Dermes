@@ -110,6 +110,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [mode, setMode] = useState<"root" | "cwd">("root");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const keyboard = useRef(true);
 
   useEffect(() => {
     if (!open) return;
@@ -149,17 +151,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const keep = (list: PaletteAction[], limit: number) =>
       q ? takeMatching(list, keywordHits, limit) : list.slice(0, limit);
 
-    const modelActions = (list: ModelOption[]): PaletteAction[] =>
-      list.map((m) => ({
-        id: `model-${m.id}`,
-        label: `切换当前会话模型：${m.label}`,
-        hint: m.provider || "model",
-        icon: <Cpu className="w-4 h-4" />,
-        run: () => {
-          onSelectModelOverride(m.id);
-          onClose();
-        },
-      }));
+    const modelActions = (list: ModelOption[]): PaletteAction[] => {
+      const key = (m: ModelOption) => JSON.stringify([m.provider ?? "", m.id]);
+      const unique = [...new Map(list.map(m => [key(m), m])).values()];
+      return unique.map(m => {
+        const ambiguous = unique.some(other => other.id !== m.id &&
+          other.provider === m.provider && other.label === m.label);
+        return {
+          id: "model:" + key(m),
+          label: "切换当前会话模型：" + m.label + (ambiguous && m.label !== m.id ? " · " + m.id : ""),
+          hint: m.provider || "model",
+          icon: <Cpu className="w-4 h-4" />,
+          run: () => {
+            onSelectModelOverride(m.id);
+            onClose();
+          },
+        };
+      });
+    };
 
     const threadActions: PaletteAction[] = threads.map((t) => ({
       id: `thread-${t.id}`,
@@ -395,16 +404,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onClose,
   ]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
+    keyboard.current = true;
     setSelectedIndex(0);
-  }, [query, mode]);
-
-  if (!open) return null;
+    if (results.current) results.current.scrollTop = 0;
+  }, [query, mode, open]);
 
   // 列表变短时高亮项不能停在列表外
   const activeIndex = actions.length
     ? Math.min(selectedIndex, actions.length - 1)
     : 0;
+
+  // 仅滚动结果容器。鼠标停在原处时，滚动引起的 enter 事件不应抢走高亮。
+  React.useLayoutEffect(() => {
+    const list = results.current;
+    const row = list?.children[activeIndex];
+    if (!keyboard.current || !list || !row || !actions.length) return;
+    const box = list.getBoundingClientRect();
+    const item = row.getBoundingClientRect();
+    if (item.top < box.top) list.scrollTop -= Math.ceil(box.top - item.top);
+    else if (item.bottom > box.bottom) list.scrollTop += Math.ceil(item.bottom - box.bottom);
+  }, [activeIndex, actions.length, open, mode]);
+
+  if (!open) return null;
 
   const confirmCwd = () => {
     const dir = query.trim();
@@ -429,8 +451,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!actions.length) return;
+      keyboard.current = true;
       const step = e.key === "ArrowDown" ? 1 : -1;
-      setSelectedIndex((i) => (i + step + actions.length) % actions.length);
+      setSelectedIndex(i => (Math.min(i, actions.length - 1) + step + actions.length) % actions.length);
     } else if (mode === "cwd" && e.key === "Tab") {
       e.preventDefault();
       confirmCwd();
@@ -493,7 +516,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             </div>
           </div>
         ) : (
-          <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
+          <div ref={results} className="max-h-72 overflow-y-auto overscroll-contain p-1.5 space-y-0.5">
             {actions.length === 0 ? (
               <div className="py-6 text-center text-xs text-zinc-400">
                 无匹配命令
@@ -505,7 +528,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   <button
                     key={item.id}
                     type="button"
-                    onMouseEnter={() => setSelectedIndex(idx)}
+                    aria-current={active}
+                    onMouseMove={e => {
+                      if (!e.movementX && !e.movementY) return;
+                      keyboard.current = false;
+                      setSelectedIndex(idx);
+                    }}
                     onClick={item.run}
                     className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-[13px] transition-colors ${
                       active
