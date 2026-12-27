@@ -4,6 +4,7 @@ import type {
   BotSummary,
   ComposerAttachment,
   MentionCandidate,
+  ModelOption,
   SkillSummary,
 } from "../types";
 import { fileToAttachment, filesFromClipboard, isSvgFile } from "../lib/attachments";
@@ -52,7 +53,7 @@ export interface ComposerProps {
     skillHint: string | null,
     fromDraft?: boolean
   ) => void;
-  onSteer: (text: string) => Promise<boolean>;
+  onSteer: (text: string) => Promise<void>;
   onCancel: () => void;
   onNotify: (text: string) => void;
   onOpenCommandPalette: (query: string) => void;
@@ -63,7 +64,7 @@ export interface ComposerProps {
   onNewChat?: () => void;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
-  onSetModelOverride: (id: string | null) => void;
+  onSetModelOverride: (model: ModelOption | null) => void;
 }
 
 /** 工作目录胶囊上只显示最后一级目录名 */
@@ -304,10 +305,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (isStreaming) {
       if (attachments.length) { onNotify("插话仅支持文字，附件已留在草稿中"); return; }
       if (canSteer) {
-        setInput("");
-        void onSteer(trimmed).then(ok => {
-          if (!ok) update(d => ({ ...d, text: d.text ? input + "\n" + d.text : input }));
-        });
+        void onSteer(input);
         setMention(null);
       } else {
         onNotify("当前节点不支持运行中插话，等这一轮结束后再发送");

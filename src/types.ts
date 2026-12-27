@@ -88,6 +88,8 @@ export interface ModelOption {
   provider?: string | null;
 }
 
+export type ModelOverride = ModelOption | string;
+
 export interface RemoteSessionSummary {
   archived?: boolean;
   id: string;
@@ -196,7 +198,7 @@ export type StreamEvent =
       /** 在 CLI 或别处被取消的任务：这一轮没答完 */
       cancelled?: boolean;
     }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; status?: number | null; code?: string | null };
 
 export interface ToolCallItem {
   callId: string;
@@ -255,7 +257,7 @@ export interface ChatThread {
   seedHistoryOnce?: boolean;
   source?: string;
   workingDir?: string | null;
-  modelOverride?: string | null;
+  modelOverride?: ModelOverride | null;
   lastResponseId: string | null;
   messages: ChatMessage[];
   updatedAt: number;

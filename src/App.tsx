@@ -9,6 +9,7 @@ import {
   ChatThread,
   ComposerAttachment,
   ConnectionStatus,
+  ModelOption,
   PendingApproval,
   ProfilePublic,
   RemoteMessageItem,
@@ -23,6 +24,7 @@ import {
   forkThreadAt,
   historyTurnsOf,
   needsHistorySeed,
+  normalizeModelOverride,
   pendingApprovalOf,
   sanitizeStoredThreads,
   sessionKeyOf,
@@ -51,7 +53,11 @@ import {
   serializeDraftsForStorage, type ComposerDraft, type Drafts,
 } from "./lib/drafts";
 import { useEffort, legacyEffort, forgetLegacyEffort } from "./lib/useEffort";
-import { continuation, defaults, historyRows, refreshedMessages, scopeKey, sidebarLayout } from "./lib/sessionHistory";
+import {
+  apiFailure, classifyApiFailure, completedPairs, failureNotice, prepareReadonlyContinuation,
+  requestId as newRequestId, type ApiFailureKind,
+} from "./lib/apiErrors";
+import { refusedQuestion, defaults, historyRows, refreshedMessages, scopeKey, sidebarLayout } from "./lib/sessionHistory";
 import { accessDenied, directoryFailure, emptyDirectory, hiddenIds, mergePage, PAGE_SIZE, type Directory } from "./lib/sessionDirectory";
 import { SessionFooter } from "./components/SessionFooter";
 import { SidebarMotion } from "./components/SidebarMotion";
@@ -83,7 +89,7 @@ function storedWidths() {
 }
 
 function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return apiFailure(err).message;
 }
 
 function loadStoredThreads(): ChatThread[] {
@@ -183,7 +189,7 @@ interface TurnRequest {
   sessionId: string | null;
   conversationHistory: HistoryTurn[];
   workingDir: string | null;
-  modelOverride: string | null;
+  modelOverride: ModelOption | null;
   reasoningEffort?: string | null;
   skillHint: string | null;
   /** 发给哪位专家分身，null 就是 default */
@@ -248,7 +254,8 @@ export const App: React.FC = () => {
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState("");
   const selection = useRef(0);
-  const [confirmCopy, setConfirmCopy] = useState<string | null>(null);
+  const [confirmCopy, setConfirmCopy] = useState<ReturnType<typeof prepareReadonlyContinuation> | null>(null);
+  const askToCopy = (source: ChatThread) => setConfirmCopy(prepareReadonlyContinuation(source, "th_" + crypto.randomUUID()));
   const navigate = useCallback((action: NavAction) => {
     const next = reduceNav(navRef.current, action);
     if (next === navRef.current) return;
@@ -426,7 +433,7 @@ export const App: React.FC = () => {
   const loadPage = useCallback(async (profileId: string, botId: string, offset = 0, manual = false) => {
     const key = scopeKey(profileId, botId, "");
     const previous = directoryRef.current[key] ?? emptyDirectory;
-    if (!manual && previous.status === "unauthorized") return;
+    if (!manual && accessDenied(previous)) return;
     if (previous.loading && offset) return;
     const stale = beginDirectoryRequest(botSessionsReqSeqRef.current, key);
     cacheDirectory(key, { ...previous, loading: true });
@@ -441,11 +448,18 @@ export const App: React.FC = () => {
   }, [cacheDirectory]);
 
   // 明确拒绝也可能来自消息、绑定或创建接口。失效在途列表，不能让旧成功结果解除熔断。
-  const recordDenial = useCallback((profileId: string, botId: string, message: string) => {
-    if (!/(?:^|HTTP |认证失败 \()(?:401|403)\b/.test(message)) return;
-    const key = scopeKey(profileId, botId, "");
-    beginDirectoryRequest(botSessionsReqSeqRef.current, key);
-    cacheDirectory(key, directoryFailure(emptyDirectory, "unauthorized", 0, botId));
+  const recordDenial = useCallback((profileId: string, botId: string, error: unknown, submitted = false) => {
+    const { status, code, message } = apiFailure(error);
+    const kind = classifyApiFailure(status, code, message, botId !== "default");
+    // 单条消息/会话不存在不代表整个分身未路由。
+    const denial = status === 401 || status === 403 ? "unauthorized"
+      : submitted && kind === "bot_unrouted" && (!code || code === "profile_unknown") ? "unrouted" : null;
+    if (denial) {
+      const key = scopeKey(profileId, botId, "");
+      beginDirectoryRequest(botSessionsReqSeqRef.current, key);
+      cacheDirectory(key, directoryFailure(emptyDirectory, denial, 0, botId));
+    }
+    return kind;
   }, [cacheDirectory]);
 
   useEffect(() => {
@@ -472,9 +486,10 @@ export const App: React.FC = () => {
       .then(items => {
         if (seq !== selection.current || streamingThreadIdRef.current === thread.id) return;
         if (accessDenied(directoryRef.current[key])) return;
-        const messages = refreshedMessages(thread.messages, items, thread.isCanonicalBotChat);
-        const sync = (t: ChatThread) => ({ ...t, messages,
-          lastResponseId: messages.length > thread.messages.length ? null : t.lastResponseId });
+        const sync = (t: ChatThread) => {
+          const messages = refreshedMessages(t.messages, items, t.isCanonicalBotChat);
+          return { ...t, messages, lastResponseId: messages.length > t.messages.length ? null : t.lastResponseId };
+        };
         setPreview(prev => prev?.id === thread.id && prev.remoteSessionId === sessionId ? sync(prev) : prev);
         if (thread.isCanonicalBotChat) {
           setThreads(prev => prev.map(t => t.id === thread.id && t.remoteSessionId === sessionId &&
@@ -483,7 +498,7 @@ export const App: React.FC = () => {
       })
       .catch(err => {
         if (seq !== selection.current) return;
-        recordDenial(profileId, botId, errorText(err));
+        recordDenial(profileId, botId, err);
         if (!accessDenied(directoryRef.current[key])) setReadError(errorText(err));
       })
       .finally(() => { if (seq === selection.current) setReading(false); });
@@ -760,6 +775,7 @@ export const App: React.FC = () => {
             ? {
                 ...message,
                 status: "cancelled" as const,
+                activities: undefined,
                 toolCalls: (message.toolCalls || []).map((call) =>
                   call.status === "running"
                     ? { ...call, status: "done" as const }
@@ -782,39 +798,44 @@ export const App: React.FC = () => {
     }
   }, [releaseStream, showToast]);
 
-  const handleSteer = async (text: string) => {
+  const handleSteer = async (input: string) => {
     const requestId = activeRequestIdRef.current;
     const threadId = streamingThreadIdRef.current;
-    const messageId = threadsRef.current.find(t => t.id === threadId)?.messages.find(m => m.status === "streaming")?.id;
-    if (!requestId || !messageId || threadId !== navRef.current.activeThreadId) {
-      showToast("运行状态已变化，内容已保留，请确认后发送");
-      return false;
+    const message = threadsRef.current.find(t => t.id === threadId)?.messages.find(m => m.status === "streaming");
+    if (!requestId || !message || threadId !== navRef.current.activeThreadId ||
+        draftSlotKeyOf(navRef.current) !== draftKey) {
+      showToast("运行状态已变化，内容已保留");
+      return;
     }
-    const id = crypto.randomUUID();
+    const steerId = "st_" + crypto.randomUUID();
+    const text = input.trim();
     const round = roundtableRef.current;
-    type Addition = NonNullable<ChatMessage["additions"]>[number];
-    // 按消息和追加 id 更新，即使响应迟于流结束，或连续两次输入相同也不会串行。
-    const record = (status: Addition["status"], error?: string) =>
-      setThreads(prev => prev.map(t => t.id !== threadId ? t : {
-        ...t, messages: t.messages.map(m => m.id !== messageId ? m : {
+    const record = (status: "pending" | "accepted" | "failed") => {
+      const patch = (t: ChatThread): ChatThread => t.id !== threadId ? t : {
+        ...t, messages: t.messages.map(m => m.id !== message.id ? m : {
           ...m, additions: status === "pending"
-            ? [...(m.additions ?? []), { id, text, status }]
-            : status === "failed" ? m.additions?.filter(a => a.id !== id)
-            : m.additions?.map(a => a.id === id && a.status === "pending" ? { ...a, status, error } : a),
+            ? [...(m.additions ?? []), { id: steerId, text, status }]
+            : status === "failed" ? m.additions?.filter(a => a.id !== steerId)
+            : m.additions?.map(a => a.id === steerId && a.status === "pending" ? { ...a, status } : a),
         }),
-      }));
+      };
+      setThreads(prev => prev.map(patch));
+      setPreview(prev => prev && patch(prev));
+    };
+    // 快照和 updateDraft 均绑定提交时的槽位。回执期间可以切走、继续输入或粘贴附件。
+    updateDraft(d => ({ ...d, text: "", textVersion: (d.textVersion ?? 0) + 1 }));
     record("pending");
     try {
       await invoke("steer_stream", { requestId, text });
       record("accepted");
       if (round && roundtableRef.current === round) {
-        round.transcript.push({ id, role: "user", content: text, status: "done", createdAt: Date.now() });
+        round.transcript.push({ id: steerId, role: "user", content: text, status: "done", createdAt: Date.now() });
       }
-      return true;
     } catch (err) {
-      record("failed", errorText(err));
-      showToast("追加未确认，内容已保留：" + errorText(err));
-      return false;
+      record("failed");
+      updateDraft(d => ({ ...d, text: d.text ? input + "\n" + d.text : input, textVersion: (d.textVersion ?? 0) + 1 }));
+      const kind = recordDenial(activeProfileId, message.authorBotId ?? activeBotId, err);
+      showToast(failureNotice[kind] ?? "插话未确认，文字已退回原草稿。" + errorText(err));
     }
   };
 
@@ -873,8 +894,8 @@ export const App: React.FC = () => {
 
   const handleForkFromHere = async (messageId: string) => {
     const thread = currentThread;
-    if (readError || reading || accessDenied(listing)) return;
-    if (thread?.readOnly) { setConfirmCopy(thread.id); return; }
+    if (draft.hold || readError || reading || accessDenied(listing)) return;
+    if (thread?.readOnly) { if (canCopy) askToCopy(thread); return; }
     if (!thread || !thread.messages.some((m) => m.id === messageId)) return;
     if (thread.id === streamingThreadIdRef.current) {
       showToast("等这一轮回答结束后再派生分支");
@@ -944,19 +965,19 @@ export const App: React.FC = () => {
 
   // 工作目录和模型跟着对话走。还没有对话时先记成草稿，
   // 第一条消息建出对话时带过去，之后新开的对话又回到默认
-  const overrideFor = (value: string | null, field: "workingDir" | "modelOverride") => {
-    updateDraft(d => ({ ...d, [field]: value }));
-    if (preview) setPreview(prev => prev && { ...prev, [field]: value });
+  const overrideFor = (patch: Partial<Pick<ComposerDraft, "workingDir" | "modelOverride">>) => {
+    updateDraft(d => ({ ...d, ...patch }));
+    if (preview) setPreview(prev => prev && { ...prev, ...patch });
     if (activeThreadId) setThreads(prev => prev.map(thread => thread.id === activeThreadId
-      ? { ...thread, [field]: value } : thread));
+      ? { ...thread, ...patch } : thread));
   };
 
-  const handleSetWorkingDir = (dir: string | null) =>
-    overrideFor(dir?.trim() || null, "workingDir");
+  const handleSetWorkingDir = (dir: string | null) => overrideFor({ workingDir: dir?.trim() || null });
 
-  const handleSetModelOverride = (id: string | null) => {
-    if (id !== activeModelOverride) effort.set(null);
-    overrideFor(id?.trim() || null, "modelOverride");
+  const handleSetModelOverride = (value: ModelOption | null) => {
+    const model = normalizeModelOverride(value);
+    if (model?.id !== activeModelOverride?.id || model?.provider !== activeModelOverride?.provider) effort.set(null);
+    overrideFor({ modelOverride: model });
   };
 
   const handleForkCurrentThread = () => {
@@ -1065,7 +1086,7 @@ export const App: React.FC = () => {
   // 等散场再由发起方收尾
   const streamTurn = async (
     request: TurnRequest,
-    options: { speaker?: boolean; onAccepted?: () => void; onFailure?: (message: string) => void } = {}
+    options: { speaker?: boolean; onAccepted?: () => void; onFailure?: (message: string, kind: ApiFailureKind) => void } = {}
   ): Promise<TurnOutcome> => {
     const { threadId, assistantMessage, requestId } = request;
     const assistantMessageId = assistantMessage.id;
@@ -1130,12 +1151,20 @@ export const App: React.FC = () => {
       return true;
     };
 
-    const markFailed = (errorMessage: string) =>
+    const markFailed = (error: unknown) => {
+      const kind = recordDenial(activeProfileId, request.botId ?? "default", error, !accepted);
+      // permission_denied 也可来自策略检查。只有续接已有会话时才提供迁移。
+      const readonly = !options.speaker && Boolean(request.sessionId || request.previousResponseId)
+        && kind === "readonly_session_409" && (!accepted || !apiFailure(error).code);
+      const errorMessage = failureNotice[kind] ??
+        (readonly ? "服务端拒绝在此会话续聊（409 permission_denied）" : errorText(error));
+      failure = errorMessage;
       setThreads((prev) =>
-        patchMessage(prev.map(t => t.id === threadId && /409.*permission_denied/i.test(errorMessage)
+        patchMessage(prev.map(t => t.id === threadId && readonly
           ? { ...t, readOnly: true } : t), (message) => ({
           ...message,
           status: "error",
+          activities: undefined,
           errorMessage,
           toolCalls: (message.toolCalls || []).map((call) =>
             call.status === "running" ? { ...call, status: "done" as const } : call
@@ -1146,6 +1175,8 @@ export const App: React.FC = () => {
               : message.pendingApproval,
         }))
       );
+      options.onFailure?.(errorMessage, kind);
+    };
 
     const onEvent = new Channel<StreamEvent>();
     onEvent.onmessage = (ev) => {
@@ -1344,9 +1375,7 @@ export const App: React.FC = () => {
         }
         case "error": {
           if (!finish()) return;
-          failure = ev.message;
-          markFailed(ev.message);
-          options.onFailure?.(ev.message);
+          markFailed(ev);
           break;
         }
       }
@@ -1365,7 +1394,8 @@ export const App: React.FC = () => {
           sessionId: request.sessionId,
           conversationHistory: request.conversationHistory,
           workingDir: request.workingDir,
-          modelOverride: request.modelOverride,
+          modelOverride: request.modelOverride?.id ?? null,
+          providerOverride: request.modelOverride?.provider ?? null,
           reasoningEffort: request.reasoningEffort,
           skillHint: request.skillHint,
           // 发给哪位专家分身，不带就是 default
@@ -1379,9 +1409,7 @@ export const App: React.FC = () => {
         return { text, aborted: true, error: null };
       }
       if (!finish()) return { text, aborted: false, error: failure };
-      failure = errorText(err);
-      markFailed(failure);
-      options.onFailure?.(failure);
+      markFailed(err);
     }
     // 按 Esc 之后后端把任务掐掉，这个调用本身是正常返回的
     if (!settled && activeRequestIdRef.current !== requestId) {
@@ -1397,7 +1425,7 @@ export const App: React.FC = () => {
     thread: ChatThread,
     input: RoundtableInput,
     onAccepted: () => void,
-    onFailure: (message: string) => void
+    onFailure: (message: string, kind: ApiFailureKind) => void
   ): Promise<void> => {
     const threadId = thread.id;
     const participantIds = thread.participantBotIds ?? [];
@@ -1488,7 +1516,7 @@ export const App: React.FC = () => {
       const speaker = speakers.find((bot) => bot.id === botId);
       if (!speaker) return null;
       turn += 1;
-      const requestId = `req_${input.now + turn}`;
+      const requestId = newRequestId();
       lastRequestId = requestId;
       const speakerMessage: ChatMessage = {
         id: `a_${input.now + turn}`,
@@ -1517,7 +1545,7 @@ export const App: React.FC = () => {
           sessionId: null,
           conversationHistory: [],
           workingDir: thread.workingDir ?? null,
-          modelOverride: thread.modelOverride ?? null,
+          modelOverride: normalizeModelOverride(thread.modelOverride),
           skillHint: null,
           botId: speaker.id,
         },
@@ -1530,7 +1558,6 @@ export const App: React.FC = () => {
         return null;
       }
       if (outcome.error !== null) {
-        recordDenial(activeProfileId, speaker.id, outcome.error);
         // 这一位没答出来，讨论接不下去：后面的人不再发言。出错的那条发言留在对话里
         roundtable.cancelled = true;
         return null;
@@ -1594,7 +1621,7 @@ export const App: React.FC = () => {
       const now = Date.now();
       const origin = selection.current;
       if (draftSlotKeyOf(navRef.current) !== draftKey || isReadingRemoteThread || readError ||
-          currentThread?.readOnly || effort.checking || (activeThreadId && !currentThread)) return;
+          currentThread?.readOnly || draft.hold || effort.checking || (activeThreadId && !currentThread)) return;
       if (!connection?.ok) {
         showToast(connection?.error || "节点尚未连接，草稿已保留");
         return;
@@ -1616,10 +1643,15 @@ export const App: React.FC = () => {
         acceptedKey = key;
         setDraftsBySlot(prev => consumeDraft(prev, draftKey, sent, key));
       };
-      const restore = (error: string) => {
-        const key = acceptedKey;
-        if (key) setDraftsBySlot(prev => ({ ...prev, [key]: returnDraft(prev[key] ?? emptyDraft(), sent) }));
-        if (!existing && !key) showToast(error);
+      const restore = (error: string, kind: ApiFailureKind) => {
+        const key = acceptedKey ?? draftKey;
+        const hold = kind === "unknown_execution_409" || kind === "admission_queued_503" ? kind : undefined;
+        if (acceptedKey || hold) setDraftsBySlot(prev => {
+          const current = prev[key] ?? draft;
+          const restored = acceptedKey ? returnDraft(current, sent) : current;
+          return { ...prev, [key]: { ...restored, hold } };
+        });
+        if (!existing && !acceptedKey && !hold) showToast(error);
       };
 
       if (existing && isRoundtableThread(existing)) {
@@ -1646,9 +1678,9 @@ export const App: React.FC = () => {
       const previousResponseId = existing?.lastResponseId ?? null;
       let remoteSessionId = existing?.remoteSessionId ?? null;
       const workingDir = draft.workingDir;
-      const modelOverride = draft.modelOverride;
+      const modelOverride = activeModelOverride;
       const sessionKey = existing?.sessionKey || sessionKeyOf(targetThreadId);
-      const conversationHistory = existing && needsHistorySeed(existing) ? historyTurnsOf(existing.messages) : [];
+      const conversationHistory = existing && needsHistorySeed(existing) ? historyTurnsOf(completedPairs(existing.messages).flat()) : [];
 
       try {
         if (existing?.isCanonicalBotChat && !remoteSessionId) {
@@ -1660,7 +1692,7 @@ export const App: React.FC = () => {
           reservations.current.set(destination, remoteSessionId);
         }
       } catch (err) {
-        recordDenial(activeProfileId, botId, errorText(err));
+        recordDenial(activeProfileId, botId, err);
         showToast((existing ? "主对话绑定失败：" : "新建会话失败：") + errorText(err));
         return;
       }
@@ -1723,7 +1755,7 @@ export const App: React.FC = () => {
       };
 
       const stream = streamTurn({
-        requestId: `req_${now}`,
+        requestId: newRequestId(),
         threadId: targetThreadId,
         assistantMessage,
         prompt,
@@ -1741,7 +1773,6 @@ export const App: React.FC = () => {
       // 走到这里请求已经登记上了，之后按 Esc 停的就是它
       sendPendingRef.current = null;
       const outcome = await stream;
-      if (outcome.error) recordDenial(activeProfileId, botId, outcome.error);
       // 这一轮出错：多半是这位分身这会儿路由不过去。顺手刷新分身表，面板里的提示条才是最新的
       if (navRef.current.activeProfileId === activeProfileId && navRef.current.draftTargetBotId === botId) {
         if (outcome.error !== null) void refreshBots();
@@ -1826,22 +1857,26 @@ export const App: React.FC = () => {
     const fallback = draftsBySlot[draftKey] ? emptyDraft(currentThread) : draft;
     setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(prev[draftKey] ?? fallback) }));
   };
-  const { workingDir: activeWorkingDir, modelOverride: activeModelOverride } = draft;
+  const activeWorkingDir = draft.workingDir;
+  const activeModelOverride = normalizeModelOverride(draft.modelOverride, catalog?.models);
+  const modelLabel = activeModelOverride && [activeModelOverride.provider, activeModelOverride.label].filter(Boolean).join(" / ");
   const effort = useEffort(activeProfileId, activeBotId, activeThreadId ?? "",
-    activeModelOverride ?? currentThread?.sessionModel ?? null, paletteOpen,
+    activeModelOverride?.id ?? currentThread?.sessionModel ?? null, activeModelOverride?.provider ?? null, paletteOpen,
     Boolean(denied || currentThread?.readOnly || currentThread?.participantBotIds || readError), draft, updateDraft, recordDenial);
+  const canCopy = currentThread?.readOnly && !denied && !draft.hold && !readError && !reading && !currentThread.participantBotIds;
   const continueHere = () => {
-    if (!currentThread?.readOnly || currentThread.id !== confirmCopy || reading || readError ||
+    if (!canCopy || !currentThread || !confirmCopy || currentThread.id !== confirmCopy.sourceThreadId ||
+        activeProfileId !== confirmCopy.targetProfileId || activeBotId !== confirmCopy.targetBotId ||
         draftSlotKeyOf(navRef.current) !== draftKey) return;
-    const { thread, draft: fallback } = continuation(currentThread, "th_" + crypto.randomUUID(), Date.now());
-    const action = { type: "BIND_NEW_THREAD_CREATED", threadId: thread.id, botId: activeBotId } as const;
+    const thread = confirmCopy.newThread;
+    const action = { type: "BIND_NEW_THREAD_CREATED", threadId: thread.id, botId: confirmCopy.targetBotId } as const;
     const target = draftSlotKeyOf(reduceNav(nav, action));
-    setDraftsBySlot(prev => {
-      const source = prev[draftKey] ?? draft;
-      return { ...prev, [target]: continuationDraft(source, fallback) };
-    });
-    setThreads(prev => [{ ...thread, workingDir: activeWorkingDir, modelOverride: activeModelOverride }, ...prev]);
+    // navigate 同步更新 navRef，第二次点击无法再通过原槽校验。
     navigate(action);
+    setDraftsBySlot(prev => ({
+      ...prev, [target]: continuationDraft(prev[draftKey] ?? draft, refusedQuestion(currentThread)),
+    }));
+    setThreads(prev => [{ ...thread, workingDir: activeWorkingDir, modelOverride: activeModelOverride }, ...prev]);
     showToast("已创建本地会话。确认内容后再发送");
   };
 
@@ -1850,21 +1885,14 @@ export const App: React.FC = () => {
     visible: showChat && !paletteOpen && !botsSheetOpen && !roundtableOpen && !jobsOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
-    sendBlocked: denied || (activeBotId !== "default" && !listing?.status) || effort.checking || reading || Boolean(readError || currentThread?.readOnly),
+    sendBlocked: Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || effort.checking || reading || Boolean(readError || currentThread?.readOnly),
     canSteer: admitted && canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
     skills: catalog?.skills ?? [],
     bots,
     activeBotId,
     isCanonicalBotChat: Boolean(currentThread?.isCanonicalBotChat),
     workingDir: activeWorkingDir,
-    modelOverride: activeModelOverride
-      ? {
-          id: activeModelOverride,
-          label:
-            catalog?.models.find((m) => m.id === activeModelOverride)?.label ??
-            activeModelOverride,
-        }
-      : null,
+    modelOverride: activeModelOverride && { id: activeModelOverride.id, label: modelLabel! },
     onSend: handleSend,
     onSteer: handleSteer,
     onCancel: handleCancelStream,
@@ -2013,7 +2041,7 @@ export const App: React.FC = () => {
               messages={currentMessages}
               onDecideApproval={handleDecideApproval}
               onForkFromHere={handleForkFromHere}
-              onContinueIncomplete={handleContinueIncomplete}
+              onContinueIncomplete={draft.hold || currentThread?.readOnly ? undefined : handleContinueIncomplete}
             />
           )}
 
@@ -2023,11 +2051,26 @@ export const App: React.FC = () => {
               readThread(currentThread);
             }}>服务端有更新，点击同步</button>
           )}
-          {currentThread?.readOnly && !readError && !reading && (
-            <div className="mx-6 mb-2 text-center text-xs text-zinc-600 dark:text-zinc-300">
+          {draft.hold && (
+            <p role="alert" className="mx-6 mb-2 text-center text-xs text-amber-700 dark:text-amber-300">
+              {failureNotice[draft.hold]}
+              <button className="underline ml-2" onClick={() => updateDraft(d => ({ ...d, hold: undefined }))}>已在原入口核实</button>
+            </p>
+          )}
+          {canCopy && currentThread && (
+            <div className="mx-6 mb-2 text-center text-xs leading-5 text-zinc-600 dark:text-zinc-300">
               此会话只读，无法在原会话续聊。
-              <button className="underline mr-3" onClick={() => setConfirmCopy(currentThread.id)}>在新会话继续</button>
-              <button className="underline" onClick={handleNewChat}>新建会话</button>
+              {confirmCopy && currentThread.id === confirmCopy.sourceThreadId ? (
+                <div role="dialog" aria-label="在新会话继续">
+                  <p>在原节点 {profiles.find(p => p.id === activeProfileId)?.name}（{confirmCopy.targetProfileId}）· @{confirmCopy.targetBotId} 新建对话。
+                    仅复制最近 20 轮已完成的可见问答，每轮合计最多 8,000 字。
+                    将带入 {confirmCopy.copiedTurnCount}/{confirmCopy.totalCompletedTurnCount} 轮。
+                    {confirmCopy.truncatedTurns && "更早的问答已省略。"}{confirmCopy.truncatedChars && "超长问答已截断。"}
+                    历史附件、插话和工具状态不迁移。保留草稿和未发附件，确认后需手动发送。</p>
+                  <button autoFocus className="underline mr-4" onClick={() => setConfirmCopy(null)}>取消</button>
+                  <button className="underline" onClick={continueHere}>确认创建</button>
+                </div>
+              ) : <button className="underline" onClick={() => askToCopy(currentThread)}>在新会话继续</button>}
             </div>
           )}
           {activeRequestId && streamingThreadIdRef.current !== activeThreadId &&
@@ -2040,22 +2083,6 @@ export const App: React.FC = () => {
         </div>
       </main>
 
-      {confirmCopy && currentThread?.id === confirmCopy && (
-        <div className="fixed inset-0 z-[60] grid place-items-center bg-black/30" onMouseDown={() => setConfirmCopy(null)}>
-          <div role="dialog" aria-modal="true" aria-label="在新会话继续" onMouseDown={e => e.stopPropagation()}
-            onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setConfirmCopy(null); } }}
-            className="w-96 rounded-2xl bg-white dark:bg-zinc-900 p-5 shadow-xl">
-            <h2 className="font-medium">在新会话继续</h2>
-            <p className="mt-3 text-sm leading-6">在当前节点的 @{activeBotId} 下复制已完成的可见对话文字和草稿（含未发送附件）。历史附件、工具记录、插话及失败轮次不复制。若没有草稿，最近被拒的提问会填入输入框。</p>
-            <p className="mt-2 text-sm">原会话保持不变。确认后仅在本地创建，下次主动发送时才会一并提交上下文。</p>
-            <div className="flex justify-end gap-4 mt-5 text-sm">
-              <button autoFocus onClick={() => setConfirmCopy(null)}>取消</button>
-              <button className="rounded-lg px-3 py-2 bg-sky-700 text-white" onClick={continueHere}>确认创建</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
       <CommandPalette
         effort={effort}
@@ -2066,7 +2093,7 @@ export const App: React.FC = () => {
         activeProfileId={activeProfileId}
         connection={connection}
         models={catalog?.models ?? []}
-        currentModelOverride={activeModelOverride}
+        currentModelOverride={modelLabel}
         threads={paletteThreads}
         bots={bots}
         sidebarPinned={showPrimary}

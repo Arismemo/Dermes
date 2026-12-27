@@ -279,7 +279,7 @@ fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
         .filter_map(|(index, item)| {
             let role = item["role"].as_str()?;
             // 只留人能读的两类：system 和 tool 的原始帧不进对话流
-            if role != "user" && role != "assistant" {
+            if (role != "user" && role != "assistant") || item["display_kind"] == "hidden" {
                 return None;
             }
             let content = message_text(&item["content"]);
@@ -418,26 +418,26 @@ pub struct EffortOptions {
 }
 
 // reasoning=true 只是通用能力，不能由此推断档位。仅接受明确声明，并与 API 词表取交集。
-fn effort_options(value: &Value, model: &str) -> EffortOptions {
+fn effort_options(value: &Value, model: &str, selected_provider: Option<&str>) -> EffortOptions {
     let provider = value["provider"].as_str().unwrap_or("");
     let mut rows = value["providers"].as_array().into_iter().flatten()
         .filter(|row| row["capabilities"][model].is_object())
-        .filter(|row| value["model"] != model || provider.is_empty() || row["slug"] == provider);
+        .filter(|row| match selected_provider {
+            Some(p) => row["slug"] == p,
+            None => value["model"] != model || provider.is_empty() || row["slug"] == provider,
+        });
     let row = rows.next().unwrap_or(&Value::Null);
     let caps = &row["capabilities"][model];
     let mut levels = vec![];
     // Hermes 1.1.1 agent/reasoning_effort.py 的 Codex 路由约束。
-    // 仅在提供商和型号都可核实时补齐目录省略的基础档位。
+    // 只能排除不适用档位，不能按型号猜测目录未声明的档位。
     let codex = row["slug"] == "openai-codex" && caps["reasoning"] == true;
     let no_disable = matches!(model, "gpt-6-astra" | "gpt-6-astra-900k" | "gpt-6.2-astra" |
         "gpt-6.2-sol" | "gpt-6.3-astra" | "gpt-6.1-sol");
-    let known = codex && (no_disable || matches!(model, "gpt-6-luna" | "gpt-6-sol" | "gpt-5.6"));
     if rows.next().is_none() && caps["reasoning"] != false {
         for level in ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] {
             let declared = caps["reasoning_efforts"].as_array().is_some_and(|items| items.iter().any(|v| v == level));
-            let standard = known && caps["reasoning_efforts"].is_null()
-                && matches!(level, "none" | "low" | "medium" | "high" | "xhigh" | "max");
-            if (standard || declared || (level == "persistent" && caps["persistent_reasoning"] == true)
+            if (declared || (level == "persistent" && caps["persistent_reasoning"] == true)
                 || (level == "none" && caps["can_disable_reasoning"] == true))
                 && !(level == "none" && (caps["can_disable_reasoning"] == false || (codex && no_disable)))
                 && !(codex && level == "minimal") {
@@ -448,17 +448,17 @@ fn effort_options(value: &Value, model: &str) -> EffortOptions {
     EffortOptions { model: model.into(), provider: row["slug"].as_str().unwrap_or("").into(), levels }
 }
 
-pub async fn fetch_efforts(client: &Client, profile: &ProfileConfig, model: Option<&str>) -> Result<EffortOptions, String> {
+pub async fn fetch_efforts(client: &Client, profile: &ProfileConfig, model: Option<&str>, provider: Option<&str>) -> Result<EffortOptions, String> {
     let capabilities = session_json(profile, request(client, profile, Method::GET, "/v1/capabilities", None).await?).await?;
     if capabilities["features"]["model_options"] != true {
         return Err("节点未声明思考强度设置能力".into());
     }
     let options = session_json(profile, request(client, profile, Method::GET, "/api/model/options", None).await?).await?;
     let selected = model.unwrap_or(&profile.model);
-    let actual = if selected == "hermes-agent" || capabilities["model"] == selected {
+    let actual = if provider.is_none() && (selected == "hermes-agent" || capabilities["model"] == selected) {
         non_empty(&options["model"]).ok_or("无法识别当前模型")?
     } else { selected };
-    Ok(effort_options(&options, actual))
+    Ok(effort_options(&options, actual, provider))
 }
 
 async fn fetch_sessions(client: &Client, profile: &ProfileConfig) -> Vec<RemoteSessionSummary> {
@@ -974,11 +974,14 @@ mod tests {
             "n":{"reasoning":true},"x":{"reasoning":false,"reasoning_efforts":["high"]}}},
             {"slug":"b","capabilities":{"m":{"reasoning_efforts":["max"]}}}]});
         let codex = json!({"providers":[{"slug":"openai-codex","capabilities":{
-            "gpt-6-luna":{"reasoning":true},"gpt-6.3-astra":{"reasoning":true}}}]});
-        assert_eq!(effort_options(&codex,"gpt-6-luna").levels, ["none","low","medium","high","xhigh","max"]);
-        assert_eq!(effort_options(&codex,"gpt-6.3-astra").levels, ["low","medium","high","xhigh","max"]);
-        assert_eq!(effort_options(&options,"m").levels, ["low", "high"]);
-        for name in ["n","x","missing"] { assert!(effort_options(&options,name).levels.is_empty()); }
+            "gpt-6-luna":{"reasoning":true},
+            "gpt-6.3-astra":{"reasoning":true,"reasoning_efforts":["none","minimal","high"]}}}]});
+        assert!(effort_options(&codex,"gpt-6-luna", None).levels.is_empty());
+        assert_eq!(effort_options(&codex,"gpt-6.3-astra", None).levels, ["high"]);
+        assert_eq!(effort_options(&options,"m", None).levels, ["low", "high"]);
+        assert_eq!(effort_options(&options,"m", Some("b")).levels, ["max"]);
+        assert!(effort_options(&options,"m", Some("missing")).levels.is_empty());
+        for name in ["n","x","missing"] { assert!(effort_options(&options,name, None).levels.is_empty()); }
     }
 
     #[test]
@@ -1103,6 +1106,7 @@ mod tests {
                 RemoteMessageItem { id: "8".into(), role: "assistant".into(), content: "对象形态".into(), steer: false, created_at_ms: 1700000000000 },
             ]
         );
+        assert!(parse_messages(&json!([{"role":"assistant","content":"secret","display_kind":"hidden"}])).is_empty());
         // 裸数组
         assert_eq!(parse_messages(&json!([{ "id": "m", "role": "user", "content": "hi" }]))[0].id, "m");
         assert!(parse_messages(&json!({})).is_empty());

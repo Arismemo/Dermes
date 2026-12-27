@@ -54,7 +54,7 @@ interface CommandPaletteProps {
   onSelectBot?: (botId: string) => void;
   onToggleSidebarPin: () => void;
   onSelectProfile: (id: string) => void;
-  onSelectModelOverride: (id: string | null) => void;
+  onSelectModelOverride: (model: ModelOption | null) => void;
   onSelectThread: (id: string) => void;
   onForkCurrentThread: () => void;
   /** 传空字符串表示恢复默认 */
@@ -166,7 +166,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           hint: m.provider || "model",
           icon: <Cpu className="w-4 h-4" />,
           run: () => {
-            onSelectModelOverride(m.id);
+            onSelectModelOverride(m);
             onClose();
           },
         };

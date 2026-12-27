@@ -22,30 +22,31 @@ export function forgetLegacyEffort(profileId: string, botId: string, id: string)
   catch { /* 仍可在内存里切换档位 */ }
 }
 
-export function useEffort(profileId: string, botId: string, id: string, model: string | null,
+export function useEffort(profileId: string, botId: string, id: string, model: string | null, provider: string | null,
   paletteOpen: boolean, blocked: boolean, draft: ComposerDraft,
   update: (change: (d: ComposerDraft) => ComposerDraft) => void,
-  onFailure: (profile: string, bot: string, message: string) => void) {
+  onFailure: (profile: string, bot: string, error: unknown) => void) {
   const key = scopeKey(profileId, botId, id);
   const [revision, setRevision] = useState(0);
   const { reasoningEffort: saved, effortSource: source } = draft;
-  const query = JSON.stringify([key, model, revision]);
+  const query = JSON.stringify([key, model, provider, revision]);
   const [result, setResult] = useState<{ query: string; options?: Options; error?: string }>();
   const needsCheck = !blocked && (paletteOpen || Boolean(saved));
   useEffect(() => {
     if (!needsCheck) return;
     let stale = false;
-    invoke<Options>("reasoning_options", { profileId, botId, model })
+    invoke<Options>("reasoning_options", { profileId, botId, model, provider })
       .then(options => { if (!stale) setResult({ query, options }); })
       .catch(err => {
         if (stale) return;
-        onFailure(profileId, botId, String(err));
+        onFailure(profileId, botId, err);
         setResult({ query, error: "无法核实模型能力" });
       });
     return () => { stale = true; };
-  }, [query, needsCheck, profileId, botId, model, onFailure]);
+  }, [query, needsCheck, profileId, botId, model, provider, onFailure]);
   const data = result?.query === query ? result : undefined;
-  const options = data?.options;
+  const options = provider && (data?.options?.provider !== provider || data.options.model !== model)
+    ? undefined : data?.options;
   const level = !blocked && saved && options && (!source ||
     (source.model === options.model && source.provider === options.provider)) &&
     options.levels.includes(saved) ? saved : null;
@@ -56,7 +57,13 @@ export function useEffort(profileId: string, botId: string, id: string, model: s
     forgetLegacyEffort(profileId, botId, id);
     if (!value) setRevision(n => n + 1);
   };
-  const hint = blocked ? "当前会话不可设置" : data?.error ?? (!options ? "正在核实模型能力…" :
+  useEffect(() => {
+    if (blocked || !saved || !data?.options || level) return;
+    update(d => d.reasoningEffort === saved && d.effortSource === source
+      ? { ...d, reasoningEffort: null, effortSource: undefined } : d);
+    forgetLegacyEffort(profileId, botId, id);
+  }, [blocked, query, saved, data, level]);
+  const hint = blocked ? "当前会话不可设置" : data?.error ?? (!options ? (data ? "无法核实模型能力" : "正在核实模型能力…") :
     options.levels.length ? options.model : options.model + " 未声明可用档位");
   return { level, set, hint, levels: blocked ? [] : options?.levels ?? [],
     checking: !blocked && Boolean(saved) && !data, inactive: Boolean(saved && !level) };

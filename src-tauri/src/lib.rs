@@ -14,7 +14,7 @@ use tauri::{Manager, RunEvent, State};
 use tokio::sync::Mutex;
 
 use crate::config::{AppConfig, BootstrapState, ProfileConfig};
-use crate::hermes::{ConnectionStatus, NodeCapabilities, SendMessagePayload, StreamEvent};
+use crate::hermes::{ApiFailure, ConnectionStatus, NodeCapabilities, SendMessagePayload, StreamEvent};
 use crate::management::{CronJobItem, RemoteMessageItem, WorkspaceCatalog};
 use crate::tunnel::TunnelManager;
 
@@ -139,10 +139,10 @@ async fn session_profile(state: &AppState, profile_id: &str, bot_id: &str) -> Re
 
 #[tauri::command]
 async fn reasoning_options(
-    profile_id: String, bot_id: String, model: Option<String>, state: State<'_, Arc<AppState>>,
+    profile_id: String, bot_id: String, model: Option<String>, provider: Option<String>, state: State<'_, Arc<AppState>>,
 ) -> Result<management::EffortOptions, String> {
     let profile = session_profile(&state, &profile_id, &bot_id).await?;
-    management::fetch_efforts(&state.http_client, &profile, model.as_deref()).await
+    management::fetch_efforts(&state.http_client, &profile, model.as_deref(), provider.as_deref()).await
 }
 
 #[tauri::command]
@@ -356,10 +356,10 @@ async fn send_message(
     profile_id: String,
     payload: SendMessagePayload,
     on_event: Channel<StreamEvent>,
-) -> Result<(), String> {
+) -> Result<(), ApiFailure> {
     let app = state.inner().clone();
     let profile = active_profile(&app).await?;
-    if profile.id != profile_id { return Err("节点已切换，消息没有发出".into()); }
+    if profile.id != profile_id { return Err("节点已切换，消息没有发出".to_string().into()); }
     let request_id = payload.request_id.clone();
     // 专家分身的作用域路由。代号不合法就什么都不发，也不登记这条流。
     // 登记的是派生后的连接：按 Esc 停止、插话时才会打到 /p/<bot_id>/ 下。
@@ -423,7 +423,7 @@ async fn send_message(
         Ok(inner) => inner,
         // 用户按 Esc 取消：abort 之后的 JoinError 不算失败
         Err(err) if err.is_cancelled() => Ok(()),
-        Err(err) => Err(format!("响应流任务异常结束: {}", err)),
+        Err(err) => Err(format!("响应流任务异常结束: {}", err).into()),
     }
 }
 
@@ -452,7 +452,7 @@ async fn steer_stream(
     request_id: String,
     text: String,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+) -> Result<(), ApiFailure> {
     let entry = {
         let streams = state.active_streams.lock().await;
         streams
@@ -464,7 +464,7 @@ async fn steer_stream(
         .lock()
         .await
         .clone()
-        .ok_or_else(|| "任务还在连接服务端，稍等一下再插话".to_string())?;
+        .ok_or_else(|| "任务尚未建立插话通道".to_string())?;
     hermes::steer_run(&state.http_client, &profile, &run_id, text.trim()).await
 }
 
@@ -808,6 +808,9 @@ mod tests {
 
 fn new_http_client() -> reqwest::Client {
     reqwest::Client::builder()
+        // 307/308 也可能重放 POST 或把请求转给别的节点。
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .tcp_keepalive(Duration::from_secs(30))
         // 流式响应不设整体超时，只限制建连阶段，避免对不可达主机长时间无反馈
         .connect_timeout(Duration::from_secs(10))

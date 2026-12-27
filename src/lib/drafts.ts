@@ -1,10 +1,12 @@
-import type { ChatThread, ComposerAttachment } from "../types.ts";
+import type { ChatThread, ComposerAttachment, ModelOverride } from "../types.ts";
+import { normalizeModelOverride } from "./threads.ts";
 
 export interface ComposerDraft {
   text: string;
   attachments: ComposerAttachment[];
   workingDir: string | null;
-  modelOverride: string | null;
+  modelOverride: ModelOverride | null;
+  hold?: "unknown_execution_409" | "admission_queued_503";
   reasoningEffort: string | null;
   // 保留旧版本的模型/提供商校验，防止同名模型误用档位。
   effortSource?: { model: string; provider: string };
@@ -30,7 +32,9 @@ export function restoreDraftsFromStorage(raw: string | null): Drafts {
       const d = item as Partial<ComposerDraft>;
       drafts[key] = {
         text: string(d.text) ?? "", attachments: [], workingDir: string(d.workingDir),
-        modelOverride: string(d.modelOverride), reasoningEffort: string(d.reasoningEffort),
+        modelOverride: string(d.modelOverride) ?? normalizeModelOverride(d.modelOverride),
+        ...((d.hold === "unknown_execution_409" || d.hold === "admission_queued_503") && { hold: d.hold }),
+        reasoningEffort: string(d.reasoningEffort),
         ...(typeof d.effortSource?.model === "string" && typeof d.effortSource.provider === "string"
           ? { effortSource: { model: d.effortSource.model, provider: d.effortSource.provider } } : {}),
       };
@@ -41,9 +45,9 @@ export function restoreDraftsFromStorage(raw: string | null): Drafts {
 
 export function serializeDraftsForStorage(map: Drafts): string {
   return JSON.stringify(Object.fromEntries(Object.entries(map).flatMap(([key, d]) => {
-    const { text, workingDir, modelOverride, reasoningEffort, effortSource } = d;
-    return text || workingDir || modelOverride || reasoningEffort
-      ? [[key, { text, workingDir, modelOverride, reasoningEffort, effortSource }]] : [];
+    const { text, workingDir, modelOverride, reasoningEffort, effortSource, hold } = d;
+    return hold || text || workingDir || modelOverride || reasoningEffort
+      ? [[key, { text, workingDir, modelOverride, reasoningEffort, effortSource, hold }]] : [];
   })));
 }
 
