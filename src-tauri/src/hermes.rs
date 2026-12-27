@@ -171,7 +171,12 @@ pub enum StreamEvent {
     Completed {
         response_id: String,
         run_id: Option<String>,
+        /// 任务排队时创建响应里还没有会话 id，事件流里晚些才带出来的那个从这里交给前端
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
         incomplete: bool,
+        /// 在 CLI 或别处被取消的任务。它没有答完，前端不能把这一轮标成 done
+        cancelled: bool,
     },
     #[serde(rename_all = "camelCase")]
     Error {
@@ -558,7 +563,7 @@ async fn stream_via_runs_api(
     emit(StreamEvent::Started {
         response_id: String::new(),
         run_id: Some(run_id.clone()),
-        session_id,
+        session_id: session_id.clone(),
     });
 
     let events = client
@@ -595,8 +600,10 @@ async fn stream_via_runs_api(
         }
     };
 
+    // 创建时已经查到的会话 id 记进状态机，收尾时随 completed 事件再交给前端一次
     let mut tracker = ResponseTracker::for_run(run_id);
-    consume_sse(response, &mut tracker, emit)
+    tracker.session_id = session_id;
+    consume_sse(client, profile, response, &mut tracker, emit)
         .await
         .map_err(RunsOutcome::Failed)
 }
@@ -675,17 +682,25 @@ async fn stream_via_responses_api(
     {
         tracker.session_id = Some(session_id.to_string());
     }
-    consume_sse(response, &mut tracker, emit).await
+    consume_sse(&client, &profile, response, &mut tracker, emit).await
 }
 
-/// 读 SSE 字节流直到终态。流在没有终态事件时断开，也要通知前端退出 streaming 态。
+/// 读 SSE 字节流直到终态。流在终态之前断开时不能当成跑完了：
+/// Runs 模式先查一次任务的真实状态，Responses 模式至少要收到过正文或响应 id 才收尾，否则报错。
 async fn consume_sse(
+    client: &Client,
+    profile: &ProfileConfig,
     response: reqwest::Response,
     tracker: &mut ResponseTracker,
     emit: &(dyn Fn(StreamEvent) + Sync),
 ) -> Result<(), String> {
     let mut stream = response.bytes_stream().eventsource();
-    while let Some(item) = stream.next().await {
+    loop {
+        let item = match stream.next().await {
+            Some(item) => item,
+            // 流在终态之前就结束了
+            None => break,
+        };
         let event = match item {
             Ok(event) => event,
             Err(err) => {
@@ -700,7 +715,7 @@ async fn consume_sse(
             Step::Continue(events) => events.into_iter().for_each(emit),
             Step::Complete(events) => {
                 events.into_iter().for_each(emit);
-                return Ok(());
+                break;
             }
             Step::Fail(events, message) => {
                 events.into_iter().for_each(emit);
@@ -708,10 +723,60 @@ async fn consume_sse(
             }
         }
     }
+    if tracker.saw_terminal {
+        return Ok(());
+    }
 
-    emit(tracker.completed(tracker.last_response_id.clone(), false));
-    Ok(())
+    // 没等到终态事件流就断了（网关崩溃、隧道闪断）。跑到一半的回答不能标成 done。
+    if let Some(run_id) = tracker.run_id.clone() {
+        // Runs 模式：任务在服务端，查一次真实状态。跑完了就按它收尾，终态里的正文和用量也在状态里；
+        // 被取消、失败各归各位；还在跑或者查不到，就是真的断在半路了
+        let status = fetch_run_status(client, profile, &run_id).await;
+        if let Some(status) = &status {
+            if tracker.session_id.is_none() {
+                tracker.session_id = non_empty(&status["session_id"]).map(str::to_string);
+            }
+            if let Some(kind) = non_empty(&status["status"]).filter(|kind| is_terminal_status(kind)) {
+                if is_cancelled(kind, status) {
+                    emit(tracker.completed(String::new(), false, true));
+                    return Ok(());
+                }
+                let incomplete = is_incomplete(kind, status);
+                if !incomplete && is_failure(kind) {
+                    // 服务端记了原因就照它报，没记才按断流报
+                    let message = stated_error_of(status)
+                        .unwrap_or_else(|| RUN_STREAM_ENDED_EARLY.to_string());
+                    emit(StreamEvent::Error {
+                        message: message.clone(),
+                    });
+                    return Err(message);
+                }
+                tracker.terminal_events(status, incomplete).into_iter().for_each(emit);
+                return Ok(());
+            }
+        }
+        let message = RUN_STREAM_ENDED_EARLY.to_string();
+        emit(StreamEvent::Error {
+            message: message.clone(),
+        });
+        return Err(message);
+    }
+
+    // Responses 模式：部分兼容反代只发 [DONE] 不发 response.completed。已经流式收到过正文，
+    // 或者拿到过响应 id，这一轮就还接得上；什么都没有的空流按断线报
+    if tracker.has_emitted_text_delta || !tracker.last_response_id.is_empty() {
+        emit(tracker.completed(tracker.last_response_id.clone(), false, false));
+        return Ok(());
+    }
+    let message = "响应流意外断开，未收到任何内容".to_string();
+    emit(StreamEvent::Error {
+        message: message.clone(),
+    });
+    Err(message)
 }
+
+/// Runs 的事件流在终态之前断开、而且查不到任务已经结束时报给前端的错误
+const RUN_STREAM_ENDED_EARLY: &str = "事件流在任务结束前意外断开";
 
 /// 一条 SSE 事件处理后状态机的走向
 #[derive(Debug)]
@@ -741,6 +806,8 @@ struct ResponseTracker {
     run_tools_seen: HashSet<String>,
     approvals_seen: HashSet<String>,
     last_interim_text: String,
+    /// 是否收到过终态事件。流在它之前断开时，这一轮不能当作答完
+    saw_terminal: bool,
 }
 
 impl ResponseTracker {
@@ -751,11 +818,13 @@ impl ResponseTracker {
         }
     }
 
-    fn completed(&self, response_id: String, incomplete: bool) -> StreamEvent {
+    fn completed(&self, response_id: String, incomplete: bool, cancelled: bool) -> StreamEvent {
         StreamEvent::Completed {
             response_id,
             run_id: self.run_id.clone(),
+            session_id: self.session_id.clone(),
             incomplete,
+            cancelled,
         }
     }
 
@@ -767,6 +836,14 @@ impl ResponseTracker {
         let Ok(parsed) = serde_json::from_str::<Value>(data) else {
             return Step::Continue(Vec::new());
         };
+        // 排队中的任务在创建响应里还没有会话 id，后面的事件才带出来：见到就记下，收尾时交给前端
+        if self.session_id.is_none() {
+            if let Some(session_id) = first_str(&parsed, &["session_id"])
+                .or_else(|| non_empty(&parsed["run"]["session_id"]))
+            {
+                self.session_id = Some(session_id.to_string());
+            }
+        }
         // SSE 的 event 名缺省为 message 时退回 JSON 里的 type（Responses）或 event（Runs）
         let event_type = if !event.is_empty() && event != "message" {
             event
@@ -937,12 +1014,18 @@ impl ResponseTracker {
             | "run.cancelled"
             | "run.canceled"
             | "response.cancelled"
+            | "response.canceled"
             | "run.failed"
             | "response.failed"
             | "error"
             | "run.error"
             | "run.timeout"
             | "run.interrupted" => {
+                self.saw_terminal = true;
+                // 在 CLI 或别处被取消的任务：这一轮是 cancelled，不当作答完
+                if is_cancelled(event_type, &parsed) {
+                    return Step::Complete(vec![self.completed(String::new(), false, true)]);
+                }
                 // 撞上步数上限不算失败：已有的回答保留，界面给出"继续执行"
                 let incomplete = is_incomplete(event_type, &parsed);
                 if !incomplete && is_failure(event_type) {
@@ -1010,7 +1093,7 @@ impl ResponseTracker {
                 self.last_response_id = id.to_string();
             }
         }
-        events.push(self.completed(self.last_response_id.clone(), incomplete));
+        events.push(self.completed(self.last_response_id.clone(), incomplete, false));
         events
     }
 
@@ -1114,10 +1197,37 @@ fn run_tool_output(parsed: &Value) -> String {
     }
 }
 
+/// 终态是不是失败了。事件名（`run.failed`）和 run 状态（`failed`）用的是同一个词。
 fn is_failure(event_type: &str) -> bool {
+    let kind = event_type.rsplit('.').next().unwrap_or(event_type);
+    matches!(kind, "failed" | "error" | "timeout" | "interrupted")
+}
+
+/// 终态是不是被取消的：事件名或状态字段写着 cancelled / canceled。
+/// 两套事件里状态的落点不一样，依次看事件自身、`run` 和 `response`。
+fn is_cancelled(event_type: &str, parsed: &Value) -> bool {
+    let kind = event_type.rsplit('.').next().unwrap_or(event_type);
+    matches!(kind, "cancelled" | "canceled")
+        || matches!(
+            non_empty(&parsed["status"])
+                .or_else(|| non_empty(&parsed["run"]["status"]))
+                .or_else(|| non_empty(&parsed["response"]["status"])),
+            Some("cancelled") | Some("canceled")
+        )
+}
+
+/// `GET /v1/runs/{id}` 报的这个状态是不是终态。还在排队、运行、等审批的都不算。
+fn is_terminal_status(status: &str) -> bool {
     matches!(
-        event_type,
-        "run.failed" | "response.failed" | "error" | "run.error" | "run.timeout" | "run.interrupted"
+        status,
+        "completed"
+            | "incomplete"
+            | "cancelled"
+            | "canceled"
+            | "failed"
+            | "error"
+            | "timeout"
+            | "interrupted"
     )
 }
 
@@ -1177,12 +1287,21 @@ fn remember_approval_generation(run_id: &str, approval_id: &str, generation: i64
     cache.insert(approval_cache_key(run_id, approval_id), generation);
 }
 
-/// 取出并清掉这条审批的执行代次；没记过就是 None。
-fn take_approval_generation(run_id: &str, approval_id: &str) -> Option<i64> {
+/// 这条审批记下的执行代次。只读不删：请求没送到的话，重试时还要拿它拼请求体。
+fn peek_approval_generation(run_id: &str, approval_id: &str) -> Option<i64> {
     approval_generations()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&approval_cache_key(run_id, approval_id))
+        .get(&approval_cache_key(run_id, approval_id))
+        .copied()
+}
+
+/// 服务端收下了审批结果，记下的执行代次才用完
+fn clear_approval_generation(run_id: &str, approval_id: &str) {
+    approval_generations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&approval_cache_key(run_id, approval_id));
 }
 
 async fn fetch_run_status(client: &Client, profile: &ProfileConfig, run_id: &str) -> Option<Value> {
@@ -1295,8 +1414,9 @@ pub async fn respond_run_approval(
         json!({ "request_id": id, "execution_generation": generation, "choice": choice })
     };
 
+    // 发之前只读执行代次，不在这里删：网络超时发失败的话，第二次点还要用它
     let response = match explicit_id {
-        Some(id) => match take_approval_generation(run_id, id) {
+        Some(id) => match peek_approval_generation(run_id, id) {
             Some(generation) => post_json(client, &url, &profile.api_key, &scoped(id, generation)).await,
             None => {
                 let mut body = json!({ "choice": choice, "decision": choice, "approval_id": explicit_id });
@@ -1309,9 +1429,18 @@ pub async fn respond_run_approval(
             post_json(client, &url, &profile.api_key, &body).await
         }
     };
+    // 服务端收下了，记下的执行代次才算用完
+    let accepted = || {
+        if let Some(id) = explicit_id {
+            clear_approval_generation(run_id, id);
+        }
+    };
 
     match response {
-        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) if response.status().is_success() => {
+            accepted();
+            Ok(())
+        }
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
@@ -1329,7 +1458,10 @@ pub async fn respond_run_approval(
                 return Err(describe_http_failure(status, &detail));
             };
             match post_json(client, &url, &profile.api_key, &scoped(id, generation)).await {
-                Ok(response) if response.status().is_success() => Ok(()),
+                Ok(response) if response.status().is_success() => {
+                    accepted();
+                    Ok(())
+                }
                 Ok(response) => {
                     let status = response.status();
                     let detail = response.text().await.unwrap_or_default();
@@ -1453,7 +1585,8 @@ fn arguments_text(value: &Value) -> String {
     }
 }
 
-fn error_message_of(parsed: &Value) -> String {
+/// 服务端自己给出的失败原因；没给就是 None
+fn stated_error_of(parsed: &Value) -> Option<String> {
     for candidate in [
         &parsed["error"]["message"],
         &parsed["response"]["error"]["message"],
@@ -1462,13 +1595,17 @@ fn error_message_of(parsed: &Value) -> String {
         &parsed["error"],
     ] {
         if let Some(text) = non_empty(candidate) {
-            return text.trim().to_string();
+            return Some(text.trim().to_string());
         }
     }
-    if let Some(err) = parsed.get("error").filter(|e| e.is_object()) {
-        return truncate(&err.to_string(), ERROR_DETAIL_LIMIT);
-    }
-    "Hermes 返回了错误事件".to_string()
+    parsed
+        .get("error")
+        .filter(|err| err.is_object())
+        .map(|err| truncate(&err.to_string(), ERROR_DETAIL_LIMIT))
+}
+
+fn error_message_of(parsed: &Value) -> String {
+    stated_error_of(parsed).unwrap_or_else(|| "Hermes 返回了错误事件".to_string())
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -1849,16 +1986,29 @@ mod tests {
                 r#"{"type":"usage","inputTokens":12,"outputTokens":3,"totalTokens":15}"#,
             ),
             (
-                StreamEvent::Completed { response_id: "resp_2".into(), run_id: None, incomplete: false },
-                r#"{"type":"completed","responseId":"resp_2","runId":null,"incomplete":false}"#,
+                StreamEvent::Completed { response_id: "resp_2".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
+                r#"{"type":"completed","responseId":"resp_2","runId":null,"incomplete":false,"cancelled":false}"#,
             ),
             (
                 StreamEvent::Completed {
                     response_id: String::new(),
                     run_id: Some("run_abc".into()),
+                    session_id: None,
                     incomplete: true,
+                    cancelled: false,
                 },
-                r#"{"type":"completed","responseId":"","runId":"run_abc","incomplete":true}"#,
+                r#"{"type":"completed","responseId":"","runId":"run_abc","incomplete":true,"cancelled":false}"#,
+            ),
+            // 没有会话 id 时不出 sessionId 字段；排队任务晚些才拿到的会话 id 和取消标记都要带到前端
+            (
+                StreamEvent::Completed {
+                    response_id: String::new(),
+                    run_id: Some("run_abc".into()),
+                    session_id: Some("sess_9".into()),
+                    incomplete: false,
+                    cancelled: true,
+                },
+                r#"{"type":"completed","responseId":"","runId":"run_abc","sessionId":"sess_9","incomplete":false,"cancelled":true}"#,
             ),
             (
                 StreamEvent::Error { message: "出错了".into() },
@@ -2095,7 +2245,7 @@ mod tests {
         match handle(&mut tracker, "response.completed", &json!({"type":"response.completed","response":{"id":"resp_1","status":"completed"}})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_1".into(), run_id: None, incomplete: false }]
+                vec![StreamEvent::Completed { response_id: "resp_1".into(), run_id: None, session_id: None, incomplete: false, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2107,7 +2257,7 @@ mod tests {
         match handle(&mut tracker, "", &json!({"id":"resp_late","type":"response.completed"})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_late".into(), run_id: None, incomplete: false }]
+                vec![StreamEvent::Completed { response_id: "resp_late".into(), run_id: None, session_id: None, incomplete: false, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2117,7 +2267,7 @@ mod tests {
         match handle(&mut tracker, "response.incomplete", &json!({"type":"response.incomplete","response":{"id":"resp_cut","status":"incomplete"}})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_cut".into(), run_id: None, incomplete: true }]
+                vec![StreamEvent::Completed { response_id: "resp_cut".into(), run_id: None, session_id: None, incomplete: true, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2127,7 +2277,7 @@ mod tests {
         match handle(&mut tracker, "response.completed", &json!({"type":"response.completed","response":{"id":"resp_cut2","status":"incomplete"}})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_cut2".into(), run_id: None, incomplete: true }]
+                vec![StreamEvent::Completed { response_id: "resp_cut2".into(), run_id: None, session_id: None, incomplete: true, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2521,9 +2671,13 @@ mod tests {
                 detail: pretty(&request),
             }]
         );
-        assert_eq!(take_approval_generation("run_abc", "ap_1"), Some(3));
-        // 取出即清掉
-        assert_eq!(take_approval_generation("run_abc", "ap_1"), None);
+        // 只读不删：发之前不会清掉，网络超时后重试还能拿到它
+        assert_eq!(peek_approval_generation("run_abc", "ap_1"), Some(3));
+        assert_eq!(peek_approval_generation("run_abc", "ap_1"), Some(3));
+        // 服务端收下了才清。换一条记录验证，免得和并行的用例抢同一条
+        remember_approval_generation("run_solo", "ap_solo", 5);
+        clear_approval_generation("run_solo", "ap_solo");
+        assert_eq!(peek_approval_generation("run_solo", "ap_solo"), None);
 
         // 重放同一条审批不再弹卡
         assert!(continuing(&mut tracker, "approval.request", &request).is_empty());
@@ -2544,7 +2698,7 @@ mod tests {
                 detail: pretty(&legacy),
             }
         );
-        assert_eq!(take_approval_generation("run_abc", "req_77"), None);
+        assert_eq!(peek_approval_generation("run_abc", "req_77"), None);
 
         // 事件里没有审批 id 时只能落到 run 级别
         let bare = run_event("approval.request", json!({ "description": "执行受保护操作" }));
@@ -2576,7 +2730,7 @@ mod tests {
                 events,
                 vec![
                     StreamEvent::Usage { input_tokens: 120, output_tokens: 34, total_tokens: 154 },
-                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false },
                 ]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
@@ -2595,7 +2749,7 @@ mod tests {
                 vec![
                     StreamEvent::TextDelta { delta: "已完成前三步，剩余待续。".into() },
                     StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
-                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: true },
+                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false },
                 ]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
@@ -2607,7 +2761,7 @@ mod tests {
         match handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true, "output": "答案如下。" }))) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false }]
+                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2647,15 +2801,117 @@ mod tests {
     }
 
     #[test]
-    fn runs_cancelled_ends_the_turn_normally() {
+    fn runs_cancelled_ends_the_turn_as_cancelled() {
+        // 在 CLI 或别处被取消：这一轮没答完，completed 事件要带上 cancelled，前端才不会标成 done
         let mut tracker = ResponseTracker::for_run("run_abc".into());
         match handle(&mut tracker, "run.cancelled", &run_event("run.cancelled", json!({ "completed": false, "interrupted": true }))) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false }]
+                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
+    }
+
+    #[test]
+    fn cancelled_runs_are_recognised_by_event_name_or_status() {
+        // 两种拼写、两套事件名都认；响应 id 留空，前端不会拿它去续聊
+        for (event, fields) in [
+            ("run.canceled", json!({ "completed": false, "interrupted": true })),
+            ("response.cancelled", json!({ "response": { "id": "resp_cut", "status": "cancelled" } })),
+            ("response.canceled", json!({ "response": { "id": "resp_cut" } })),
+            // 事件名叫 completed、状态却是 cancelled 的，同样按取消处理
+            ("run.completed", json!({ "completed": false, "status": "cancelled" })),
+            ("run.completed", json!({ "run": { "status": "canceled" } })),
+            ("response.completed", json!({ "response": { "id": "resp_cut", "status": "cancelled" } })),
+        ] {
+            let mut tracker = ResponseTracker::for_run("run_abc".into());
+            match handle(&mut tracker, event, &fields) {
+                Step::Complete(events) => assert_eq!(
+                    events,
+                    vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true }],
+                    "{event} {fields}"
+                ),
+                step => panic!("{event} {fields} 应为 Complete，实际为 {step:?}"),
+            }
+        }
+
+        // 正常完成和没做完的仍然各归各位，不会被误判成取消
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        assert_eq!(
+            handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true, "status": "completed" }))).completed_of(),
+            Some((false, false))
+        );
+        assert_eq!(
+            handle(&mut tracker, "run.completed", &run_event("run.incomplete", json!({ "status": "incomplete" }))).completed_of(),
+            Some((true, false))
+        );
+        // 失败终态还是报错
+        match handle(&mut tracker, "run.failed", &run_event("run.failed", json!({ "error": "model provider timeout" }))) {
+            Step::Fail(_, message) => assert_eq!(message, "model provider timeout"),
+            step => panic!("应为 Fail，实际为 {step:?}"),
+        }
+    }
+
+    /// Complete 这一步里那一枚 completed 事件的 (incomplete, cancelled)
+    trait CompletedOf {
+        fn completed_of(self) -> Option<(bool, bool)>;
+    }
+
+    impl CompletedOf for Step {
+        fn completed_of(self) -> Option<(bool, bool)> {
+            match self {
+                Step::Complete(events) => events.into_iter().find_map(|event| match event {
+                    StreamEvent::Completed { incomplete, cancelled, .. } => Some((incomplete, cancelled)),
+                    _ => None,
+                }),
+                step => panic!("应为 Complete，实际为 {step:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn tracker_remembers_whether_a_terminal_event_arrived() {
+        // saw_terminal 只在终态事件上置位：流在它之前断开时靠它判断这一轮算不算跑完
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        for (event, fields) in [
+            ("run.queued", json!({ "status": "queued" })),
+            ("run.started", json!({ "session_id": "sess_9" })),
+            ("message.delta", json!({ "delta": "写到一半" })),
+        ] {
+            continuing(&mut tracker, event, &run_event(event, fields));
+            assert!(!tracker.saw_terminal, "{event}");
+        }
+        handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true })));
+        assert!(tracker.saw_terminal);
+
+        let mut tracker = ResponseTracker::default();
+        continuing(&mut tracker, "", &json!({"type":"response.output_text.delta","delta":"答到一半"}));
+        assert!(!tracker.saw_terminal);
+        // 失败的终态也算收到了终态
+        match handle(&mut tracker, "response.failed", &json!({"type":"response.failed","response":{"error":{"message":"boom"}}})) {
+            Step::Fail(_, _) => {}
+            step => panic!("应为 Fail，实际为 {step:?}"),
+        }
+        assert!(tracker.saw_terminal);
+    }
+
+    #[test]
+    fn tracker_picks_up_the_session_id_from_later_events() {
+        // 创建响应里没有会话 id（任务刚入队），后面的事件才带出来：见到就记下，收尾时交给前端
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        assert_eq!(tracker.session_id, None);
+        continuing(&mut tracker, "run.started", &run_event("run.started", json!({ "session_id": "sess_9" })));
+        assert_eq!(tracker.session_id.as_deref(), Some("sess_9"));
+
+        // 嵌在 run 里的也认；空串不算；先到的为准，后面的不覆盖
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "甲", "session_id": "" })));
+        assert_eq!(tracker.session_id, None);
+        continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "乙", "run": { "session_id": "sess_first" } })));
+        assert_eq!(tracker.session_id.as_deref(), Some("sess_first"));
+        continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "丙", "session_id": "sess_late" })));
+        assert_eq!(tracker.session_id.as_deref(), Some("sess_first"));
     }
 
     #[test]
@@ -2845,7 +3101,7 @@ mod tests {
                 StreamEvent::ToolCallArgsDelta { call_id: "call_a".into(), delta: "\"ls\"}".into() },
                 StreamEvent::ToolCallStarted { call_id: "call_a".into(), name: "terminal".into(), arguments: "{\"cmd\":\"ls\"}".into() },
                 StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: big_output.clone() },
-                StreamEvent::Completed { response_id: "resp_42".into(), run_id: None, incomplete: false },
+                StreamEvent::Completed { response_id: "resp_42".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
             ]
         );
 
@@ -2879,7 +3135,7 @@ mod tests {
             vec![
                 StreamEvent::Started { response_id: "resp_7".into(), run_id: None, session_id: None },
                 StreamEvent::TextDelta { delta: "部分回答".into() },
-                StreamEvent::Completed { response_id: "resp_7".into(), run_id: None, incomplete: false },
+                StreamEvent::Completed { response_id: "resp_7".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
             ]
         );
         let body = body_json(&requests(&log)[0]);
@@ -2931,7 +3187,7 @@ mod tests {
             vec![
                 StreamEvent::Started { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()) },
                 StreamEvent::Usage { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
-                StreamEvent::Completed { response_id: "resp_img".into(), run_id: None, incomplete: false },
+                StreamEvent::Completed { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()), incomplete: false, cancelled: false },
             ]
         );
 
@@ -3071,7 +3327,7 @@ mod tests {
                 StreamEvent::TextDelta { delta: "清理完".into() },
                 StreamEvent::TextDelta { delta: "了。".into() },
                 StreamEvent::Usage { input_tokens: 120, output_tokens: 34, total_tokens: 154 },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
             ]
         );
 
@@ -3129,7 +3385,7 @@ mod tests {
             vec![
                 StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
                 StreamEvent::TextDelta { delta: "图里是一只猫。".into() },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
             ]
         );
         let body = body_json(&requests(&log)[0]);
@@ -3158,7 +3414,7 @@ mod tests {
             emitted,
             vec![
                 StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true },
             ]
         );
     }
@@ -3237,7 +3493,7 @@ mod tests {
                 emitted,
                 vec![
                     StreamEvent::Started { response_id: "resp_fb".into(), run_id: None, session_id: None },
-                    StreamEvent::Completed { response_id: "resp_fb".into(), run_id: None, incomplete: false },
+                    StreamEvent::Completed { response_id: "resp_fb".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
                 ],
                 "{code}"
             );
@@ -3356,7 +3612,7 @@ mod tests {
                 StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
                 StreamEvent::TextDelta { delta: "做了三步。".into() },
                 StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: true },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: true, cancelled: false },
             ]
         );
     }
@@ -3376,15 +3632,197 @@ mod tests {
         assert_eq!(emitted.len(), 3);
     }
 
+    /// 和 runs_node 相同，只是 run 状态由调用方给
+    fn runs_node_with_status(events: Vec<Vec<u8>>, status: Reply) -> impl Fn(&str, &[u8]) -> Reply {
+        move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/v1/runs" => {
+                json_reply(202, r#"{"run_id":"run_abc","status":"started","replayed":false}"#)
+            }
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc" => status.clone(),
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc/events" => {
+                sse_reply(events.clone())
+            }
+            _ => json_reply(404, "{\"error\":{\"message\":\"not found\"}}"),
+        }
+    }
+
     #[tokio::test]
-    async fn runs_stream_ending_without_terminal_event_still_completes() {
-        let stream = vec![run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "半句" })))];
-        let (base_url, _) = spawn_mock(runs_node(stream)).await;
+    async fn runs_stream_ending_before_the_terminal_event_completes_only_if_the_run_did() {
+        // 事件流在终态之前断了，但任务其实在服务端跑完了：按状态收尾，正文和用量从状态里补齐
+        let events = vec![b": stream closed\n\n".to_vec()];
+        let status = r#"{"run_id":"run_abc","status":"completed","session_id":"sess_9","completed":true,"output":"完整回答。","usage":{"input_tokens":12,"output_tokens":5}}"#;
+        let (base_url, log) = spawn_mock(runs_node_with_status(events, json_reply(200, status))).await;
+
         let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
         assert_eq!(result, Ok(()));
         assert_eq!(
-            emitted.last().unwrap(),
-            &StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false }
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
+                StreamEvent::TextDelta { delta: "完整回答。".into() },
+                StreamEvent::Usage { input_tokens: 12, output_tokens: 5, total_tokens: 17 },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
+            ]
+        );
+        // 断流之后回头查了一次任务状态
+        let targets = requests(&log).iter().map(|(head, _)| request_target(head)).collect::<Vec<_>>();
+        assert_eq!(
+            targets,
+            vec![
+                ("POST".to_string(), "/v1/runs".to_string()),
+                ("GET".to_string(), "/v1/runs/run_abc".to_string()),
+                ("GET".to_string(), "/v1/runs/run_abc/events".to_string()),
+                ("GET".to_string(), "/v1/runs/run_abc".to_string()),
+            ]
+        );
+
+        // 正文已经下发了一部分：状态里的完整回答不再重复下发
+        let events = vec![run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "前半句" })))];
+        let status = r#"{"run_id":"run_abc","status":"completed","output":"前半句，后半句。"}"#;
+        let (base_url, _) = spawn_mock(runs_node_with_status(events, json_reply(200, status))).await;
+        let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+                StreamEvent::TextDelta { delta: "前半句".into() },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_stream_ending_while_the_run_is_still_going_reports_an_error() {
+        // 以前这里会发一枚 completed：跑到一半断网的残缺回答被标成 done，续聊时还拿它当上下文
+        for status in [
+            json_reply(200, r#"{"run_id":"run_abc","status":"running"}"#),
+            json_reply(200, r#"{"run_id":"run_abc","status":"waiting_for_approval"}"#),
+            json_reply(200, r#"{"run_id":"run_abc","status":"queued"}"#),
+            json_reply(200, r#"{"run_id":"run_abc","status":"stopping"}"#),
+            // 没见过的状态也按没跑完处理，宁可不认
+            json_reply(200, r#"{"run_id":"run_abc","status":"paused"}"#),
+            // 状态查不到：接口没有、出错、回了不是 JSON 的东西
+            json_reply(404, "{\"error\":{\"message\":\"not found\"}}"),
+            json_reply(500, "boom"),
+            json_reply(200, "not json"),
+        ] {
+            let label = format!("{status:?}");
+            let events = vec![run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "写到一半" })))];
+            let (base_url, _) = spawn_mock(runs_node_with_status(events, status)).await;
+            let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
+            let message = "事件流在任务结束前意外断开".to_string();
+            assert_eq!(result, Err(message.clone()), "{label}");
+            assert_eq!(emitted.last(), Some(&StreamEvent::Error { message }), "{label}");
+            assert!(!emitted.iter().any(|event| matches!(event, StreamEvent::Completed { .. })), "{label} {emitted:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_stream_ending_after_the_run_stopped_reports_its_real_outcome() {
+        let events = vec![b": stream closed\n\n".to_vec()];
+        let turn = |status: &'static str| {
+            let events = events.clone();
+            async move {
+                let (base_url, _) = spawn_mock(runs_node_with_status(events, json_reply(200, status))).await;
+                run_turn(&base_url, all_runs(), payload("你好", None)).await
+            }
+        };
+
+        // 在 CLI 或别处被取消：和收到 run.cancelled 事件一样，带上 cancelled 标记
+        let (result, emitted, _) = turn(r#"{"run_id":"run_abc","status":"cancelled","session_id":"sess_9"}"#).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted.last(),
+            Some(&StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true })
+        );
+
+        // 任务失败了：报服务端记下的原因，不套断流的文案
+        let (result, emitted, _) = turn(r#"{"run_id":"run_abc","status":"failed","error":"model provider timeout"}"#).await;
+        assert_eq!(result, Err("model provider timeout".to_string()));
+        assert_eq!(emitted.last(), Some(&StreamEvent::Error { message: "model provider timeout".into() }));
+
+        // 失败了但没记原因：退回断流的文案
+        let (result, _, _) = turn(r#"{"run_id":"run_abc","status":"failed"}"#).await;
+        assert_eq!(result, Err("事件流在任务结束前意外断开".to_string()));
+
+        // 撞上步数上限：和收到 run.failed 事件时一样按没做完处理，已有的回答保留
+        let status = r#"{"run_id":"run_abc","status":"failed","partial":true,"turn_exit_reason":"max_iterations_reached(25/25)","output":"已完成前三步。","usage":{"input_tokens":900,"output_tokens":400}}"#;
+        let (result, emitted, _) = turn(status).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+                StreamEvent::TextDelta { delta: "已完成前三步。".into() },
+                StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_turn_reports_a_late_session_id_on_completed() {
+        // 任务刚入队时，创建响应和状态里都还没有会话 id，started 之后才分配：
+        // 这一会儿前端拿不到，收尾时从 completed 事件上补回来
+        let events = vec![
+            run_frame(0, "run.started", &run_event("run.started", json!({ "session_id": "sess_late" }))),
+            run_frame(1, "message.delta", &run_event("message.delta", json!({ "delta": "答完了" }))),
+            run_frame(2, "run.completed", &run_event("run.completed", json!({ "session_id": "sess_late", "completed": true }))),
+        ];
+        let (base_url, _) = spawn_mock(move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/v1/runs" => {
+                json_reply(202, r#"{"run_id":"run_abc","status":"queued"}"#)
+            }
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc" => {
+                json_reply(200, r#"{"run_id":"run_abc","status":"queued"}"#)
+            }
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc/events" => {
+                sse_reply(events.clone())
+            }
+            _ => json_reply(404, "{}"),
+        })
+        .await;
+
+        let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+                StreamEvent::TextDelta { delta: "答完了".into() },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_late".into()), incomplete: false, cancelled: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn responses_stream_ending_with_nothing_received_is_an_error() {
+        // 只有 [DONE] 或心跳，正文和响应 id 都没有：按断线报，不发 completed
+        for chunks in [
+            vec![b"data: [DONE]\n\n".to_vec()],
+            vec![b": keep-alive\n\n".to_vec()],
+            // 只想过、没答：同样不算有内容
+            vec![format!("data: {}\n\n", json!({"type":"response.reasoning.delta","delta":"只想了想"})).into_bytes()],
+            Vec::new(),
+        ] {
+            let label = format!("{chunks:?}");
+            let (base_url, _) = spawn_mock(move |_, _| sse_reply(chunks.clone())).await;
+            let (result, emitted) = run_stream(&base_url, None).await;
+            let message = "响应流意外断开，未收到任何内容".to_string();
+            assert_eq!(result, Err(message.clone()), "{label}");
+            assert_eq!(emitted.last(), Some(&StreamEvent::Error { message }), "{label}");
+            assert!(!emitted.iter().any(|event| matches!(event, StreamEvent::Completed { .. })), "{label}");
+        }
+
+        // 只拿到响应 id：这一轮在服务端接得上，照常收尾
+        let chunks = vec![b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_only\"}}\n\n".to_vec()];
+        let (base_url, _) = spawn_mock(move |_, _| sse_reply(chunks.clone())).await;
+        let (result, emitted) = run_stream(&base_url, None).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted.last(),
+            Some(&StreamEvent::Completed { response_id: "resp_only".into(), run_id: None, session_id: None, incomplete: false, cancelled: false })
         );
     }
 
@@ -3487,8 +3925,58 @@ mod tests {
             body_json(&requests(&log)[0]),
             json!({ "request_id": "ap_exact", "execution_generation": 3, "choice": "once" })
         );
-        // 用过即清：再答一次会退回普通形态
-        assert_eq!(take_approval_generation("run_abc", "ap_exact"), None);
+        // 服务端收下了才清：再答一次会退回普通形态
+        assert_eq!(peek_approval_generation("run_abc", "ap_exact"), None);
+    }
+
+    #[tokio::test]
+    async fn approval_generation_survives_a_failed_attempt() {
+        // 第一次没送到（网络抖动、隧道刚断）：以前发之前就把执行代次删了，第二次点只能退化成普通形态，
+        // 网关要的恰好是会话权限管理那套字段，怎么点都过不去
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let (base_url, log) = spawn_mock(move |_, _| {
+            if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                // 第一次连响应都没回就把连接断了
+                (0, Vec::new(), Vec::new())
+            } else {
+                json_reply(200, "{\"resolved\":true}")
+            }
+        })
+        .await;
+
+        remember_approval_generation("run_retry", "ap_retry", 4);
+        let client = Client::new();
+        let node = profile(&base_url);
+        let first = respond_run_approval(&client, &node, "run_retry", Some("ap_retry"), "once").await;
+        assert!(first.is_err(), "{first:?}");
+        // 发失败了，执行代次还在
+        assert_eq!(peek_approval_generation("run_retry", "ap_retry"), Some(4));
+
+        assert_eq!(respond_run_approval(&client, &node, "run_retry", Some("ap_retry"), "once").await, Ok(()));
+        let scoped = json!({ "request_id": "ap_retry", "execution_generation": 4, "choice": "once" });
+        let seen = requests(&log);
+        assert_eq!(seen.len(), 2);
+        // 两次带的都是同一套字段和同一个执行代次
+        assert_eq!(body_json(&seen[0]), scoped);
+        assert_eq!(body_json(&seen[1]), scoped);
+        // 服务端收下之后才清
+        assert_eq!(peek_approval_generation("run_retry", "ap_retry"), None);
+    }
+
+    #[tokio::test]
+    async fn approval_generation_is_kept_when_the_server_rejects_the_answer() {
+        // 不是字段集的问题（比如这条审批已经被别处答复过）：执行代次留着，不影响之后重试
+        let (base_url, _) = spawn_mock(|_, _| {
+            json_reply(409, "{\"error\":{\"message\":\"Run has no pending approval\",\"code\":\"approval_not_pending\"}}")
+        })
+        .await;
+        remember_approval_generation("run_reject", "ap_reject", 6);
+        let result =
+            respond_run_approval(&Client::new(), &profile(&base_url), "run_reject", Some("ap_reject"), "once").await;
+        assert_eq!(result, Err("Hermes 返回 HTTP 409: Run has no pending approval".to_string()));
+        assert_eq!(peek_approval_generation("run_reject", "ap_reject"), Some(6));
+        clear_approval_generation("run_reject", "ap_reject");
     }
 
     #[tokio::test]

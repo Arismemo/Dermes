@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { ArrowUp, FileText, Folder, Square, X, Zap } from "lucide-react";
 import type { ComposerAttachment, SkillSummary } from "../types";
-import { fileToAttachment } from "../lib/attachments";
+import { fileToAttachment, filesFromClipboard, isSvgFile } from "../lib/attachments";
 import {
   SlashCommand,
   SkillToken,
@@ -19,6 +19,8 @@ const MAX_IMAGES = 6;
 export interface ComposerProps {
   centered: boolean;
   isStreaming: boolean;
+  /** 这会儿发不出去（比如正在读服务端会话的历史）。输入框照常可以打字，只是先不发送 */
+  sendBlocked?: boolean;
   /** 当前节点支持运行中插话时，生成期间输入的文字可以发给正在跑的任务 */
   canSteer: boolean;
   /** 服务端已安装的技能，敲 @ 时用来补全 */
@@ -51,6 +53,7 @@ function dirLabel(dir: string): string {
 export const Composer: React.FC<ComposerProps> = ({
   centered,
   isStreaming,
+  sendBlocked = false,
   canSteer,
   skills,
   workingDir,
@@ -152,7 +155,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const addFiles = async (files: File[]) => {
     let images = attachments.filter((item) => item.kind === "image").length;
     for (const file of files) {
-      if (file.type.startsWith("image/") && images >= MAX_IMAGES) {
+      // SVG 按文本带，不占图片的名额
+      if (
+        !isSvgFile(file) &&
+        file.type.startsWith("image/") &&
+        images >= MAX_IMAGES
+      ) {
         onNotify(`一次最多带 ${MAX_IMAGES} 张图片，多出来的没有带上：${file.name}`);
         continue;
       }
@@ -167,7 +175,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(e.clipboardData?.files ?? []);
+    const files = filesFromClipboard(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
     void addFiles(files);
@@ -219,19 +227,26 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const submit = () => {
     const trimmed = input.trim();
+    const command = trimmed ? parseSlashCommand(trimmed) : null;
+    if (command) {
+      runCommand(command);
+      setInput("");
+      setSkill(null);
+      return;
+    }
+    // 历史还没读回来：这会儿发出去，读回来的记录会把新消息盖掉。草稿和附件都留着，等一下再发
+    if (sendBlocked) {
+      if (trimmed || attachments.length > 0) {
+        onNotify("正在读取这段会话的历史，稍等一下再发送");
+      }
+      return;
+    }
     if (!trimmed) {
       // 只有附件、没写文字也可以直接发
       if (!isStreaming && attachments.length > 0) {
         onSend("看一下这些内容", attachments, null);
         setAttachments([]);
       }
-      return;
-    }
-    const command = parseSlashCommand(trimmed);
-    if (command) {
-      runCommand(command);
-      setInput("");
-      setSkill(null);
       return;
     }
     if (isStreaming) {

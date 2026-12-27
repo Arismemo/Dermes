@@ -32,12 +32,14 @@ pub struct AppState {
     active_streams: Mutex<HashMap<String, ActiveStreamEntry>>,
     /// 各节点最近一次健康检查探测到的能力位。发消息时先看这里，没查过才现探。
     capabilities: Mutex<HashMap<String, NodeCapabilities>>,
+    /// 从磁盘读最新的 `config.toml`。测试换成不碰真实配置的实现。
+    config_loader: Arc<dyn Fn() -> Result<AppConfig, String> + Send + Sync>,
 }
 
 /// 每次调用都从磁盘读最新的 `config.toml`。用户在外部改了密钥、隧道或新增节点，
 /// 切回窗口后的下一次调用就要生效，所以这里不再信任内存里的旧配置。
 async fn active_profile(state: &AppState) -> Result<ProfileConfig, String> {
-    let fresh = config::load_or_init_config()?;
+    let fresh = (state.config_loader)()?;
     let profile = fresh
         .profiles
         .iter()
@@ -309,16 +311,27 @@ async fn respond_approval(
     choice: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
-    if !matches!(choice.as_str(), "once" | "session" | "always" | "deny") {
+    submit_approval(&state, &run_id, approval_id.as_deref(), &choice).await
+}
+
+/// 回答一条挂起的审批。用户看着卡片想多久都可能，这期间 SSH 隧道也许已经断了：
+/// 取节点配置时顺手确认隧道还活着，断了就重连，再把审批结果发出去。
+async fn submit_approval(
+    state: &AppState,
+    run_id: &str,
+    approval_id: Option<&str>,
+    choice: &str,
+) -> Result<(), String> {
+    if !matches!(choice, "once" | "session" | "always" | "deny") {
         return Err(format!("无效的审批决定: {choice}"));
     }
-    let profile = active_profile(&state).await?;
+    let profile = tunneled_profile(state).await?;
     hermes::respond_run_approval(
         &state.http_client,
         &profile,
         run_id.trim(),
-        approval_id.as_deref(),
-        &choice,
+        approval_id,
+        choice,
     )
     .await
 }
@@ -362,6 +375,164 @@ pub(crate) mod test_support {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AppConfig, ProfileConfig};
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex as StdMutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// 临时目录，测试结束整个删掉
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("dermes-approval-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 假的 ssh：被拉起时往 `marker` 里记一行，然后一直睡着，占着隧道进程的位置。
+    /// 用绝对路径启动它，不会跑到系统真实的 ssh 上。
+    fn fake_ssh(dir: &TempDir, marker: &Path) -> PathBuf {
+        let script = dir.0.join("ssh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho started >> '{}'\nexec sleep 120\n", marker.display()),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(0o755);
+        }
+        std::fs::set_permissions(&script, perms).unwrap();
+        script
+    }
+
+    fn starts(marker: &Path) -> usize {
+        std::fs::read_to_string(marker).unwrap_or_default().lines().count()
+    }
+
+    /// 假 ssh 是异步起来的。端口本来就有人监听，`ensure_tunnel` 返回时脚本可能还没来得及记这一笔
+    async fn wait_for_starts(marker: &Path, expected: usize) {
+        for _ in 0..200 {
+            if starts(marker) >= expected {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(starts(marker), expected);
+    }
+
+    /// 假的 Hermes：端口上一直有人监听（隧道通了就是这个样子），收到请求回 200 并记下请求行
+    async fn spawn_hermes() -> (u16, Arc<StdMutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<StdMutex<Vec<String>>> = Arc::default();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    // 隧道就绪探测只连不发，这样的连接没有请求行
+                    if head.starts_with("POST") || head.starts_with("GET") {
+                        log.lock().unwrap().push(head);
+                    }
+                    let body = "{}";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn app_state(ssh_tunnel: Option<String>, base_url: &str, ssh_program: PathBuf) -> AppState {
+        let config = AppConfig {
+            active_profile: "remote".to_string(),
+            profiles: vec![ProfileConfig {
+                id: "remote".to_string(),
+                name: "Remote Workstation".to_string(),
+                base_url: base_url.to_string(),
+                api_key: "test-key".to_string(),
+                model: "hermes-agent".to_string(),
+                ssh_tunnel,
+                transport: None,
+            }],
+        };
+        AppState {
+            config: Mutex::new(config.clone()),
+            tunnel: Mutex::new(TunnelManager::with_ssh_program(ssh_program)),
+            http_client: new_http_client(),
+            active_streams: Mutex::new(HashMap::new()),
+            capabilities: Mutex::new(HashMap::new()),
+            config_loader: Arc::new(move || Ok(config.clone())),
+        }
+    }
+
+    #[tokio::test]
+    async fn approval_response_brings_a_dead_tunnel_back_before_sending() {
+        let (port, seen) = spawn_hermes().await;
+        let dir = TempDir::new("tunnel");
+        let marker = dir.0.join("started.log");
+        let base_url = format!("http://127.0.0.1:{port}");
+        let ssh_tunnel = format!("ssh -N -L {port}:127.0.0.1:8642 user@remote-host");
+        let state = app_state(Some(ssh_tunnel.clone()), &base_url, fake_ssh(&dir, &marker));
+
+        // 隧道本来是通的；用户盯着审批卡片想的那一会儿，它断了
+        state.tunnel.lock().await.ensure_tunnel("remote", Some(&ssh_tunnel), &base_url).await.unwrap();
+        wait_for_starts(&marker, 1).await;
+        state.tunnel.lock().await.stop().await;
+
+        submit_approval(&state, "run_abc", Some("ap_1"), "once").await.unwrap();
+
+        // 先把隧道重新拉起来，再把审批结果送出去
+        wait_for_starts(&marker, 2).await;
+        let heads = seen.lock().unwrap().clone();
+        assert!(heads.iter().any(|head| head.starts_with("POST /v1/runs/run_abc/approval ")), "{heads:?}");
+
+        state.tunnel.lock().await.stop().await;
+    }
+
+    #[tokio::test]
+    async fn approval_response_rejects_unknown_choices_without_touching_the_node() {
+        // 节点端口上没有人监听：真去确认隧道的话要等满探测窗口才报错，
+        // 而无效的决定不该走到那一步
+        let closed = crate::test_support::unique_port();
+        let base_url = format!("http://127.0.0.1:{closed}");
+        let dir = TempDir::new("choice");
+        let marker = dir.0.join("started.log");
+        let ssh_tunnel = format!("ssh -N -L {closed}:127.0.0.1:8642 user@remote-host");
+        let state = app_state(Some(ssh_tunnel), &base_url, fake_ssh(&dir, &marker));
+
+        let started = std::time::Instant::now();
+        for choice in ["forever", "", "ONCE"] {
+            let err = submit_approval(&state, "run_abc", Some("ap_1"), choice).await.unwrap_err();
+            assert_eq!(err, format!("无效的审批决定: {choice}"));
+        }
+        // 校验在前：没有去等隧道端口，也没有拉起隧道进程
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(!marker.exists());
+    }
+}
+
 fn new_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .tcp_keepalive(Duration::from_secs(30))
@@ -383,6 +554,7 @@ pub fn run() {
             http_client: new_http_client(),
             active_streams: Mutex::new(HashMap::new()),
             capabilities: Mutex::new(HashMap::new()),
+            config_loader: Arc::new(config::load_or_init_config),
         }))
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,

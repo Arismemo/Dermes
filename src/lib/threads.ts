@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatThread } from "../types.ts";
+import type { ChatMessage, ChatThread, PendingApproval } from "../types.ts";
 
 /** 会话键的前缀：同一对话的各轮在服务端归到同一个会话名下 */
 const SESSION_KEY_PREFIX = "dermes-";
@@ -108,13 +108,28 @@ export function historyTurnsOf(messages: ChatMessage[]): HistoryTurn[] {
   return turns;
 }
 
+/** 该会话是否已经在服务端成功跑完过至少一轮（含 Runs 模式的 runId 或 Responses 模式的 responseId） */
+export function hasCommittedServerTurn(thread: ChatThread): boolean {
+  if (thread.remoteSessionId || thread.lastResponseId) return true;
+  return thread.messages.some(
+    (m) =>
+      m.role === "assistant" &&
+      (m.status === "done" || m.status === "incomplete") &&
+      Boolean(m.runId || m.responseId)
+  );
+}
+
 /**
- * 这段对话既没有响应链、也没有服务端会话可以续接，上一轮的内容服务端一概不知道：
- * 从中间派生出来的本地分支是这样，第一轮没跑完就断掉的新对话也是这样。
- * 发下一句之前要把之前的对话当作历史一起带过去。
+ * 仅在以下两种情况才随请求附带 conversation_history：
+ * 1. 本地派生分支后的第一轮发言（thread.seedHistoryOnce === true）；
+ * 2. 新对话此前所有尝试均在中途报错/取消，服务端从未成功落库过任何一轮（!hasCommittedServerTurn(thread)）。
+ * 严禁在已成功建立服务端会话的后续轮次重复发送 conversation_history，否则会覆盖服务端隐藏的工具上下文！
  */
 export function needsHistorySeed(thread: ChatThread): boolean {
-  if (thread.remoteSessionId || thread.lastResponseId) return false;
+  if (thread.seedHistoryOnce) {
+    return historyTurnsOf(thread.messages).length > 0;
+  }
+  if (hasCommittedServerTurn(thread)) return false;
   return historyTurnsOf(thread.messages).length > 0;
 }
 
@@ -134,21 +149,131 @@ export function forkThreadAt(
   const cut = index >= 0 ? index + 1 : thread.messages.length;
   const atThreadEnd = cut === thread.messages.length;
   const anchor = index >= 0 ? thread.messages[index] : undefined;
+  const inheritedResponseId = atThreadEnd
+    ? thread.lastResponseId
+    : thread.remoteSessionId
+      ? null
+      : anchor?.responseId || null;
+
+  // 注意：本地刚 fork 出来时默认不继承原会话的 remoteSessionId（防止服务端不支持 /fork 时串台污染原对话）！
+  // 只有当 App.tsx 调用服务端 fork_session 成功拿到全新的 forkedSessionId 后，才填入 remoteSessionId 并关掉 seedHistoryOnce。
   return {
     id: newId,
     title: `${thread.title || "新对话"}（分支）`,
     profileId: thread.profileId,
     sessionKey: sessionKeyOf(newId),
-    remoteSessionId: atThreadEnd ? (thread.remoteSessionId ?? null) : null,
+    remoteSessionId: null,
+    seedHistoryOnce: !inheritedResponseId,
     workingDir: thread.workingDir ?? null,
     modelOverride: thread.modelOverride ?? null,
-    lastResponseId: atThreadEnd
-      ? thread.lastResponseId
-      : thread.remoteSessionId
-        ? null
-        : anchor?.responseId || null,
+    lastResponseId: inheritedResponseId,
     messages: thread.messages.slice(0, cut),
     updatedAt: now,
+  };
+}
+
+/**
+ * 服务端把原会话整份派生了一份：新对话接在派生出的会话上，不需要再补种历史。
+ * 只有拿到新的会话 id 才调用它。拿不到时分支不带原会话 id，靠 forkThreadAt 留下的补种标记接上上下文，
+ * 不然在分支里说的话会写进原会话。
+ */
+export function bindServerFork(
+  thread: ChatThread,
+  forkedSessionId: string
+): ChatThread {
+  return {
+    ...thread,
+    remoteSessionId: forkedSessionId,
+    seedHistoryOnce: false,
+    lastResponseId: null,
+  };
+}
+
+/**
+ * 这一轮里又来了一条需要审批的操作。还挂在消息上的上一条先归档进 approvalHistory，
+ * 同一轮先后出现过多张卡片时，每一条的处理结果都留在轨迹里，不会互相覆盖。
+ */
+export function withRequestedApproval(
+  message: ChatMessage,
+  approval: PendingApproval
+): ChatMessage {
+  const previous = message.pendingApproval;
+  if (!previous) return { ...message, pendingApproval: approval };
+  return {
+    ...message,
+    // 还没记下决定的（服务端自己跳过了这条审批、没发回执）按任务已结束收起，不能悄悄丢掉
+    approvalHistory: [
+      ...(message.approvalHistory || []),
+      previous.resolvedChoice ? previous : { ...previous, resolvedChoice: "ended" },
+    ],
+    pendingApproval: approval,
+  };
+}
+
+/** 轨迹里要列出的审批记录：已经归档的那些，加上当前这条已经有了结论的 */
+export function approvalRecordsOf(
+  approvalHistory: PendingApproval[] | undefined,
+  approval: PendingApproval | undefined
+): PendingApproval[] {
+  return [
+    ...(approvalHistory || []),
+    ...(approval?.resolvedChoice ? [approval] : []),
+  ].filter((record) => Boolean(record?.resolvedChoice));
+}
+
+/** 一轮收尾时后端给的那份结果 */
+export interface SettledTurn {
+  messageId: string;
+  responseId: string;
+  runId?: string | null;
+  sessionId?: string | null;
+  incomplete: boolean;
+  cancelled: boolean;
+}
+
+/**
+ * 一轮结束时对话上的变化。只有真正跑完的这一轮才提交续接点、关掉"首轮补种历史"：
+ * 中途取消或出错的那一轮在服务端没有落库，拿它的 id 续聊会报 400/404。
+ * 在 CLI 或别处被取消的那一轮按 cancelled 收尾，对话上什么都不改。
+ */
+export function settleTurn(thread: ChatThread, turn: SettledTurn): ChatThread {
+  const finishMessage = (
+    message: ChatMessage,
+    status: ChatMessage["status"],
+    unresolvedChoice: string
+  ): ChatMessage => ({
+    ...message,
+    responseId: turn.responseId || message.responseId,
+    runId: turn.runId || message.runId,
+    status,
+    errorMessage: undefined,
+    toolCalls: (message.toolCalls || []).map((call) =>
+      call.status === "running" ? { ...call, status: "done" as const } : call
+    ),
+    pendingApproval:
+      message.pendingApproval && !message.pendingApproval.resolvedChoice
+        ? { ...message.pendingApproval, resolvedChoice: unresolvedChoice }
+        : message.pendingApproval,
+  });
+  if (turn.cancelled) {
+    return {
+      ...thread,
+      messages: thread.messages.map((message) =>
+        message.id !== turn.messageId ? message : finishMessage(message, "cancelled", "cancelled")
+      ),
+    };
+  }
+  return {
+    ...thread,
+    // Runs 模式下排队中的任务要到这一刻才拿得到会话 id
+    remoteSessionId: turn.sessionId || thread.remoteSessionId || null,
+    seedHistoryOnce: false,
+    lastResponseId: turn.responseId || thread.lastResponseId,
+    messages: thread.messages.map((message) =>
+      message.id !== turn.messageId
+        ? message
+        : finishMessage(message, turn.incomplete ? "incomplete" : "done", "ended")
+    ),
   };
 }
 

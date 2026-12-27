@@ -19,7 +19,7 @@ const TEXT_EXTENSIONS = new Set([
   "py", "pyi", "rb", "php", "java", "kt", "kts", "swift", "m", "mm", "h", "c", "cc", "cpp", "hpp",
   "cs", "go", "rs", "scala", "dart", "lua", "pl", "r", "jl", "zig", "nim", "ex", "exs", "erl", "clj",
   "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
-  "html", "htm", "css", "scss", "less", "sass",
+  "html", "htm", "css", "scss", "less", "sass", "svg",
   "dockerfile", "makefile", "cmake", "gradle", "editorconfig", "gitignore", "npmrc", "prettierrc", "eslintrc",
 ]);
 
@@ -44,9 +44,36 @@ export function isSecretFile(file: File): boolean {
   return SECRET_EXTENSIONS.has(extensionOf(base)) || SECRET_NAMES.test(base);
 }
 
+/**
+ * SVG 按 XML 源码读，不当位图。
+ * 没写宽高的 SVG 解码出来是 0×0，缩不出能用的图；模型读源码也比看位图更准。
+ */
+export function isSvgFile(file: File): boolean {
+  return file.type === "image/svg+xml" || extensionOf(file.name) === "svg";
+}
+
 export function isTextFile(file: File): boolean {
   if (isSecretFile(file)) return false;
-  return file.type.startsWith("text/") || TEXT_EXTENSIONS.has(extensionOf(file.name));
+  return (
+    isSvgFile(file) ||
+    file.type.startsWith("text/") ||
+    TEXT_EXTENSIONS.has(extensionOf(file.name))
+  );
+}
+
+/**
+ * 粘贴板里的文件。富文本混着图片复制、或者从别的应用截图时，
+ * WebKit 常常不填 `files`，只在 `items` 里给：两处都要看，不然一部分图贴不进来。
+ */
+export function filesFromClipboard(
+  data: DataTransfer | null | undefined
+): File[] {
+  const direct = Array.from(data?.files ?? []);
+  if (direct.length > 0) return direct;
+  return Array.from(data?.items ?? [])
+    .filter((item) => item.kind === "file")
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null);
 }
 
 function readAsDataUrl(file: Blob): Promise<string> {
@@ -103,6 +130,10 @@ async function shrinkImage(file: File): Promise<string> {
   const decoded = await decodeImage(file);
   try {
     const { width, height } = decoded;
+    // 尺寸为 0 或不是有限数时缩不出图：0×0 会画出一块空白的 1×1，NaN 会把画布尺寸弄坏
+    if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height)) {
+      throw new Error("无效的图片尺寸");
+    }
     const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(width, height));
     const lossless = file.type === "image/png" || file.type === "image/gif";
     if (scale === 1 && lossless && file.size <= KEEP_ORIGINAL_BYTES) {
@@ -126,10 +157,10 @@ async function shrinkImage(file: File): Promise<string> {
 
 /**
  * 把贴进来或拖进来的文件变成输入框里的一条附件。
- * 图片压成缩略图；代码和文本读成文字；其余的说明为什么不收。
+ * 图片压成缩略图；代码和文本（SVG 也算）读成文字；其余的说明为什么不收。
  */
 export async function fileToAttachment(file: File): Promise<IngestOutcome> {
-  if (file.type.startsWith("image/")) {
+  if (!isSvgFile(file) && file.type.startsWith("image/")) {
     if (file.size > MAX_IMAGE_BYTES) {
       return { skipped: `图片超过 8MB，没有带上：${file.name}` };
     }
