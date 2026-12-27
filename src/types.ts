@@ -21,6 +21,7 @@ export interface NodeCapabilities {
 }
 
 export interface ConnectionStatus {
+  readonly activeTransport?: "gateway" | "api";
   ok: boolean;
   latencyMs: number | null;
   activeModel: string;
@@ -137,6 +138,7 @@ export interface ComposerAttachment {
 }
 
 export interface PendingApproval {
+  requestId?: string;
   runId: string;
   approvalId: string;
   toolName: string;

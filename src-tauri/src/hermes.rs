@@ -251,9 +251,10 @@ enum Transport {
 }
 
 fn transport_of(profile: &ProfileConfig) -> Transport {
-    match profile.transport.as_deref().map(str::trim) {
-        Some("runs") => Transport::Runs,
-        Some("responses") => Transport::Responses,
+    use crate::transport::TransportMode;
+    match profile.transport_mode() {
+        TransportMode::Runs => Transport::Runs,
+        TransportMode::Responses => Transport::Responses,
         _ => Transport::Auto,
     }
 }
@@ -438,6 +439,9 @@ async fn execute_agent_turn_with(
         .is_some_and(|id| !id.is_empty());
 
     // 只能在 POST 前选端点。即使 404/405 也不能用另一条路重发。
+    if chained && transport_of(&profile) == Transport::Runs {
+        return Err("当前会话仍在 Responses 链上，无法用锁定的 Runs 端点续聊，请新建会话或切回 API 自动选择".to_string().into());
+    }
     if prefer_runs && !chained {
         stream_via_runs_api(&client, &profile, &payload, &run_id_slot, emit).await
     } else {

@@ -1,0 +1,673 @@
+//! 仅在首次连接或探活时决议引擎。每轮持有自己的连接快照，控制操作不再查配置。
+use crate::bots::{self, BotsWorkspaceState};
+use crate::config::ProfileConfig;
+use crate::hermes::{self, ApiFailure, NodeCapabilities, SendMessagePayload, StreamEvent};
+use crate::management::{
+    self, CronJobItem, EffortOptions, RemoteMessageItem, SessionPage, SessionsPageResult,
+    WorkspaceCatalog,
+};
+use crate::AppState;
+use serde::Serialize;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tokio::sync::Mutex;
+
+const UNAVAILABLE: &str = "当前版本尚未启用原生网关，未向 API 转发请求";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransportMode {
+    Auto,
+    Gateway,
+    Api,
+    Runs,
+    Responses,
+}
+
+impl ProfileConfig {
+    pub fn transport_mode(&self) -> TransportMode {
+        match self
+            .transport
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "gateway" | "native_ws" | "ws" => TransportMode::Gateway,
+            "api" => TransportMode::Api,
+            "runs" => TransportMode::Runs,
+            "responses" => TransportMode::Responses,
+            _ => TransportMode::Auto,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResolvedEngine {
+    Gateway,
+    Api,
+}
+
+/// IPC 在原 HTTP 状态上增加诊断字段，未能建立连接时不宣称有活跃引擎。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionStatus {
+    #[serde(flatten)]
+    status: hermes::ConnectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_transport: Option<ResolvedEngine>,
+}
+
+#[derive(Clone)]
+struct Resolution {
+    engine: ResolvedEngine,
+    capabilities: Arc<std::sync::OnceLock<NodeCapabilities>>,
+}
+
+pub struct NodeRoute {
+    profile: ProfileConfig,
+    resolution: Mutex<Option<Result<Resolution, String>>>,
+}
+
+// M5 在这里接入无损握手。Ok(false) 仅表示未部署或不支持，拒绝/错配必须 Err。
+async fn probe_gateway(_profile: &ProfileConfig) -> Result<bool, String> {
+    Ok(false)
+}
+
+impl NodeRoute {
+    pub fn matches(&self, p: &ProfileConfig) -> bool {
+        &self.profile == p
+    }
+
+    async fn resolve<F: std::future::Future<Output = Result<bool, String>>>(
+        &self,
+        refresh: bool,
+        probe: F,
+    ) -> Result<Resolution, String> {
+        // 只串行同一节点的握手，配置变更后旧探针只能写回旧槽。
+        let mut cached = self.resolution.lock().await;
+        if !refresh {
+            if let Some(route) = cached.as_ref() {
+                return route.clone();
+            }
+        }
+        *cached = None;
+        let p = &self.profile;
+        let engine = match p.transport_mode() {
+            TransportMode::Gateway => ResolvedEngine::Gateway,
+            TransportMode::Auto
+                if bots::is_direct_local_profile(p)
+                    || p.ssh_tunnel
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                match probe.await {
+                    Ok(true) => ResolvedEngine::Gateway,
+                    Ok(false) => ResolvedEngine::Api,
+                    Err(reason) => {
+                        *cached = Some(Err(reason.clone()));
+                        return Err(reason);
+                    }
+                }
+            }
+            _ => ResolvedEngine::Api,
+        };
+        let route = Resolution {
+            engine,
+            capabilities: Default::default(),
+        };
+        *cached = Some(Ok(route.clone()));
+        Ok(route)
+    }
+}
+
+pub struct TransportRouter<'a>(pub &'a AppState);
+
+impl TransportRouter<'_> {
+    async fn node(&self, profile: &ProfileConfig) -> Arc<NodeRoute> {
+        let mut nodes = self.0.capabilities.lock().await;
+        if let Some(node) = nodes.get(&profile.id).filter(|node| node.matches(profile)) {
+            return node.clone();
+        }
+        let node = Arc::new(NodeRoute {
+            profile: profile.clone(),
+            resolution: Mutex::new(None),
+        });
+        nodes.insert(profile.id.clone(), node.clone());
+        node
+    }
+
+    async fn connect(
+        &self,
+        node: &NodeRoute,
+        bot: &str,
+        refresh: bool,
+    ) -> Result<BackendTransport, String> {
+        let p = &node.profile;
+        let route = node.resolve(refresh, probe_gateway(p)).await?;
+        match route.engine {
+            ResolvedEngine::Gateway => Err(UNAVAILABLE.into()),
+            ResolvedEngine::Api => {
+                let profile = bots::scoped_profile_for_bot(p, Some(bot))?;
+                let lease = self.0.tunnel.lock().await.acquire(p).await?;
+                Ok(BackendTransport::Api(ApiServerTransport {
+                    client: self.0.http_client.clone(),
+                    profile,
+                    bot: bot.into(),
+                    capabilities: route.capabilities,
+                    _lease: lease,
+                }))
+            }
+        }
+    }
+
+    pub async fn backend(
+        &self,
+        profile: &ProfileConfig,
+        bot_id: Option<&str>,
+    ) -> Result<BackendTransport, String> {
+        let bot = bots::validate_bot_id(bot_id.unwrap_or("default"))?;
+        let node = self.node(profile).await;
+        self.connect(&node, &bot, false).await
+    }
+
+    pub async fn health(&self, profile: &ProfileConfig) -> ConnectionStatus {
+        let node = self.node(profile).await;
+        let status = match self.connect(&node, "default", true).await {
+            Ok(BackendTransport::Api(api)) => {
+                let status = hermes::check_node_health(&api.client, &api.profile).await;
+                // 旧探活晚到也只能写回它自己的握手快照。
+                if status.ok {
+                    let _ = api.capabilities.set(status.capabilities.clone());
+                }
+                status
+            }
+            Err(error) => hermes::ConnectionStatus {
+                ok: false,
+                latency_ms: None,
+                active_model: profile.model.clone(),
+                error: Some(error),
+                capabilities: NodeCapabilities::default(),
+            },
+        };
+        ConnectionStatus {
+            active_transport: status.ok.then_some(ResolvedEngine::Api),
+            status,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ApiServerTransport {
+    client: reqwest::Client,
+    profile: ProfileConfig,
+    bot: String,
+    capabilities: Arc<std::sync::OnceLock<NodeCapabilities>>,
+    _lease: crate::tunnel::TunnelLease,
+}
+
+/// 只有实际可用的实现才能构造句柄。原生分支在 connect 中拒绝，M5/M6 再扩展此枚举。
+#[derive(Clone)]
+pub enum BackendTransport {
+    Api(ApiServerTransport),
+}
+
+impl BackendTransport {
+    #[cfg(test)]
+    pub fn profile(&self) -> &ProfileConfig {
+        match self {
+            Self::Api(api) => &api.profile,
+        }
+    }
+
+    pub async fn execute(
+        &self,
+        payload: SendMessagePayload,
+        run: Arc<Mutex<Option<String>>>,
+        channel: Channel<StreamEvent>,
+    ) -> Result<(), ApiFailure> {
+        match self {
+            Self::Api(api) => {
+                if payload.bot_id.as_deref().unwrap_or("default").trim() != api.bot {
+                    return Err("消息与连接的分身不匹配".to_string().into());
+                }
+                let caps = match api.capabilities.get() {
+                    Some(caps) => caps.clone(),
+                    None => hermes::probe_capabilities(&api.client, &api.profile).await,
+                };
+                hermes::execute_agent_turn(
+                    api.client.clone(),
+                    api.profile.clone(),
+                    caps,
+                    payload,
+                    run,
+                    channel,
+                )
+                .await
+            }
+        }
+    }
+
+    pub async fn stop(&self, run: &str) -> Result<(), String> {
+        match self {
+            Self::Api(a) => hermes::stop_run(&a.client, &a.profile, run).await,
+        }
+    }
+
+    pub async fn steer(&self, run: &str, text: &str) -> Result<(), ApiFailure> {
+        match self {
+            Self::Api(a) => hermes::steer_run(&a.client, &a.profile, run, text).await,
+        }
+    }
+
+    pub async fn approve(
+        &self,
+        state: &AppState,
+        run: &str,
+        id: Option<&str>,
+        choice: &str,
+    ) -> Result<(), String> {
+        match self {
+            Self::Api(a) => {
+                let _lease = state.tunnel.lock().await.acquire(&a.profile).await?;
+                hermes::respond_run_approval(&a.client, &a.profile, run, id, choice).await
+            }
+        }
+    }
+
+    pub async fn catalog(&self, sessions: bool) -> WorkspaceCatalog {
+        match self {
+            Self::Api(a) => management::fetch_catalog(&a.client, &a.profile, sessions).await,
+        }
+    }
+
+    pub async fn efforts(
+        &self,
+        model: Option<&str>,
+        provider: Option<&str>,
+    ) -> Result<EffortOptions, String> {
+        match self {
+            Self::Api(a) => management::fetch_efforts(&a.client, &a.profile, model, provider).await,
+        }
+    }
+
+    pub async fn sessions(&self, limit: u32, offset: u32) -> SessionsPageResult {
+        match self {
+            Self::Api(a) => {
+                management::fetch_sessions_page(&a.client, &a.profile, Some(&a.bot), limit, offset)
+                    .await
+            }
+        }
+    }
+
+    pub async fn page(&self, offset: u64) -> Result<SessionPage, String> {
+        match self {
+            Self::Api(a) => management::session_page(&a.client, &a.profile, offset).await,
+        }
+    }
+
+    pub async fn create(&self) -> Result<String, String> {
+        match self {
+            Self::Api(a) => management::create_session(&a.client, &a.profile).await,
+        }
+    }
+
+    pub async fn messages(&self, id: &str) -> Result<Vec<RemoteMessageItem>, String> {
+        match self {
+            Self::Api(a) => management::fetch_session_messages(&a.client, &a.profile, id).await,
+        }
+    }
+
+    pub async fn fork(&self, id: &str, title: Option<&str>) -> Result<Option<String>, String> {
+        match self {
+            Self::Api(a) => management::fork_session(&a.client, &a.profile, id, title).await,
+        }
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<(), String> {
+        match self {
+            Self::Api(a) => management::delete_remote_session(&a.client, &a.profile, id).await,
+        }
+    }
+
+    pub async fn jobs(&self) -> Result<Vec<CronJobItem>, String> {
+        match self {
+            Self::Api(a) => management::list_cron_jobs(&a.client, &a.profile).await,
+        }
+    }
+
+    pub async fn create_job(
+        &self,
+        name: String,
+        schedule: String,
+        prompt: String,
+    ) -> Result<(), String> {
+        match self {
+            Self::Api(a) => {
+                management::create_cron_job(&a.client, &a.profile, name, schedule, prompt).await
+            }
+        }
+    }
+
+    pub async fn control_job(&self, id: &str, action: &str) -> Result<(), String> {
+        match self {
+            Self::Api(a) => management::control_cron_job(&a.client, &a.profile, id, action).await,
+        }
+    }
+
+    pub async fn bots(&self, excluded: &[String]) -> BotsWorkspaceState {
+        match self {
+            Self::Api(a) => bots::list_bots_workspace(excluded, &a.client, &a.profile).await,
+        }
+    }
+
+    pub async fn ensure_chat(&self) -> Result<String, String> {
+        match self {
+            Self::Api(a) => management::ensure_bot_chat(&a.client, &a.profile, Some(&a.bot)).await,
+        }
+    }
+
+    pub async fn wait_until_served(&self, bot: &str) {
+        match self {
+            Self::Api(a) => {
+                bots::wait_until_served(&a.client, &a.profile, bot, Duration::from_secs(6)).await
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::AppConfig, tunnel::TunnelManager};
+    use serde_json::json;
+    use std::collections::HashMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn profile(mode: &str) -> ProfileConfig {
+        ProfileConfig {
+            id: "one".into(),
+            name: "One".into(),
+            base_url: "http://127.0.0.1:8642".into(),
+            api_key: "node-test".into(),
+            bot_keys: [("coder".into(), "bot-test".into())].into(),
+            model: "test".into(),
+            ssh_tunnel: None,
+            transport: Some(mode.into()),
+        }
+    }
+
+    fn state() -> AppState {
+        AppState {
+            config: Mutex::new(AppConfig {
+                active_profile: String::new(),
+                profiles: vec![],
+            }),
+            config_loader: Arc::new(|| Err("不允许重读配置".into())),
+            active_streams: Mutex::new(HashMap::new()),
+            capabilities: Mutex::new(HashMap::new()),
+            http_client: crate::new_http_client(),
+            tunnel: Mutex::new(TunnelManager::with_ssh_program("/nonexistent/mock-ssh")),
+        }
+    }
+
+    async fn forbidden() -> Result<bool, String> {
+        panic!("不应探测网关")
+    }
+
+    #[tokio::test]
+    async fn explicit_modes_and_http_only_nodes_skip_probe() {
+        let state = state();
+        let router = TransportRouter(&state);
+        for mode in ["api", " RUNS ", "Responses", "gateway", "ws", "native_ws"] {
+            let node = router.node(&profile(mode)).await;
+            let expected = if matches!(mode, "gateway" | "ws" | "native_ws") {
+                ResolvedEngine::Gateway
+            } else {
+                ResolvedEngine::Api
+            };
+            assert_eq!(
+                node.resolve(true, forbidden()).await.unwrap().engine,
+                expected
+            );
+        }
+        let mut p = profile("auto");
+        p.base_url = "https://remote.invalid".into();
+        assert_eq!(
+            router
+                .node(&p)
+                .await
+                .resolve(false, forbidden())
+                .await
+                .unwrap()
+                .engine,
+            ResolvedEngine::Api
+        );
+        p.ssh_tunnel = Some("ssh mock".into());
+        assert_eq!(
+            router
+                .node(&p)
+                .await
+                .resolve(false, async { Ok(true) })
+                .await
+                .unwrap()
+                .engine,
+            ResolvedEngine::Gateway
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_auto_is_single_flight_and_only_health_reconsiders() {
+        let state = state();
+        let router = TransportRouter(&state);
+        let mut p = profile("auto");
+        p.transport = None;
+        let node = router.node(&p).await;
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let probe = || async {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            Ok(true)
+        };
+        let (a, b) = tokio::join!(node.resolve(false, probe()), node.resolve(false, probe()));
+        assert_eq!(a.unwrap().engine, ResolvedEngine::Gateway);
+        assert_eq!(b.unwrap().engine, ResolvedEngine::Gateway);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(matches!(router.backend(&p,None).await,Err(e) if e == UNAVAILABLE));
+        assert_eq!(
+            node.resolve(true, async { Ok(false) })
+                .await
+                .unwrap()
+                .engine,
+            ResolvedEngine::Api
+        );
+        assert_eq!(
+            node.resolve(false, forbidden()).await.unwrap().engine,
+            ResolvedEngine::Api
+        );
+        assert!(node
+            .resolve(true, async { Err("拒绝票据".into()) })
+            .await
+            .is_err());
+        assert!(node.resolve(false, forbidden()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn config_replacement_isolates_late_results_and_credentials() {
+        let state = state();
+        let router = TransportRouter(&state);
+        let mut p = profile("auto");
+        let old = router.node(&p).await;
+        let mut other = p.clone();
+        other.id = "other".into();
+        assert!(!Arc::ptr_eq(&old, &router.node(&other).await));
+        assert!(Arc::ptr_eq(&old, &router.node(&p).await));
+        p.api_key = "rotated".into();
+        let fresh = router.node(&p).await;
+        assert!(!Arc::ptr_eq(&old, &fresh));
+        old.resolve(false, async { Ok(true) }).await.unwrap();
+        assert_eq!(
+            fresh
+                .resolve(false, async { Ok(false) })
+                .await
+                .unwrap()
+                .engine,
+            ResolvedEngine::Api
+        );
+        p.base_url.push_str("/proxy");
+        assert!(!Arc::ptr_eq(&fresh, &router.node(&p).await));
+        p.transport = Some("gateway".into());
+        assert!(router.backend(&p, None).await.is_err());
+    }
+
+    async fn mock(mode: &str) -> (ProfileConfig, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut p = profile(mode);
+        p.base_url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut bytes = [0u8; 8192];
+                let n = stream.read(&mut bytes).await.unwrap();
+                let head = String::from_utf8_lossy(&bytes[..n]).to_string();
+                let status = if head.starts_with("POST ")
+                    && (head.contains("/v1/runs HTTP") || head.contains("/v1/responses HTTP"))
+                {
+                    "409 Conflict"
+                } else {
+                    "200 OK"
+                };
+                log.lock().await.push(head);
+                let body = r#"{"accepted":true,"features":{"runs":true},"error":{"code":"unknown_execution"}}"#;
+                let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await;
+            }
+        });
+        (p, seen)
+    }
+
+    #[tokio::test]
+    async fn native_stub_never_claims_health_or_contacts_api() {
+        let state = state();
+        let router = TransportRouter(&state);
+        let (mut p, log) = mock("gateway").await;
+        let status = serde_json::to_value(router.health(&p).await).unwrap();
+        assert_eq!(status["ok"], false);
+        assert_eq!(status["error"], UNAVAILABLE);
+        assert!(status.get("activeTransport").is_none());
+        assert!(router.backend(&p, Some("coder")).await.is_err());
+        assert!(log.lock().await.is_empty());
+        p.transport = Some("auto".into());
+        let status = serde_json::to_value(router.health(&p).await).unwrap();
+        assert_eq!(status["activeTransport"], "api");
+        assert_eq!(status["capabilities"]["supportsRuns"], true);
+    }
+
+    #[tokio::test]
+    async fn submitted_turn_never_replays_and_runs_cannot_switch_to_responses() {
+        let state = state();
+        let router = TransportRouter(&state);
+        for (mode, path) in [
+            ("auto", "runs"),
+            ("api", "runs"),
+            ("RUNS", "runs"),
+            ("Responses", "responses"),
+        ] {
+            let (p, log) = mock(mode).await;
+            let backend = router.backend(&p, Some("coder")).await.unwrap();
+            let payload: SendMessagePayload = serde_json::from_value(json!({
+                "requestId":"req_mock","sessionKey":"s","botId":"coder","prompt":"test"
+            }))
+            .unwrap();
+            let run = Arc::new(Mutex::new(None));
+            let err = backend
+                .execute(payload.clone(), run.clone(), Channel::new(|_| Ok(())))
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, Some(409));
+            if mode == "RUNS" {
+                let mut chained = payload;
+                chained.previous_response_id = Some("resp_1".into());
+                assert!(backend
+                    .execute(chained, run, Channel::new(|_| Ok(())))
+                    .await
+                    .is_err());
+            }
+            let log = log.lock().await;
+            let posts: Vec<_> = log.iter().filter(|h| h.starts_with("POST ")).collect();
+            assert_eq!(posts.len(), 1);
+            assert!(posts[0].starts_with(&format!("POST /p/coder/v1/{path} ")));
+        }
+    }
+
+    #[tokio::test]
+    async fn active_controls_keep_original_bot_key_and_endpoint_across_switch() {
+        let state = state();
+        let router = TransportRouter(&state);
+        let (p, log) = mock("api").await;
+        let route = router.backend(&p, Some("coder")).await.unwrap();
+        let task = tokio::spawn(std::future::pending::<()>());
+        state.active_streams.lock().await.insert(
+            "req_1".into(),
+            crate::ActiveStreamEntry {
+                abort_handle: task.abort_handle(),
+                run_id: Arc::new(Mutex::new(Some("run_1".into()))),
+                backend: Arc::new(tokio::sync::OnceCell::new_with(Some(route))),
+            },
+        );
+        let (next, other) = mock("gateway").await;
+        assert!(router.backend(&next, None).await.is_err());
+        assert!(crate::active_turn(&state, "old").await.is_err());
+        let (route, run) = crate::active_turn(&state, "req_1").await.unwrap();
+        assert_eq!(run, "run_1");
+        task.abort();
+        route.steer(&run, "test").await.unwrap();
+        route
+            .approve(&state, "run_1", Some("ap_1"), "once")
+            .await
+            .unwrap();
+        route.stop("run_1").await.unwrap();
+        let log = log.lock().await;
+        assert_eq!(log.len(), 3);
+        for (request, action) in log.iter().zip(["steer", "approval", "stop"]) {
+            assert!(request.starts_with(&format!("POST /p/coder/v1/runs/run_1/{action} ")));
+            assert!(request
+                .to_lowercase()
+                .contains("authorization: bearer bot-test"));
+        }
+        assert!(other.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stale_health_cannot_overwrite_the_next_handshake() {
+        let state = state();
+        let router = TransportRouter(&state);
+        let p = profile("auto");
+        let node = router.node(&p).await;
+        let old = node.resolve(true, async { Ok(false) }).await.unwrap();
+        let new = node.resolve(true, async { Ok(false) }).await.unwrap();
+        new.capabilities.set(NodeCapabilities::default()).unwrap();
+        old.capabilities
+            .set(NodeCapabilities {
+                supports_runs: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let current = node.resolve(false, forbidden()).await.unwrap();
+        assert!(!current.capabilities.get().unwrap().supports_runs);
+    }
+
+    #[tokio::test]
+    async fn live_turn_blocks_rebinding_the_same_port_to_ssh() {
+        let state = state();
+        let router = TransportRouter(&state);
+        let mut p = profile("api");
+        let route = router.backend(&p, None).await.unwrap();
+        p.ssh_tunnel = Some("ssh mock".into());
+        assert!(matches!(router.backend(&p,None).await, Err(e) if e.contains("已有请求")));
+        drop(route);
+        assert!(matches!(router.backend(&p,None).await, Err(e) if e.contains("无法启动 SSH")));
+    }
+}

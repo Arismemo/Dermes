@@ -23,7 +23,12 @@ const SSH_STABILITY_ARGS: [&str; 8] = [
     "BatchMode=yes",
 ];
 
+type TunnelTarget = (String, String, (String, u16));
+pub type TunnelLease = std::sync::Arc<()>;
+
 pub struct TunnelManager {
+    target: Option<TunnelTarget>,
+    lease: TunnelLease,
     current_profile_id: Option<String>,
     child: Option<Child>,
     /// ssh 可执行文件。默认只给名字，交给子进程的 PATH 查找。
@@ -40,6 +45,8 @@ impl TunnelManager {
     pub fn new() -> Self {
         Self {
             current_profile_id: None,
+            target: None,
+            lease: Default::default(),
             child: None,
             ssh_program: PathBuf::from("ssh"),
         }
@@ -60,6 +67,38 @@ impl TunnelManager {
             let _ = child.wait().await;
         }
         self.current_profile_id = None;
+    }
+
+    /// 活跃流及其控制请求共享租约，避免另一节点在同一转发端口接收旧轮次的请求。
+    pub async fn acquire(
+        &mut self,
+        profile: &crate::config::ProfileConfig,
+    ) -> Result<TunnelLease, String> {
+        let cmd = profile.ssh_tunnel.as_deref().unwrap_or_default().trim();
+        let target = (
+            profile.id.clone(),
+            cmd.to_owned(),
+            local_endpoint(&profile.base_url),
+        );
+        if self.target.as_ref() != Some(&target) {
+            if std::sync::Arc::strong_count(&self.lease) > 1 {
+                // 直连不占用 SSH，且不应清理正在使用的转发进程。
+                if cmd.is_empty()
+                    && self
+                        .target
+                        .as_ref()
+                        .is_some_and(|(_, old, addr)| old.is_empty() || addr.1 != target.2 .1)
+                {
+                    return Ok(self.lease.clone());
+                }
+                return Err("已有请求正在使用当前连接，请在结束后切换 SSH 隧道".into());
+            }
+            self.stop().await;
+            self.target = Some(target);
+        }
+        self.ensure_tunnel(&profile.id, Some(cmd), &profile.base_url)
+            .await?;
+        Ok(self.lease.clone())
     }
 
     /// 确保 `profile_id` 对应的隧道在跑；没有配置 `ssh_cmd_opt` 的节点直连，顺手收掉旧隧道。
