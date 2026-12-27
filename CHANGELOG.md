@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### 0.5.0
+
+- Added native Hermes 1.1.1 Gateway over local or SSH CLI tickets, authorized DESK/TUI continuation, approvals, steering, cancellation by admission, explicit unknown-turn recovery and receipt-checked compression via `session.mutate`. Remote forks, remote deletion and jobs remain API features.
+- Set `transport` per profile to `auto` (default), `gateway`, `api`, `runs` or `responses`. Auto can choose API during discovery when Gateway is absent. Authentication failures and in-flight errors never trigger cross-engine replay.
+- To roll back, configure the API endpoint, `api_key` and optional `[profiles.bot_keys]`, set `transport = "api"`, save and refocus the window. Check `⌘K` for the engine. Active turns retain their connection and local drafts and history stay in place. Dermes no longer reads bot keys from Hermes `.env` files.
+- Separated bot navigation from send targets and isolated drafts by node, bot and thread. Added paged history, confirmed read-only continuation, provider-aware model selection and reasoning effort. Restored rejected steer text and recovered missing SSE suffixes from complete output.
+
 ## [0.4.0] - 2026-12-27
 
 Adds Bot Mode: the Hermes profiles of a node appear as expert bots. The nine defects from the v0.3 review, planned as 0.3.1, are part of this release; there is no separate 0.3.1 release.

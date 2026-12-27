@@ -26,6 +26,9 @@ import { parseSlashCommand } from "../lib/composerInput";
 import { botAccentHex, showBotRoster } from "../lib/bots";
 import { takeMatching } from "../lib/search";
 
+// 静态渲染没有 DOM。WebView 中仍在绘制前同步焦点和滚动位置。
+const usePaletteLayoutEffect = typeof window === "undefined" ? useEffect : React.useLayoutEffect;
+
 interface CommandPaletteProps {
   open: boolean;
   effort?: ReturnType<typeof import("../lib/useEffort").useEffort>;
@@ -116,7 +119,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const keyboard = useRef(true);
 
   // 在可输入之前重置上次搜索，避免快速重开时覆盖用户刚输入的跳转目标。
-  React.useLayoutEffect(() => {
+  usePaletteLayoutEffect(() => {
     if (!open) return;
     setQuery(initialQuery);
     setMode("root");
@@ -431,7 +434,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onClose,
   ]);
 
-  React.useLayoutEffect(() => {
+  usePaletteLayoutEffect(() => {
     keyboard.current = true;
     setSelectedIndex(0);
     if (results.current) results.current.scrollTop = 0;
@@ -443,7 +446,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     : 0;
 
   // 仅滚动结果容器。鼠标停在原处时，滚动引起的 enter 事件不应抢走高亮。
-  React.useLayoutEffect(() => {
+  usePaletteLayoutEffect(() => {
     const list = results.current;
     const row = list?.children[activeIndex];
     if (!keyboard.current || !list || !row || !actions.length) return;

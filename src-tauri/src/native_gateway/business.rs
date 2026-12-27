@@ -56,6 +56,8 @@ impl From<RpcError> for ApiFailure {
                 };
                 let explanation = match reason.as_str() {
                     "session_read_only" => "此会话只读，不能在原会话提交",
+                    "storage_unavailable" => "网关无法访问会话存储，请在原节点核实",
+                    "not_found" => "网关未找到可访问的目标，请核实原分身和会话",
                     "permission_denied" => "没有权限执行此操作",
                     "unknown_execution" => "上次执行结果未知，请重新打开会话核实",
                     "session_busy" => "会话正在运行，请稍后操作",

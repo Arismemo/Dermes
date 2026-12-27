@@ -333,6 +333,7 @@ export const App: React.FC = () => {
   const [admitted, setAdmitted] = useState(false);
   // 流进行期间只保存关键状态，流结束立即写一次，其余时候空闲 400ms 防抖写
   const streamingRef = useRef(false);
+  const streamSupportsSteer = useRef(false);
   const streamJustEndedRef = useRef(false);
   const threadsRef = useRef(threads);
   // 正在跑的这一轮属于哪个请求、哪个对话。事件回调和全局快捷键只认这两位
@@ -636,7 +637,10 @@ export const App: React.FC = () => {
           const boot = await invoke<BootstrapState>("get_bootstrap_state");
           if (seq !== healthSeqRef.current) return;
           setProfiles(boot.profiles);
-          if (boot.activeProfileId !== navRef.current.activeProfileId) switchProfile(boot.activeProfileId);
+          if (boot.activeProfileId !== navRef.current.activeProfileId) {
+            if (streamingRef.current) return;
+            switchProfile(boot.activeProfileId);
+          }
         }
         const status = profileId
           ? await invoke<ConnectionStatus>("switch_profile", { profileId })
@@ -668,8 +672,8 @@ export const App: React.FC = () => {
   // 不动 checkingHealth，顶栏的错误胶囊不会在刷新期间闪一下。
   useEffect(() => {
     const onFocus = () => {
-      if (streamingRef.current) return;
-      refreshSessions();
+      // 活动轮次仍由原连接处理。刷新下一轮的通道，但不覆盖流中的历史。
+      if (!streamingRef.current) refreshSessions();
       void refreshHealth(true);
     };
     window.addEventListener("focus", onFocus);
@@ -1111,6 +1115,7 @@ export const App: React.FC = () => {
     streamingThreadIdRef.current = threadId;
     setActiveRequestId(requestId);
     setStreamingBotId(request.botId);
+    streamSupportsSteer.current = Boolean(connection?.capabilities?.supportsSteer);
     streamingRef.current = true;
     setAdmitted(false);
     let accepted = false;
@@ -1890,7 +1895,7 @@ export const App: React.FC = () => {
   // 节点上有两位以上分身时侧栏也值得打开：花名册在那里面
   const sidebarReachable = visibleThreads.length >= 2 || bots.length > 0;
   const canUnlockHistoryNav = narrow || sidebarReachable || sidebarPinned;
-  const canSteer = Boolean(connection?.capabilities?.supportsSteer);
+  const canSteer = streamSupportsSteer.current;
   const jobsAvailable = Boolean(connection?.capabilities?.supportsJobsApi);
   const draftKey = draftSlotKeyOf(nav);
   const draft = draftsBySlot[draftKey] ?? {

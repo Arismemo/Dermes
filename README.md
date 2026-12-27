@@ -32,30 +32,30 @@ The screenshots were taken against a mock API server; all content in them is syn
 ## Features
 
 - **One window, three stages.** Stage 0 is a centered input box and nothing else. Stage 1 begins with the first message: the input docks to the bottom, tool activity runs as a single live line, and once there are two conversations the sidebar entry appears (hover the left edge to peek, press `⌘B` to pin). Stage 2 keeps the rest out of sight until it is asked for: the command palette (`⌘K` or `/`) holds sessions, nodes, model, working directory, fork, and scheduled jobs, and the title bar shows a node switcher only with two or more profiles.
-- **Two transports, negotiated automatically.** On connect Dermes reads `GET /v1/capabilities`. Nodes that expose the Runs API are driven through `POST /v1/runs`; others fall back to `POST /v1/responses`, so older Hermes installations keep working.
+- **Two engines in v0.5.0.** Use the native Gateway locally or over SSH, or connect to an HTTP API server. Check the active engine at the bottom of `⌘K`.
 - **Inline approvals.** When Hermes wants to run a protected operation, an approval card slides in under the running answer, naming the tool and the command. Allow once, allow for this session, or deny, with the mouse or with `Y`, `S`, `N`.
 - **Steer and real stop.** While a task runs, the input box stays available: text you enter is sent as a steer message and injected at the next tool boundary. `Esc` asks the server to stop the run instead of only closing the stream.
 - **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer notes, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
 - **Attachments without buttons.** Paste a screenshot (`⌘V`) or drop images and text or code files onto the window. Thumbnails and file chips appear only while something is attached. Images go in as image data (up to 8 MB, downscaled when large) and text files up to 200 KB are inlined as context. Files that look like credentials (`.env`, `*.pem`, `*.key`) are skipped.
 - **Skills, working directory, and model per conversation.** `@` opens a completion list of the skills installed on the server. `/cwd <path>` binds the conversation to a working directory and `/model` overrides the model for that conversation only; each shows as a chip under the input that clears with one click.
 - **Expert bots (Bot Mode).** The Hermes profiles of a node appear as bots, each with its own `SOUL.md`, model, and memory. On a node with the default profile alone, nothing changes. From the second bot on, a compact roster sits at the top of the sidebar and the title bar shows which bot the conversation goes to.
-- **Permanent Bot Chat.** Click a bot in the roster to open its permanent conversation. It is bound to the server session titled "Bot Chat", which is the session Hermes gives the bot roster and the `message_agent` tool. `/new` and `/reset` in this conversation send `/compact` instead, so the context is compressed without starting over. `⌘N` opens a regular conversation under the same bot.
+- **Permanent Bot Chat.** Click a bot to open its main conversation. Use the bot pane to start a separate chat with it. `⌘N` always starts a chat with the node's default bot.
 - **Bots panel.** `/bots` opens the panel to create, edit, and delete bots: id, name, one-line description, model, and `SOUL.md`. These need a local gateway, because Dermes reads and writes the profile files under `~/.hermes`. It creates a bot with `hermes profile create <id> --clone-from default` and deletes it with `hermes profile delete <id>`. On other nodes the panel only lists what the node reports.
 - **`@` a bot.** With two or more bots, `@` lists the other bots above the skills, so a bot can be called into any conversation.
 - **Roundtable.** `/group` picks 2 to 4 bots to discuss one question. They speak one after another, for at most 2 rounds and 6 speeches in total. A bot with nothing to add answers `[PASS]` and leaves no bubble; a bot that mentions another bot with `@id` sends it back in the next round. `Esc` stops the whole discussion. On a node with one bot, `/group` opens the bots panel instead.
 - **Sessions across platforms.** The sidebar merges local conversations with sessions started elsewhere (CLI, Telegram, Slack, cron) and tags each with its source. Opening one loads its history, and Fork on an answer branches the conversation from that point.
-- **Scheduled jobs.** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs. With two or more bots, the panel gets a filter chip for each bot, and a job created under a bot is stored with that bot.
+- **Scheduled jobs (API only).** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs. With two or more bots, the panel gets a filter chip for each bot, and a job created under a bot is stored with that bot.
 - **Multiple nodes and SSH tunnels.** Profiles live in one TOML file, and a profile can open an SSH port forward before connecting. The node switcher appears only with two or more profiles; a status capsule appears only when the connection fails.
 
 ## How it works
 
 Dermes is a Tauri 2 app: a React interface rendered by the system WebKit view, with a Rust backend. The interface never calls Hermes itself. Every request and event stream goes through a Rust command, which keeps the API key out of the web view and needs no CORS configuration. The server stays the source of truth for the conversation context; Dermes only keeps a local copy of what was said.
 
-A bot is a Hermes profile under `~/.hermes/profiles/`. A request for a bot goes to `/p/<bot_id>/` on the same node, through the same SSH tunnel, and the gateway checks it against that profile's own `API_SERVER_KEY`. A bot created from Dermes gets the node's API key in its `.env` when it does not have one; a profile without a key, or with a different one, is refused by the gateway and Dermes reports it. If the gateway does not route a bot at all (`404`), Dermes reports that too and does not send the message to the default bot. On a local gateway, the bots panel can write `gateway.multiplex_profiles: true` into `~/.hermes/config.yaml`; the gateway has to be restarted to pick it up.
+Gateway uses a fresh, profile-scoped ticket from `hermes -p <bot> gateway attach --json` over the local CLI or SSH. Dermes checks the profile and instance before using `/api/ws`. Routine probes never start or recover a daemon. API requests for a secondary bot use `/p/<bot>/` and the node key unless you specify a bot key. Dermes never looks up keys in Hermes `.env` files. Authorization or routing errors stay with that bot. A failed submission is never replayed on a different engine or bot.
 
 Creating a bot copies the skills of the default profile, which takes a moment and uses as much disk space as those skills.
 
-Stop, steer, and approvals need the Runs API. On servers that do not provide it, `Esc` only closes the local stream and the task keeps running on the server, the input box is disabled until the task ends, and approvals are not available.
+Gateway and Runs support stop, steer and approvals. With Responses, Esc only closes the local stream. Gateway can resume authorized DESK/TUI sessions in place. Opening history may bind legacy records or refresh server policy. A missing route or unavailable store can still block access. For API read-only history, confirm to copy up to 20 completed exchanges (8,000 characters each) into a new local conversation and send manually. If execution is unknown, check the original session before unlocking or sending again. Gateway lacks remote fork, remote delete and scheduled jobs.
 
 ## Install
 
@@ -91,9 +91,11 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ## First-time setup
 
-### 1. Run a Hermes API server
+### 1. Choose a connection
 
-Dermes does not include an agent. It connects to the API server of a Hermes Agent installation, which listens on `http://127.0.0.1:8642` by default. Enable it and start the gateway as described in the upstream [API server documentation](https://hermesagent.com/docs/user-guide/features/api-server), and keep the API key at hand.
+Use `transport = "gateway"` for a running shared gateway with CLI access on this Mac or via SSH. The required `api_key` field may be empty here. For HTTP proxies, containers without a shell or older servers, choose `"api"` and configure the [API server](https://hermesagent.com/docs/user-guide/features/api-server) and key. API negotiates Runs or Responses. Set `"runs"` or `"responses"` to pin the endpoint.
+
+The default `"auto"` probes Gateway on loopback and SSH nodes. It selects API at connection time for HTTP-only hosts or when the CLI or gateway is absent. A rejected ticket or identity mismatch stops the connection. Explicit modes stay locked.
 
 Dermes is tested against Hermes Agent v1.1.1.
 
@@ -110,6 +112,10 @@ name = "Local Hermes"
 base_url = "http://127.0.0.1:8642"
 api_key = "<API key of your Hermes API server>"
 model = "hermes-agent"
+transport = "auto"
+
+[profiles.bot_keys]
+# coder = "<API_SERVER_KEY for coder>"
 ```
 
 The file stores the API key in plain text. Dermes writes it with `0600` permissions; keep it that way, especially if you edit the file yourself:
@@ -118,7 +124,7 @@ The file stores the API key in plain text. Dermes writes it with `0600` permissi
 chmod 600 ~/.config/dermes/config.toml
 ```
 
-Dermes re-reads the file whenever the window regains focus, so edits apply without a restart.
+**Rollback.** Change only the target profile’s `transport` to `"api"` above `[profiles.bot_keys]`, save, and return to Dermes. Confirm API in `⌘K`. This requires a working API endpoint and explicit credentials. Existing turns keep their original connection. Local history and drafts stay in place, with attachments held in memory until quit. Set `"auto"` or `"gateway"` to switch back. Connection time depends on the CLI and network.
 
 ### 3. Add a remote node (optional)
 
@@ -173,7 +179,7 @@ Commands typed into the palette:
 | `/bots` | Open the bots panel |
 | `/group` | Start a roundtable with 2 to 4 bots |
 | `/fork` | Branch the current conversation from its latest answer |
-| `/new`, `/reset` | Start a new conversation. In a bot's permanent Bot Chat they send `/compact` instead |
+| `/new`, `/reset`, `/compact` | The first two start a new chat outside Bot Chat. In Bot Chat all three request Gateway compression via `session.mutate` (`compress`). API reports it unavailable and sends no command text. |
 
 ## Build from source
 
@@ -205,7 +211,7 @@ codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.ap
 
 ## Documentation
 
-Design and implementation notes are in [`docs/`](docs): files `01` to `03` cover v0.2, files `04` to `06` cover v0.3, and files `07` and `08` cover v0.3.1 and v0.4. They are written in Chinese.
+Design and implementation notes are in [`docs/`](docs): files `01` to `03` cover v0.2, files `04` to `06` cover v0.3, and files `07` and `08` cover v0.3.1 and v0.4, and `09` to `11` cover v0.5. They are written in Chinese.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the development setup, the checks that CI runs, and the pull request flow. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
 
