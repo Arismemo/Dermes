@@ -15,6 +15,7 @@ import {
   botAccentHex,
   formatBotJobName,
   jobBotId,
+  jobStoresToFetch,
   parseJobBotTag,
   showBotRoster,
 } from "../lib/bots";
@@ -71,40 +72,39 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
 
   const showFilters = showBotRoster(bots);
 
+  // 换一位分身就去读它自己的任务表。上一位的列表先清掉，不留在那里充数
+  const chooseBotFilter = (next: BotFilter) => {
+    setConfirmDeleteId(null);
+    setBotFilter(next);
+    setJobs([]);
+    void loadJobs();
+  };
+
   const loadJobs = useCallback(async () => {
     setLoading(true);
     setError(null);
     const filter = botFilterRef.current;
     const currentBots = botsRef.current;
     try {
-      let list: CronJobItem[];
-      if (filter === "all") {
-        // “全部”是 default 的任务表加上每位分身自己的，合成一份。
-        // 某一位读不到（比如它没有自己的网关密钥）不影响其余的
-        const others = showBotRoster(currentBots)
-          ? currentBots.filter((bot) => !bot.isDefault)
-          : [];
-        const [own, ...rest] = await Promise.all([
-          invoke<CronJobItem[]>("fetch_jobs"),
-          ...others.map((bot) =>
-            invoke<CronJobItem[]>("fetch_jobs", { botId: bot.id }).catch(
-              () => [] as CronJobItem[]
-            )
-          ),
-        ]);
-        list = [
-          ...own,
-          ...rest.flatMap((items, index) =>
-            items.map((item) => ({ ...item, botId: others[index].id }))
-          ),
-        ];
-      } else if (filter === "default") {
-        list = await invoke<CronJobItem[]>("fetch_jobs");
-      } else {
-        list = (await invoke<CronJobItem[]>("fetch_jobs", { botId: filter })).map(
-          (item) => ({ ...item, botId: filter })
-        );
-      }
+      // 各张表一起读。合起来看的时候某一位读不到（比如它没有自己的网关密钥）不影响其余的；
+      // 只看一位时读不到就把原因报出来，不说成“名下没有任务”
+      const stores = jobStoresToFetch(filter, currentBots);
+      const merged = stores.length > 1;
+      const lists = await Promise.all(
+        stores.map((botId) =>
+          botId === null
+            ? invoke<CronJobItem[]>("fetch_jobs")
+            : invoke<CronJobItem[]>("fetch_jobs", { botId }).catch((err) => {
+                if (!merged) throw err;
+                return [] as CronJobItem[];
+              })
+        )
+      );
+      // 读回来的任务记着它是从谁的任务表里来的，暂停、删除时要回到那里去做
+      const list = lists.flatMap((items, index) => {
+        const botId = stores[index];
+        return botId ? items.map((item) => ({ ...item, botId })) : items;
+      });
       // 读取期间用户又换了过滤条件：这份结果已经过时，不留下
       if (botFilterRef.current !== filter) return;
       setJobs(list);
@@ -112,7 +112,8 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
       if (botFilterRef.current !== filter) return;
       setError(String(err));
     } finally {
-      setLoading(false);
+      // 更晚开始的那一次读取还在路上时，转圈要留给它
+      if (botFilterRef.current === filter) setLoading(false);
     }
   }, []);
 
@@ -250,7 +251,7 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
           <div className="flex items-center gap-1 px-4 py-2 overflow-x-auto border-b border-black/[0.06] dark:border-white/[0.08]">
             <button
               type="button"
-              onClick={() => setBotFilter("all")}
+              onClick={() => chooseBotFilter("all")}
               className={filterChip(botFilter === "all")}
             >
               全部
@@ -259,7 +260,7 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({
               <button
                 key={bot.id}
                 type="button"
-                onClick={() => setBotFilter(bot.id)}
+                onClick={() => chooseBotFilter(bot.id)}
                 title={`@${bot.id}`}
                 className={filterChip(botFilter === bot.id)}
               >

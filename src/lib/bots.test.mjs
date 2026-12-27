@@ -9,7 +9,7 @@ import {
   canonicalSessionKey,
   canonicalThreadId,
   ensureCanonicalBotThread,
-  filterJobsByBot,
+  jobStoresToFetch,
   formatBotJobName,
   initialRoundtableQueue,
   isRoundtablePass,
@@ -114,25 +114,18 @@ test("任务名里的 [bot:<id>] 前缀能读能写，读写往返一致", () =>
   assert.equal(parseJobBotTag(formatBotJobName("coder", long)).cleanName, long);
 });
 
-test("任务按归属它的分身过滤：合并时记下的归属优先，其次看名字里的前缀", () => {
-  const jobs = [
-    { id: "1", name: "每日巡检", schedule: "0 9 * * *", prompt: "x", paused: false },
-    { id: "2", name: "汇总", schedule: "0 8 * * *", prompt: "x", paused: false, botId: "reviewer" },
-    { id: "3", name: "[bot:writer] 周报", schedule: "0 9 * * 1", prompt: "x", paused: false, botId: "default" },
-    { id: "4", name: "[bot:coder] 审计", schedule: "0 9 * * 1", prompt: "x", paused: false },
-  ];
-  assert.equal(jobBotId(jobs[0]), "default");
-  assert.equal(jobBotId(jobs[1]), "reviewer");
-  // 任务在 default 的任务表里、名字却带着别的分身的标记：以它实际所在的表为准
-  assert.equal(jobBotId(jobs[2]), "default");
-  assert.equal(jobBotId(jobs[3]), "coder");
-
-  assert.deepEqual(filterJobsByBot(jobs, "all").map((j) => j.id), ["1", "2", "3", "4"]);
-  assert.deepEqual(filterJobsByBot(jobs, "").map((j) => j.id), ["1", "2", "3", "4"]);
-  assert.deepEqual(filterJobsByBot(jobs, "default").map((j) => j.id), ["1", "3"]);
-  assert.deepEqual(filterJobsByBot(jobs, "reviewer").map((j) => j.id), ["2"]);
-  assert.deepEqual(filterJobsByBot(jobs, "coder").map((j) => j.id), ["4"]);
-  assert.deepEqual(filterJobsByBot(jobs, "ghost"), []);
+test("定时任务面板按所选的分身决定读哪几张任务表", () => {
+  const roster = [bot("default"), bot("coder"), bot("reviewer")];
+  // “全部”：default 的加上每位具名分身自己的
+  assert.deepEqual(jobStoresToFetch("all", roster), [null, "coder", "reviewer"]);
+  // 只有一位分身时没有别位可读，也不多出一个空的 botId
+  assert.deepEqual(jobStoresToFetch("all", [bot("default")]), [null]);
+  assert.deepEqual(jobStoresToFetch("all", []), [null]);
+  // 选了谁就读谁那一张；default 的不带 botId，和以前一样
+  assert.deepEqual(jobStoresToFetch("default", roster), [null]);
+  assert.deepEqual(jobStoresToFetch("coder", roster), ["coder"]);
+  // 分身表还没取回来时选了具名分身，照样按代号去读
+  assert.deepEqual(jobStoresToFetch("reviewer", []), ["reviewer"]);
 });
 
 test("圆桌成员说“没补充”的几种写法都算跳过，有内容的发言不算", () => {

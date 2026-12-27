@@ -128,9 +128,19 @@ export function jobBotId(job: Pick<CronJobItem, "name" | "botId">): string {
   return job.botId || parseJobBotTag(job.name).botId || "default";
 }
 
-export function filterJobsByBot(jobs: CronJobItem[], botFilter: string): CronJobItem[] {
-  if (!botFilter || botFilter === "all") return jobs;
-  return jobs.filter((job) => jobBotId(job) === botFilter);
+/**
+ * 定时任务面板要读哪几张任务表。任务按分身各存各的：“全部”是 default 的加上每位具名分身自己的
+ * （节点上有多位分身时才去读别位），选了谁就读谁那一张。null 表示 default 的。
+ */
+export function jobStoresToFetch(filter: string, bots: BotSummary[]): (string | null)[] {
+  if (!filter || filter === "all") {
+    const others = showBotRoster(bots)
+      ? bots.filter((bot) => !bot.isDefault).map((bot) => bot.id)
+      : [];
+    return [null, ...others];
+  }
+  if (filter === "default") return [null];
+  return [filter];
 }
 
 /** 判断圆桌成员的回复是否属于“无新观点静默跳过” */
