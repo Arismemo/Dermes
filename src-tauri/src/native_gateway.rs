@@ -1,6 +1,7 @@
 //! Hermes 1.1.1 原生网关。连接只能由该分身的一次性 attach 签发。
 //! 票据和 CLI 输出只在拨号期间存在，不参与日志、错误、池键或重连。
 mod business;
+pub(crate) mod context;
 pub(crate) mod rollback;
 mod routines;
 mod turn;
@@ -671,7 +672,7 @@ impl GatewayConnection {
             .call(
                 "client.capabilities",
                 json!({
-                    "server_requests":true, "client":{"name":"dermes","version":"0.5.0"}
+                    "server_requests":true, "client":{"name":"dermes","version":env!("CARGO_PKG_VERSION")}
                 }),
             )
             .await
@@ -1029,7 +1030,7 @@ JSON"#
             assert_eq!(caps["method"], "client.capabilities");
             assert_eq!(
                 caps["params"],
-                json!({"server_requests":true,"client":{"name":"dermes","version":"0.5.0"}})
+                json!({"server_requests":true,"client":{"name":"dermes","version":env!("CARGO_PKG_VERSION")}})
             );
             result(
                 &mut ws,

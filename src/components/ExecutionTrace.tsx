@@ -8,6 +8,7 @@ import { PendingApproval, TokenUsage, ToolCallItem } from "../types";
 import { approvalRecordsOf } from "../lib/threads";
 
 interface ExecutionTraceProps {
+  onOpenContext?: () => void;
   childScope?: ChildScope | null;
   subagents?: SubagentItem[];
   reasoning?: string;
@@ -109,7 +110,7 @@ function summarizeArgs(rawArgs: string): string {
 }
 
 export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
-  subagents, childScope, reasoning,
+  onOpenContext, subagents, childScope, reasoning,
   toolCalls,
   steeredNotes,
   usage,
@@ -277,9 +278,10 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
           {hasDecisions && <ApprovalRecords records={decisions} />}
 
           {usage && (
-            <div className="pt-0.5 font-mono text-[10.5px] text-zinc-400">
+            <button type="button" disabled={!onOpenContext} title="查看当前会话上下文构成" onClick={onOpenContext}
+              className="pt-0.5 font-mono text-[10.5px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200">
               Tokens: {usage.inputTokens} in · {usage.outputTokens} out
-            </div>
+            </button>
           )}
         </div>
       )}

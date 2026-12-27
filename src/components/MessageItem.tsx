@@ -24,6 +24,7 @@ interface MessageItemProps {
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
   ) => void;
+  onOpenContext?: () => void;
   onRollback?: () => void;
   onLearnFromMessage?: () => void;
   onForkFromHere?: (messageId: string) => void;
@@ -31,7 +32,7 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, childScope, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
     const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
@@ -128,6 +129,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </div>
         )}
         <ExecutionTrace
+          onOpenContext={onOpenContext}
           childScope={childScope}
           subagents={childScope === null ? undefined : message.subagents}
           reasoning={message.reasoning}

@@ -192,7 +192,7 @@ impl NativeGatewayTransport {
         };
         let mut params = json!({"source":"tui"});
         if supports("client") {
-            params["client"] = json!({"name":"dermes","version":"0.5.0"});
+            params["client"] = json!({"name":"dermes","version":env!("CARGO_PKG_VERSION")});
         }
         if main {
             if !supports("title") {
@@ -468,7 +468,7 @@ impl NativeGatewayTransport {
         Ok(())
     }
 
-    pub(crate) async fn compact(&self, id: &str, request: &str) -> Result<String, String> {
+    pub(crate) async fn compact(&self, id: &str, request: &str, current: impl FnOnce() -> bool) -> Result<String, String> {
         // /compact 是 CLI 的 compress 别名，但共享网关 session_commands.command_verdict
         // 不开放它。使用 session_mutation_compress 的正式入口，绝不作为文字提交。
         let snapshot = self.resume(id).await?;
@@ -479,6 +479,15 @@ impl NativeGatewayTransport {
         if self.paused(&snapshot)?.is_some() {
             return Err("存在结果未知的轮次，请先核实".into());
         }
+        if !current() || sid != id || snapshot["authority_epoch"] != self.meta()["authority_epoch"]
+            || snapshot["info"]["profile_id"] != self.meta()["profile_id"]
+            || snapshot["running"] != false || snapshot["pending"] != json!([])
+            || snapshot["prompts"] != json!([]) || snapshot["queue_held"] == true
+            || !(snapshot["open_requests"].is_null() || snapshot["open_requests"] == json!([]))
+        {
+            return Err("会话已变化或正在运行，未执行压缩".into());
+        }
+        let generation = snapshot["execution_generation"].as_u64().ok_or("缺少会话代次")?;
         let revision = snapshot["revision"]
             .as_u64()
             .ok_or("缺少会话修订号，无法压缩")?;
@@ -490,30 +499,14 @@ impl NativeGatewayTransport {
         if result["session_id"] != sid || result["operation"] != "compress" {
             return Err("压缩回执不匹配".into());
         }
-        let lines = result["lines"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default();
         match result["status"].as_str() {
-            Some("noop") => Ok(if lines.is_empty() {
-                "上下文无需压缩".into()
-            } else {
-                lines
-            }),
+            Some("noop") => Ok("上下文无需压缩".into()),
             None | Some("compressed")
                 if result["revision"].as_u64().is_some_and(|n| n > revision)
-                    && result["target_session_id"].is_string() =>
+                    && result["execution_generation"].as_u64().is_some_and(|n| n > generation)
+                    && required(&result, "target_session_id").is_ok() =>
             {
-                Ok(if lines.is_empty() {
-                    "已压缩当前会话的上下文".into()
-                } else {
-                    lines
-                })
+                Ok("已压缩当前会话的上下文".into())
             }
             _ => Err("服务端未确认压缩完成，请检查原会话".into()),
         }

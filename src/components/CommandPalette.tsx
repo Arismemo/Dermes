@@ -69,6 +69,8 @@ interface CommandPaletteProps {
   onSelectProfile: (id: string) => void;
   onApplyComputeOverride: (model: ModelOption | null, effort: string | null) => void;
   onSelectThread: (id: string) => void;
+  onOpenContext?: () => void;
+  onExport?: () => void;
   onRollback?: () => void;
   onForkCurrentThread: () => void;
   /** 传空字符串表示恢复默认 */
@@ -115,7 +117,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectProfile,
   onApplyComputeOverride,
   onSelectThread,
-  onRollback, onForkCurrentThread,
+  onExport, onOpenContext, onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onRefreshHealth,
   onOpenConfig,
@@ -317,6 +319,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     };
 
+    const context: PaletteAction[] = onOpenContext ? [{
+      id: "context", label: "查看上下文构成", hint: "/ctx · /context", icon: "◒",
+      run: () => { onClose(); onOpenContext(); },
+    }] : [];
+    const archive: PaletteAction[] = onExport ? [{
+      id: "export", label: "导出当前对话为 Markdown…", hint: "/export · ⌘⇧E", icon: "↓",
+      run: () => { onClose(); onExport(); },
+    }] : [];
+    if (slashKind === "context") return context;
+    if (slashKind === "export") return archive;
     const rollback: PaletteAction[] = onRollback ? [{
       id: "rollback", label: "查看与回滚工作区文件检查点…", hint: "/rollback", icon: "↺",
       run: () => { onClose(); onRollback(); },
@@ -405,7 +417,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
-      ...rollback,
+      ...context, ...archive, ...rollback,
       ...(canFork ? [forkAction] : []),
       ...profiles.map((p) => ({
         id: `profile-${p.id}`,
@@ -449,7 +461,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectProfile,
     onApplyComputeOverride,
     onSelectThread,
-    onRollback, onForkCurrentThread,
+    onExport, onOpenContext, onRollback, onForkCurrentThread,
     onSetWorkingDir,
     onRefreshHealth,
     onOpenConfig,

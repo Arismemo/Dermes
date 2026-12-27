@@ -12,6 +12,7 @@ interface MessageListProps {
     choice: "once" | "session" | "always" | "deny"
   ) => void;
   audit?: { note: string; at: number }[];
+  onOpenContext?: () => void;
   onRollback?: () => void;
   onLearnFromMessage?: () => void;
   onForkFromHere: (messageId: string) => void;
@@ -21,7 +22,7 @@ interface MessageListProps {
 export const MessageList: React.FC<MessageListProps> = ({
   messages,
   onDecideApproval,
-  childScope, audit, onRollback, onLearnFromMessage, onForkFromHere,
+  childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -124,6 +125,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               message={msg}
               childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
               onDecideApproval={onDecideApproval}
+              onOpenContext={onOpenContext}
               onRollback={onRollback}
               onLearnFromMessage={onLearnFromMessage}
               onForkFromHere={onForkFromHere}

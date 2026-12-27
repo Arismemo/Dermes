@@ -2,6 +2,7 @@
 pub mod bots;
 pub mod config;
 mod delegation;
+mod archive;
 pub mod hermes;
 pub mod management;
 mod native_gateway;
@@ -174,6 +175,23 @@ async fn resolve_unknown_session_turn(
         .await
 }
 
+async fn bound_session(state: &AppState, profile_id: &str, bot: &str) -> Result<(ProfileConfig, BackendTransport), String> {
+    let profile = active_profile(state).await?;
+    if profile.id != profile_id || bot.trim() != bot || bot.is_empty() {
+        return Err("节点或分身已变化".into());
+    }
+    let gateway = TransportRouter(state).bound_gateway(&profile, bot).await?;
+    Ok((profile, BackendTransport::Gateway(gateway)))
+}
+
+#[tauri::command]
+async fn fetch_context_breakdown(
+    profile_id: String, bot_id: String, session_id: String, state: State<'_, Arc<AppState>>,
+) -> Result<Option<native_gateway::context::Breakdown>, String> {
+    let (_, route) = bound_session(&state, &profile_id, &bot_id).await?;
+    route.context(&session_id).await
+}
+
 #[tauri::command]
 async fn compact_bot_session(
     profile_id: String,
@@ -182,11 +200,17 @@ async fn compact_bot_session(
     request_id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
-    let _turn = state.gateway.turns.try_read().map_err(|_| "正在恢复，不能压缩")?;
-    backend(&state, Some(&profile_id), bot_id.as_deref())
-        .await?
-        .compact(&session_id, &request_id)
-        .await
+    let _turn = state.gateway.turns.try_write().map_err(|_| "正在处理其他操作，不能压缩")?;
+    if !state.active_streams.lock().await.is_empty() {
+        return Err("请等待当前回答结束".into());
+    }
+    let (profile, route) = bound_session(&state, &profile_id, bot_id.as_deref().ok_or("缺少分身")?).await?;
+    route.compact(&session_id, &request_id, || {
+        (state.config_loader)().is_ok_and(|config| {
+            config.active_profile == profile_id
+                && config.profiles.iter().find(|p| p.id == profile_id) == Some(&profile)
+        })
+    }).await
 }
 
 #[tauri::command]
@@ -1175,6 +1199,9 @@ pub fn run() {
             resolve_unknown_session_turn,
             respond_pending_approval,
             compact_bot_session,
+            fetch_context_breakdown,
+            archive::export_thread_markdown,
+            archive::reveal_thread_markdown,
             fork_session,
             delete_session_remote,
             fetch_jobs,

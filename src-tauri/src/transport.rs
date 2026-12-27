@@ -206,14 +206,14 @@ impl TransportRouter<'_> {
         }
     }
 
-    pub(crate) async fn checkpoint_gateway(
+    pub(crate) async fn bound_gateway(
         &self,
         profile: &ProfileConfig,
         bot: &str,
     ) -> Result<NativeGatewayTransport, String> {
         let bot = bots::validate_bot_id(bot)?;
         if !self.known_gateway(profile).await {
-            return Err("文件检查点回滚需要启用 Native Gateway 连接".into());
+            return Err("此操作需要启用 Native Gateway 连接".into());
         }
         let node = self.node(profile).await;
         node.gateway
@@ -494,9 +494,16 @@ impl BackendTransport {
         }
     }
 
-    pub async fn compact(&self, session: &str, request: &str) -> Result<String, String> {
+    pub async fn context(&self, session: &str) -> Result<Option<crate::native_gateway::context::Breakdown>, String> {
         match self {
-            Self::Gateway(g) => g.compact(session, request).await,
+            Self::Gateway(g) => g.context(session).await,
+            Self::Api(_) => Err("当前连接仅支持本地估算".into()),
+        }
+    }
+
+    pub async fn compact(&self, session: &str, request: &str, current: impl FnOnce() -> bool) -> Result<String, String> {
+        match self {
+            Self::Gateway(g) => g.compact(session, request, current).await,
             Self::Api(_) => Err("当前连接不支持原生压缩，未发送消息".into()),
         }
     }

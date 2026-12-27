@@ -68,6 +68,8 @@ export interface ComposerProps {
   onOpenRoundtable?: () => void;
   /** 普通对话里的 /new：开一段新对话 */
   onNewChat?: () => void;
+  onOpenContext?: () => void;
+  onExport?: () => void;
   onRollback: () => void;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
@@ -107,7 +109,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onOpenIdentity,
   onOpenRoundtable,
   onNewChat,
-  onRollback, onForkCurrentThread,
+  onExport, onOpenContext, onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onOpenCompute, onChangeEffort, onClearCompute,
 }) => {
@@ -327,6 +329,12 @@ export const Composer: React.FC<ComposerProps> = ({
       case "clear-cwd":
         onSetWorkingDir(null);
         break;
+      case "context":
+        onOpenContext?.();
+        break;
+      case "export":
+        onExport?.();
+        break;
       case "rollback":
         onRollback();
         break;
@@ -339,6 +347,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const submit = () => {
     if (readOnly || sendBlocked) return;
     const trimmed = input.trim();
+    if (/^\/compact\s/i.test(trimmed)) {
+      onNotify("请单独输入 /compact，未发送消息");
+      return;
+    }
     if (trimmed.toLowerCase() === "/compact") {
       onSend("/compact", [], null, true);
       return;

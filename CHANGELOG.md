@@ -6,9 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 0.6.0 - 2026-12-28
+
+- Added on-demand context estimates via `/ctx`, `/context`, the token row and the command palette. Idle Gateway sessions can compress with revision and generation checks.
+- Added local Markdown export via `/export`, `⌘⇧E` and the command palette, with private exclusive file creation in Downloads and Finder reveal.
+- Added bounded workspace references and `@diff` for local API and eligible Gateway workspaces, including SSH.
+
 - Added an inline Gateway subagent trace with on-demand logs, individual steering and interruption. HTTP connections show the available delegation tool input and output only.
 
 - Added Gateway checkpoint review with `/rollback`, a directory timeline, bounded unified diffs, two-step restore and local audit notes. Restoring can affect disk files and the latest chat turn.
+
+## 0.5.0
 
 - Unified identity spaces and conversation history, including roundtables, responsive navigation, scoped drafts, and a clean default title bar. `⌘N` now stays in the current space. `⌘⇧N` starts a default conversation.
 - Added one agent inspector (`⌘I`) for identity and compute, the skill library, local memory and routines. Local memory writes use a lock, snapshot checks and private atomic replacement. Native Gateway routines support scoped management except immediate execution.
@@ -18,8 +26,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added Compute Lens (`⌘M`, `/m`, `/e`) to the command palette. Draft and conversation overrides inherit bot, node and runtime settings. Provider-aware results search up to 2,000 models, with 60 rows displayed. The Window menu retains Minimize.
 - Unified Gateway and HTTP model capability parsing, added opt-in model allowlists and reversible local bot bindings.
 - Placed in-flight steers beside the corresponding reply segments. Saved anchors support reopening and history reconciliation. Older notes appear in a turn summary.
-
-### 0.5.0
 
 - Added native Hermes 1.1.1 Gateway over local or SSH CLI tickets, authorized DESK/TUI continuation, approvals, steering, cancellation by admission, explicit unknown-turn recovery and receipt-checked compression via `session.mutate`. Remote forks, remote deletion and jobs remain API features.
 - Set `transport` per profile to `auto` (default), `gateway`, `api`, `runs` or `responses`. Auto can choose API during discovery when Gateway is absent. Authentication failures and in-flight errors never trigger cross-engine replay.
