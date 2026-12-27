@@ -30,6 +30,7 @@ window.__TAURI_INTERNALS__ = {
       {id:'luna',label:'luna',provider:'other'}, {id:'luna-high',label:'luna',provider:'test'}
     ],skills:[],remoteSessions:root};
     if (profileId && profileId!=='node') throw Error('profile');
+    if (cmd==='reasoning_options') return { model:args.model||'test',provider:'mock',levels:botId==='writer'?[]:['low','high'] };
     if (cmd==='list_bot_sessions') {
       if (botId==='denied'&&!window.retry) throw Error('401');
       if (botId==='coder'&&window.slow) await delay(350);
@@ -104,6 +105,7 @@ def check(page):
     assert [c["offset"] for c in calls("list_bot_sessions")][-3:] == [0,200,400]
     assert not calls("ensure_bot_chat") and not calls("create_bot_session")
     expect(text).to_have_count(1)
+    page.wait_for_timeout(200)
     boxes = page.locator("aside,main").evaluate_all("xs=>xs.map(x=>x.getBoundingClientRect().x)")
     assert len(boxes)==3 and boxes[0]==0 and boxes[0]<boxes[1]<boxes[2]
     assert sidebar.get_by_text("新建会话").bounding_box()["y"]>=44
@@ -120,6 +122,14 @@ def check(page):
     entry("Desktop sample").click()
     expect(text).to_be_disabled()
     expect(main).to_contain_text("只读")
+    main.get_by_text("在新会话继续",exact=True).click()
+    page.get_by_role("dialog").get_by_text("取消").click()
+    expect(text).to_be_disabled()
+    main.get_by_text("在新会话继续",exact=True).click()
+    page.get_by_text("确认创建").click()
+    expect(text).to_be_enabled()
+    expect(main).to_contain_text("coder old line 79")
+    assert not calls("fork_session") and not calls("create_bot_session")
     assert not calls("send_message")
     page.evaluate("window.failRead=true")
     entry("Coder history").click()
@@ -128,6 +138,14 @@ def check(page):
     main.get_by_text("重试",exact=True).click()
     expect(main).to_contain_text("coder same line 79 rev 1")
     text.fill("draft coder")
+    for _ in range(2):
+        press("b")
+        page.wait_for_timeout(50)
+    expect(text).to_be_focused()
+    expect(text).to_have_value("draft coder")
+    page.wait_for_timeout(200)
+    duration=sidebar.evaluate("el=>getComputedStyle(el.parentElement).transitionDuration")
+    assert '0.15s' in duration, duration
     page.evaluate("window.slow=true")
     entry("Coder history").click()
     bot("writer").click()
@@ -147,6 +165,11 @@ def check(page):
     chat.evaluate("el=>el.scrollTop=50")
     page.wait_for_timeout(100)
     scroll=chat.evaluate("el=>el.scrollTop")
+    press("b")
+    page.wait_for_timeout(180)
+    press("b")
+    page.wait_for_timeout(180)
+    assert abs(chat.evaluate("el=>el.scrollTop")-scroll)<=2
     press("k")
     search=page.locator("input[type=text]")
     search.fill("luna")
@@ -192,8 +215,18 @@ def check(page):
     expect(entry("新会话")).to_have_count(1)
     create.click()
     expect(entry("新会话")).to_have_count(2)
+    for keyword in ["思考程度","思考强度","reasoning","effort"]:
+        press("k")
+        search.fill(keyword)
+        expect(panel).to_contain_text("跟随默认")
+        expect(panel).to_contain_text("high")
+        search.press("Escape")
+    press("k")
+    search.fill("effort")
+    panel.get_by_text("思考强度 · high",exact=True).click()
     page.evaluate("window.hold=true")
     send("first")
+    assert calls("send_message")[-1]["payload"]["reasoningEffort"]=="high"
     expect(main).to_contain_text("已排队")
     assert calls("send_message")[-1]["payload"]["sessionId"]=="new-1"
     assert calls("send_message")[-1]["payload"]["botId"]=="empty"
@@ -226,13 +259,33 @@ def check(page):
     entry("first").click()
     expect(main).to_contain_text("answer second")
     expect(main.get_by_text("accepted note",exact=True)).to_have_count(1)
+    press("k")
+    search.fill("effort")
+    expect(panel).to_contain_text("high ✓")
+    panel.get_by_text("思考强度 · 跟随默认",exact=True).click()
     page.evaluate("window.refuse=true")
     send("refused")
     expect(text).to_be_disabled()
     expect(main).to_contain_text("409")
     assert len(calls("send_message"))==1
+    assert not calls("send_message")[0]["payload"].get("reasoningEffort")
+    main.get_by_text("在新会话继续",exact=True).click()
+    page.get_by_text("确认创建").click()
+    expect(text).to_have_value("refused")
+    assert len(calls("send_message"))==1
+    page.evaluate("window.refuse=false")
+    send("explicit next")
+    expect(main).to_contain_text("answer explicit next")
+    sent=calls("send_message")[-1]["payload"]
+    assert sent["botId"]=="empty" and sent["sessionId"] is None and sent["previousResponseId"] is None
+    assert [m["content"] for m in sent["conversationHistory"]]==["first","answer first","second","answer second"]
     page.evaluate("window.refuse=false")
     bot("writer").click()
+    press("k")
+    search.fill("effort")
+    expect(panel).to_contain_text("未声明可用档位")
+    expect(panel).not_to_contain_text("high")
+    search.press("Escape")
     send("bind one")
     send("bind two")
     expect(main).to_contain_text("answer bind one")
@@ -258,6 +311,7 @@ def check(page):
     page.emulate_media(reduced_motion="reduce",color_scheme="dark")
     page.set_viewport_size({"width":1180,"height":740})
     expect(page.locator("aside")).to_have_count(2)
+    assert sidebar.evaluate("el=>getComputedStyle(el.parentElement).transitionDuration")=="0s"
     print("motion and color",page.locator("aside").evaluate_all("xs=>xs.map(x=>[getComputedStyle(x).transitionDuration,getComputedStyle(x).color])"))
     entry("Writer history").click()
     expect(main).to_contain_text("writer same line 79")

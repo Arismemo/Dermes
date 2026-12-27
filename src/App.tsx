@@ -42,7 +42,9 @@ import {
 } from "./lib/bots";
 import { buildPrompt, imagesOf } from "./lib/attachments";
 import { ResizableColumn, SessionSidebar } from "./components/SessionSidebar";
-import { collectSessions, defaults, historyRows, refreshedMessages, scopeKey, sessionThread, sidebarLayout, type SessionPage } from "./lib/sessionHistory";
+import { useEffort } from "./lib/useEffort";
+import { continuation, collectSessions, defaults, historyRows, refreshedMessages, scopeKey, sessionThread, sidebarLayout, type SessionPage } from "./lib/sessionHistory";
+import { SidebarMotion } from "./components/SidebarMotion";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
@@ -172,6 +174,7 @@ interface TurnRequest {
   conversationHistory: HistoryTurn[];
   workingDir: string | null;
   modelOverride: string | null;
+  reasoningEffort?: string | null;
   skillHint: string | null;
   /** 发给哪位专家分身，null 就是 default */
   botId: string | null;
@@ -218,8 +221,11 @@ export const App: React.FC = () => {
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState("");
   const selection = useRef(0);
+  const copyDraft = useRef<(target: string, fallback: string) => void>(() => {});
+  const [confirmCopy, setConfirmCopy] = useState<string | null>(null);
   const setActiveThreadId = useCallback((id: string | null) => {
     selection.current++;
+    setConfirmCopy(null);
     selectId(id);
     setPreview(null);
     setReading(false);
@@ -603,6 +609,11 @@ export const App: React.FC = () => {
 
   // 浏览分身只发 GET。没有绑定的主对话在首次发送时才创建。
   const handleSelectBot = (botId: string) => {
+    if (showSessions && botId === activeBotId && currentThread?.isCanonicalBotChat) {
+      refreshSessions();
+      if (currentThread?.remoteSessionId) openThread(currentThread);
+      return;
+    }
     const { thread } = ensureCanonicalBotThread(threadsRef.current, activeProfileId, { id: botId });
     setSidebarPinned(true);
     setSessionsOpen(true);
@@ -830,6 +841,8 @@ export const App: React.FC = () => {
 
   const handleForkFromHere = async (messageId: string) => {
     const thread = currentThread;
+    if (readError || reading) return;
+    if (thread?.readOnly) { setConfirmCopy(thread.id); return; }
     if (!thread || !thread.messages.some((m) => m.id === messageId)) return;
     if (thread.id === streamingThreadIdRef.current) {
       showToast("等这一轮回答结束后再派生分支");
@@ -918,8 +931,10 @@ export const App: React.FC = () => {
   const handleSetWorkingDir = (dir: string | null) =>
     overrideFor(dir?.trim() || null, "workingDir");
 
-  const handleSetModelOverride = (id: string | null) =>
+  const handleSetModelOverride = (id: string | null) => {
+    if (id !== activeModelOverride) effort.set(null);
     overrideFor(id?.trim() || null, "modelOverride");
+  };
 
   const handleForkCurrentThread = () => {
     const thread = currentThread;
@@ -942,6 +957,7 @@ export const App: React.FC = () => {
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({
+    confirmCopy,
     paletteOpen,
     botsSheetOpen,
     roundtableOpen,
@@ -954,6 +970,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (overlaysRef.current.confirmCopy) { if (e.key === "Escape") setConfirmCopy(null); return; }
       if (e.metaKey || e.ctrlKey) {
         const key = e.key.toLowerCase();
         if (e.metaKey && key === "k") {
@@ -1319,6 +1336,7 @@ export const App: React.FC = () => {
           conversationHistory: request.conversationHistory,
           workingDir: request.workingDir,
           modelOverride: request.modelOverride,
+          reasoningEffort: request.reasoningEffort,
           skillHint: request.skillHint,
           // 发给哪位专家分身，不带就是 default
           botId: request.botId,
@@ -1542,7 +1560,7 @@ export const App: React.FC = () => {
       const draftModel = draftModelOverride;
 
       const now = Date.now();
-      if (isReadingRemoteThread || readError || currentThread?.readOnly) return;
+      if (isReadingRemoteThread || readError || currentThread?.readOnly || effort.checking) return;
       const existing = currentThread;
 
       if (existing && isRoundtableThread(existing)) {
@@ -1567,6 +1585,7 @@ export const App: React.FC = () => {
       const botId = existing ? existing.botId ?? "default" : activeBotIdRef.current;
       const targetThreadId = existing ? existing.id : `th_${now}`;
       if (!existing) {
+        effort.transfer(targetThreadId);
         setActiveThreadId(targetThreadId);
         // 草稿已经落到这条新对话上，之后新开的对话回到默认
         setDraftWorkingDir(null);
@@ -1655,6 +1674,7 @@ export const App: React.FC = () => {
         conversationHistory,
         workingDir,
         modelOverride,
+        reasoningEffort: effort.level,
         skillHint,
         botId: botId === "default" ? null : botId,
       });
@@ -1731,11 +1751,25 @@ export const App: React.FC = () => {
     ? currentThread.modelOverride ?? null
     : draftModelOverride;
 
+  const effort = useEffort(activeProfileId, activeBotId, activeThreadId ?? "",
+    activeModelOverride ?? currentThread?.sessionModel ?? null, paletteOpen,
+    Boolean(currentThread?.readOnly || currentThread?.participantBotIds || readError));
+  const continueHere = () => {
+    if (!currentThread?.readOnly || currentThread.id !== confirmCopy || reading || readError ||
+        currentThread.profileId !== activeProfileId || (currentThread.botId ?? "default") !== activeBotId) return;
+    const { thread, draft } = continuation(currentThread, "th_" + crypto.randomUUID(), Date.now());
+    copyDraft.current(scopeKey(activeProfileId, activeBotId, thread.id), draft);
+    setThreads(prev => [thread, ...prev]);
+    setActiveThreadId(thread.id);
+    showToast("已创建本地会话。确认内容后再发送");
+  };
+
   const composerProps: Omit<ComposerProps, "centered"> = {
+    copyDraft,
     draftKey: scopeKey(activeProfileId, activeBotId, activeThreadId ?? ""),
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
-    sendBlocked: reading || Boolean(readError || currentThread?.readOnly),
+    sendBlocked: effort.checking || reading || Boolean(readError || currentThread?.readOnly),
     canSteer: canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
     skills: catalog?.skills ?? [],
     bots,
@@ -1767,7 +1801,7 @@ export const App: React.FC = () => {
   return (
     <div className="h-screen w-screen flex overflow-hidden bg-transparent text-zinc-900 dark:text-zinc-100">
       {/* 常驻态毛玻璃侧边栏（仅用户主动固定时占宽） */}
-      {sidebarPinned && !layout.single && (
+      <SidebarMotion open={sidebarPinned && !layout.single}>
         <ResizableColumn width={layout.bots} label="调整分身栏宽度" onResize={width => resizeColumn("bots", width)}>
           <Sidebar
             sessionsOpen={showSessions}
@@ -1783,8 +1817,8 @@ export const App: React.FC = () => {
             onOpenBotsSheet={openBotsSheet}
           />
         </ResizableColumn>
-      )}
-      {showSessions && (
+      </SidebarMotion>
+      <SidebarMotion open={showSessions}>
         <ResizableColumn width={layout.sessions} label="调整会话栏宽度" onResize={width => resizeColumn("sessions", width)}>
           <SessionSidebar key={scopeKey(activeProfileId, activeBotId, "")} bot={activeBot?.name ?? activeBotId}
             rows={rows.filter(t => t !== mainRow && !t.isCanonicalBotChat)} main={main}
@@ -1793,7 +1827,7 @@ export const App: React.FC = () => {
             onBack={() => setSessionsOpen(false)} onCreate={createSession} onOpen={openThread}
             onRefresh={() => { refreshSessions(); if (currentThread?.remoteSessionId) openThread(currentThread); }}/>
         </ResizableColumn>
-      )}
+      </SidebarMotion>
 
       {/* 触发区和抽屉共用离开事件，快速越过抽屉时也能收起。 */}
       {!sidebarPinned && sidebarReachable && (
@@ -1802,7 +1836,7 @@ export const App: React.FC = () => {
           onMouseLeave={() => setSidebarPeekOpen(false)}
           className="fixed left-0 top-11 bottom-0 w-2.5 z-30"
         >
-          {sidebarPeekOpen && (
+          <SidebarMotion floating open={sidebarPeekOpen}>
             <Sidebar
               mode="floating"
               bots={bots}
@@ -1815,7 +1849,7 @@ export const App: React.FC = () => {
               onSelectBot={handleSelectBot}
               onOpenBotsSheet={openBotsSheet}
             />
-          )}
+          </SidebarMotion>
         </div>
       )}
 
@@ -1909,19 +1943,39 @@ export const App: React.FC = () => {
               openThread(currentThread);
             }}>服务端有更新，点击同步</button>
           )}
-          {currentThread?.readOnly && (
+          {currentThread?.readOnly && !readError && !reading && (
             <div className="mx-6 mb-2 text-center text-xs text-zinc-600 dark:text-zinc-300">
-              此会话只读，无法在原会话续聊。<button disabled={Boolean(creating)} className="underline" onClick={createSession}>新建会话</button>
+              此会话只读，无法在原会话续聊。
+              <button className="underline mr-3" onClick={() => setConfirmCopy(currentThread.id)}>在新会话继续</button>
+              <button disabled={Boolean(creating)} className="underline" onClick={createSession}>新建会话</button>
             </div>
           )}
           {activeRequestId && streamingThreadIdRef.current !== activeThreadId &&
             <p className="text-center text-xs mb-2">其他会话正在生成，结束后可发送</p>}
+          {effort.inactive && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{effort.checking ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
           <Composer centered={showStageZero} {...composerProps} />
         </div>
       </main>
 
+      {confirmCopy && currentThread?.id === confirmCopy && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-black/30" onMouseDown={() => setConfirmCopy(null)}>
+          <div role="dialog" aria-modal="true" aria-label="在新会话继续" onMouseDown={e => e.stopPropagation()}
+            onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setConfirmCopy(null); } }}
+            className="w-96 rounded-2xl bg-white dark:bg-zinc-900 p-5 shadow-xl">
+            <h2 className="font-medium">在新会话继续</h2>
+            <p className="mt-3 text-sm leading-6">在当前节点的 @{activeBotId} 下复制已完成的可见对话文字和文字草稿。附件、工具记录、插话及失败轮次不复制。若没有草稿，最近被拒的提问会填入输入框。</p>
+            <p className="mt-2 text-sm">原会话保持不变。确认后仅在本地创建，下次主动发送时才会一并提交上下文。</p>
+            <div className="flex justify-end gap-4 mt-5 text-sm">
+              <button autoFocus onClick={() => setConfirmCopy(null)}>取消</button>
+              <button className="rounded-lg px-3 py-2 bg-sky-700 text-white" onClick={continueHere}>确认创建</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
       <CommandPalette
+        effort={effort}
         open={paletteOpen}
         initialQuery={paletteQuery}
         onClose={() => setPaletteOpen(false)}

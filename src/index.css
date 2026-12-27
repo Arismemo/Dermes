@@ -43,3 +43,41 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.38);
 }
+
+.column-motion {
+  flex: none;
+  height: 100%;
+  position: relative;
+  z-index: 2;
+}
+.column-motion[data-open="false"] {
+  width: 0;
+  pointer-events: none;
+}
+.column-motion > div, .drawer-motion > aside {
+  transition: transform 150ms cubic-bezier(.2,.75,.25,1), opacity 125ms ease-out;
+}
+.column-motion[data-open="false"] > div, .drawer-motion[data-open="false"] > aside {
+  transform: translateX(-16px);
+  opacity: 0;
+  pointer-events: none;
+}
+@starting-style {
+  .column-motion[data-open="true"] > div, .drawer-motion[data-open="true"] > aside {
+    transform: translateX(-16px);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .column-motion > div, .drawer-motion > aside, aside *, header * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+.column-motion > div[data-dragging] {
+  transition: none;
+}
+/* 两栏相邻时，分隔线右半边也要接收拖拽。 */
+.column-motion:first-child {
+  z-index: 3;
+}

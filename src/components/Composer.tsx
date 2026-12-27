@@ -24,6 +24,7 @@ const MAX_IMAGES = 6;
 export interface ComposerProps {
   centered: boolean;
   draftKey: string;
+  copyDraft: React.MutableRefObject<(target: string, fallback: string) => void>;
   readOnly?: boolean;
   isStreaming: boolean;
   /** 这会儿发不出去（比如正在读服务端会话的历史）。输入框照常可以打字，只是先不发送 */
@@ -71,6 +72,7 @@ function dirLabel(dir: string): string {
 export const Composer: React.FC<ComposerProps> = ({
   centered,
   draftKey,
+  copyDraft,
   readOnly,
   isStreaming,
   sendBlocked = false,
@@ -99,6 +101,11 @@ export const Composer: React.FC<ComposerProps> = ({
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const draft = drafts[draftKey] ?? { input: "", attachments: [] };
   const { input, attachments } = draft;
+  React.useLayoutEffect(() => {
+    copyDraft.current = (target, fallback) => setDrafts(prev => ({
+      ...prev, [target]: { input: prev[draftKey]?.input || fallback, attachments: [] },
+    }));
+  }, [copyDraft, draftKey]);
   const update = (change: (d: Draft) => Draft) => setDrafts(prev => ({
     ...prev, [draftKey]: change(prev[draftKey] ?? draft),
   }));

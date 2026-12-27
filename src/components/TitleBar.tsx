@@ -55,11 +55,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         data-tauri-drag-region
         className={`flex items-center gap-1.5 ${
           sidebarPinned ? "pl-2" : "pl-[72px]"
-        } transition-all duration-200`}
+        }`}
       >
         {canShowSidebarToggle && (
           <button
             type="button"
+            onMouseDown={e => e.preventDefault()}
             onClick={onToggleSidebar}
             title="历史对话侧栏 (⌘B)"
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 dark:text-zinc-500 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"

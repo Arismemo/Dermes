@@ -28,6 +28,7 @@ import { takeMatching } from "../lib/search";
 
 interface CommandPaletteProps {
   open: boolean;
+  effort?: ReturnType<typeof import("../lib/useEffort").useEffort>;
   /** 打开时预填的搜索词，比如 /model 带过来的"模型" */
   initialQuery?: string;
   onClose: () => void;
@@ -78,6 +79,7 @@ const SEARCH_THREAD_LIMIT = 20;
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   initialQuery = "",
+  effort,
   onClose,
   profiles,
   activeProfileId,
@@ -302,7 +304,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ];
     }
 
+    const effortActions: PaletteAction[] = [];
+    if (effort) {
+      const show = q && ["思考程度", "思考强度", "reasoning", "effort", "reasoning effort"].some(k => k.includes(q));
+      const current = effort.level ?? (effort.inactive ? "设置未生效" : "跟随默认");
+      if (show) {
+        effortActions.push({
+          id: "effort-default", label: "思考强度 · 跟随默认" + (effort.level ? "" : " ✓"),
+          hint: effort.hint, icon: <Cpu size={16}/>, run: () => { effort.set(null); onClose(); },
+        });
+        for (const level of effort.levels) effortActions.push({
+          id: "effort-" + level, label: "思考强度 · " + level + (level === effort.level ? " ✓" : ""),
+          hint: level === effort.level ? "当前会话" : effort.hint, icon: <Cpu size={16}/>,
+          run: () => { effort.set(level); onClose(); },
+        });
+        return effortActions;
+      }
+      effortActions.push({
+        id: "effort", label: "当前会话思考强度", hint: current, icon: <Cpu size={16}/>,
+        run: () => setQuery("思考强度"),
+      });
+    }
+
     const baseList: PaletteAction[] = [
+      ...effortActions,
       newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
       botsAction,
@@ -374,6 +399,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ...keep(threadActions, q ? SEARCH_THREAD_LIMIT : THREAD_LIMIT),
     ];
   }, [
+    effort,
     mode,
     query,
     slashKind,
