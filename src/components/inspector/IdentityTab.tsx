@@ -1,0 +1,278 @@
+import { extractProviders, filterModelsForLens, findCatalogModel, keyOf, modelKeyOf,
+  formatEffortLabel, effortsForModel, uniqueModels } from "../../lib/computeLens";
+import React, { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { AlertTriangle, Check, Trash2 } from "lucide-react";
+import type { BotSummary, ProfilePublic, WorkspaceCatalog } from "../../types";
+import { useInspectorGuard } from "./guard";
+
+const MAX_ID_LENGTH = 64;
+const inputClass =
+  "w-full px-2.5 py-1.5 rounded-lg border border-black/[0.1] dark:border-white/[0.12] bg-white dark:bg-zinc-900 focus:outline-none";
+const labelClass = "block text-[11px] text-zinc-500 mb-1";
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+
+type Props = {
+  profile: ProfilePublic;
+  bot?: BotSummary;
+  local: boolean;
+  offerMultiplex: boolean;
+  onCreated: (bot: BotSummary) => void;
+  onCancelCreate: () => void;
+  onDeleted: (id: string) => void;
+  onRefreshBots: () => Promise<void>;
+  onNotify: (text: string) => void;
+  onOpenSkills: () => void;
+  onOpenMain: () => void;
+};
+
+// The inspector remounts this panel on deliberate identity changes, never on a roster refresh.
+export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex, onCreated,
+  onCancelCreate, onDeleted, onRefreshBots, onNotify, onOpenSkills, onOpenMain }: Props) {
+  const profileId = activeProfile.id;
+  const creating = !bot;
+  const [initial, setInitial] = useState(bot);
+  const [idInput, setIdInput] = useState(bot?.id ?? "");
+  const [nameInput, setNameInput] = useState(bot?.name ?? "");
+  const [descInput, setDescInput] = useState(bot?.description ?? "");
+  const [modelInput, setModelInput] = useState(bot?.model ?? "");
+  const [provider, setProvider] = useState(bot?.provider ?? "");
+  const [level, setLevel] = useState(bot?.reasoningEffort ?? "");
+  const [query, setQuery] = useState("");
+  const [edited, setEdited] = useState(false);
+  const [catalog, setCatalog] = useState<WorkspaceCatalog>();
+  const [original, setOriginal] = useState<string | null>(creating ? "" : null);
+  const [soulInput, setSoulInput] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const dirty = edited || (creating && !!idInput) || nameInput !== (initial?.name ?? "") ||
+    descInput !== (initial?.description ?? "") || soulInput !== (original ?? "");
+  const request = useInspectorGuard({
+    dirty, busy: saving, back: creating ? onCancelCreate : undefined,
+    cancelConfirmation: confirming ? () => setConfirming(false) : undefined,
+  });
+
+  useEffect(() => {
+    if (!local) return;
+    let stale = false;
+    const botId = bot?.id ?? "default";
+    invoke<WorkspaceCatalog>("fetch_workspace_catalog", { profileId, botId, includeSessions: false })
+      .then(data => { if (!stale) setCatalog(data); })
+      .catch(() => { if (!stale) setCatalog({ models: [], skills: [], remoteSessions: [] }); });
+    if (!creating) {
+      invoke<string>("get_bot_soul", { profileId, botId })
+        .then(soul => {
+          if (stale) return;
+          if (typeof soul !== "string") throw new Error("未取得 SOUL.md");
+          setOriginal(soul);
+          setSoulInput(soul);
+        })
+        .catch(err => { if (!stale) setError(`读取 SOUL.md 失败，${errorText(err)}`); });
+    }
+    return () => { stale = true; };
+  }, [profileId, bot?.id, creating, local, retry]);
+
+  const choices = uniqueModels(catalog?.models ?? []);
+  const providers = extractProviders(choices);
+  const filtered = filterModelsForLens(choices, query, provider || "all");
+  const nodeId = activeProfile?.model === "hermes-agent" ? catalog?.runtimeModel : activeProfile?.model;
+  const bound = modelInput ? findCatalogModel(choices, provider, modelInput)
+    : findCatalogModel(choices, activeProfile?.provider || (nodeId === catalog?.runtimeModel ? catalog?.runtimeProvider : null), nodeId);
+  const levels = effortsForModel(bound);
+  const binding = {
+    model: modelInput || null, provider: modelInput && provider || null,
+    reasoningEffort: levels.includes(level) ? level : null,
+  };
+  const resetBinding = () => {
+    setModelInput(""); setProvider(""); setLevel(""); setQuery(""); setEdited(true);
+  };
+
+  const run = async (operation: () => Promise<void>) => {
+    if (saving) return;
+    setConfirming(false);
+    setSaving(true);
+    setError("");
+    try { await operation(); }
+    catch (err) { setError(errorText(err)); }
+    finally { setSaving(false); }
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!local || original === null) return;
+    void run(async () => {
+      const id = idInput.trim().toLowerCase();
+      const input = { id, name: nameInput.trim() || id, description: descInput.trim(),
+        ...(edited || creating ? binding : {}), soul: soulInput };
+      const result = await invoke<BotSummary>(creating ? "create_bot" : "update_bot", {
+        profileId, input, editDefault: !!bot?.isDefault,
+      });
+      if (result.id !== id) throw new Error("保存回执与分身不匹配，请刷新后核实");
+      if (creating) {
+        onCreated(result);
+      } else {
+        setOriginal(soulInput);
+        setInitial({ ...result, name: nameInput, description: descInput });
+        setEdited(false);
+      }
+      await onRefreshBots();
+      onNotify(creating ? `已创建专家分身 @${id}` : `已保存 @${id} 的配置`);
+    });
+  };
+
+  const handleDelete = () => {
+    if (!bot || bot.isDefault || !local) return;
+    if (!confirming) { setConfirming(true); return; }
+    request(() => void run(async () => {
+      await invoke("delete_bot", { profileId, botId: bot.id });
+      onDeleted(bot.id);
+      await onRefreshBots();
+      onNotify(`已删除分身 @${bot.id}`);
+    }));
+  };
+
+  const enableMultiplex = () => run(async () => {
+    const changed = await invoke<boolean>("enable_multiplex_config", { profileId });
+    await onRefreshBots();
+    onNotify(changed ? "已启用 gateway.multiplex_profiles，重启一次 hermes gateway 生效"
+      : "配置里已经开启，请确认 hermes gateway 重启过");
+  });
+
+  if (!local) return <div className="p-5 space-y-3">
+    <h3 className="font-medium">{bot?.name} · @{bot?.id}</h3>
+    <p>{bot?.description}</p>
+    <p>{[bot?.provider, bot?.model, bot?.reasoningEffort].filter(Boolean).join(" / ") || "沿用节点默认"}</p>
+    <p className="text-zinc-500">远端节点的人设与默认算力请在服务器上管理。</p>
+    <button className="underline" onClick={onOpenMain}>打开主对话</button>
+  </div>;
+
+  return <fieldset disabled={saving} className="min-w-0">
+    {offerMultiplex && <div className="flex items-center justify-between gap-3 px-4 py-2 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+      <AlertTriangle size={15}/>
+      <span className="flex-1">网关尚未路由各分身。启用 multiplex_profiles 后需重启网关。</span>
+      <button className="underline" onClick={enableMultiplex}>写入配置</button>
+    </div>}
+    {error && <p role="alert" className="px-4 py-2 text-rose-600 dark:text-rose-400">{error}</p>}
+    {original === null ? <div className="p-4">{error
+      ? <button onClick={() => { setError(""); setRetry(n => n + 1); }}>重试</button>
+      : "读取 SOUL.md…"}</div> :
+      <form onSubmit={handleSave} className="p-4 space-y-3 text-xs">
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className={labelClass}>
+              代号 (@handle，小写字母、数字、- 、_)
+            </label>
+            <input
+              type="text"
+              required
+              disabled={!creating}
+              maxLength={MAX_ID_LENGTH}
+              value={idInput}
+              onChange={(e) => setIdInput(e.target.value)}
+              placeholder="如 coder、researcher"
+              className={`${inputClass} font-mono disabled:opacity-50`}
+            />
+          </div>
+          <div>
+            <label className={labelClass}>显示名称</label>
+            <input
+              type="text"
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              placeholder="如 Rust 架构师"
+              className={inputClass}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <div>
+            <label className={labelClass}>一句话职责简介</label>
+            <input
+              type="text"
+              value={descInput}
+              onChange={(e) => setDescInput(e.target.value)}
+              placeholder="负责并发安全审计与性能优化"
+              className={inputClass}
+            />
+          </div>
+          <div className="flex gap-2 items-end">
+            {providers.length >= 2 && <label className="w-[28%]">
+              <span className={labelClass}>渠道</span>
+              <select aria-label="渠道" value={provider} className={inputClass} onChange={e => {
+                setProvider(e.target.value); setModelInput(""); setLevel(""); setQuery(""); setEdited(true);
+              }}>
+                <option value="">自动</option>
+                {providers.map(name => <option key={name}>{name}</option>)}
+              </select>
+            </label>}
+            <label className="flex-1 min-w-0">
+              <span className={labelClass}>绑定模型</span>
+              <select aria-label="绑定模型" value={modelInput ? modelKeyOf(provider, modelInput) : ""}
+                className={inputClass} onChange={e => {
+                  const model = choices.find(m => keyOf(m) === e.target.value);
+                  if (!model) { resetBinding(); return; }
+                  setProvider(model.provider ?? ""); setModelInput(model.id); setLevel(""); setEdited(true);
+                }}>
+                <option value="">沿用节点默认</option>
+                {modelInput && !filtered.some(m => keyOf(m) === modelKeyOf(provider, modelInput)) &&
+                  <option value={modelKeyOf(provider, modelInput)}>{modelInput}</option>}
+                {filtered.map(m => <option key={keyOf(m)} value={keyOf(m)}>
+                  {m.provider && !provider ? m.provider + " / " : ""}{m.label}{m.id !== m.label ? " · " + m.id : ""}
+                </option>)}
+              </select>
+            </label>
+            {levels.length > 0 && <label className="w-[24%]">
+              <span className={labelClass}>默认思考强度</span>
+              <select aria-label="默认思考强度" className={inputClass} value={level}
+                onChange={e => { setLevel(e.target.value); setEdited(true); }}>
+                <option value="">默认</option>
+                {levels.map(v => <option key={v} value={v}>{formatEffortLabel(v)}</option>)}
+              </select>
+            </label>}
+          </div>
+          <div className="flex gap-2">
+            {choices.length > 60 && <input className={inputClass} value={query}
+              onChange={e => setQuery(e.target.value)} placeholder="筛选模型"/>}
+            <button type="button" className="shrink-0 text-xs text-zinc-500 hover:underline"
+              onClick={resetBinding}>恢复沿用节点默认</button>
+          </div>
+        </div>
+
+      <div>
+        <label className={labelClass}>
+          {bot?.isDefault
+            ? "人格与常驻指令 (SOUL.md)"
+            : "人格与常驻指令 (SOUL.md，留空自动生成模板)"}
+        </label>
+        <textarea
+          rows={6} aria-label="SOUL.md"
+          value={soulInput}
+          onChange={(e) => setSoulInput(e.target.value)}
+          placeholder="定义这位专家的行事准则、代码风格要求与输出偏好..."
+          className="w-full p-2.5 rounded-xl border border-black/[0.1] dark:border-white/[0.12] bg-white dark:bg-zinc-900 font-mono text-[11.5px] leading-relaxed resize-y focus:outline-none selectable-text"
+        />
+      </div>
+        <div className="flex items-center gap-3 flex-wrap">
+          {creating ? <button type="button" onClick={() => request(onCancelCreate)}>取消创建</button> : <>
+            <button type="button" onClick={() => request(onOpenMain)} className="hover:underline">打开主对话</button>
+            <button type="button" onClick={() => request(onOpenSkills)} className="hover:underline">管理技能</button>
+            {!bot.isDefault && <button type="button" title="删除分身" onClick={handleDelete}
+              className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
+              <Trash2 size={13}/>{confirming ? "确认永久删除分身及其记忆" : "删除分身"}
+            </button>}
+          </>}
+          <button type="submit" disabled={saving || (!creating && !dirty)}
+            className="ml-auto inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium disabled:opacity-40">
+            <Check size={14}/>{saving ? "保存中…" : creating ? "创建分身" : "保存分身"}
+          </button>
+        </div>
+      </form>}
+  </fieldset>;
+}

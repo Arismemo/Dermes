@@ -1,6 +1,7 @@
 //! Hermes 1.1.1 原生网关。连接只能由该分身的一次性 attach 签发。
 //! 票据和 CLI 输出只在拨号期间存在，不参与日志、错误、池键或重连。
 mod business;
+mod routines;
 mod turn;
 
 use crate::bots;
@@ -820,6 +821,7 @@ impl GatewayPool {
 #[cfg(test)]
 mod tests {
     mod flow;
+    mod routines;
     use super::*;
     use crate::config::AppConfig;
     use crate::transport::{BackendTransport, TransportRouter};

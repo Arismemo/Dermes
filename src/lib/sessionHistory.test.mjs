@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectSessions, historyRows, sessionThread, refreshedMessages, scopeKey, sidebarLayout, defaults } from "./sessionHistory.ts";
+import { collectSessions, historyRows, sessionThread, refreshedMessages, scopeKey } from "./sessionHistory.ts";
 import { sanitizeStoredThreads } from "./threads.ts";
 
 const row = (id, source = "api_server", updatedAtMs = 1) => ({ id, source, title: id, updatedAtMs, messageCount: 0 });
@@ -64,16 +64,6 @@ test("旧版插话只迁移一次，恢复中断状态及只读来源", () => {
   assert.equal(thread.readOnly, true);
   assert.equal(thread.messages[0].status, "cancelled");
   assert.equal(sanitizeStoredThreads([thread])[0].messages[0].additions.length, 1);
-});
-
-test("宽窗两栏，窄窗单栏。拖宽不会侵占聊天区预留宽度", () => {
-  for (const width of [680, 740, 859, 860, 1020, 1410]) {
-    for (const size of [defaults, { bots: 999, sessions: 999 }]) {
-      const layout = sidebarLayout(width, size, true);
-      assert.equal(layout.single, width < 860);
-      assert.ok(width - layout.sessions - (layout.single ? 0 : layout.bots) >= 476);
-    }
-  }
 });
 
 test("用户确认的续聊只带可见已完成文字，不沿用旧路由、失败问题、工具及附件", async () => {

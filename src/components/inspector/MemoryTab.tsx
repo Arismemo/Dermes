@@ -1,0 +1,107 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { RefreshCw } from "lucide-react";
+import { useInspectorGuard } from "./guard";
+
+const files = { agent: "Agent 记忆 (MEMORY.md)", user: "用户画像 (USER.md)" };
+type Kind = keyof typeof files;
+type MemoryFile = { content: string; exists: boolean; revision: string };
+type MemoryState = { botId: string; canEdit: boolean; unavailable?: string; file: MemoryFile | null };
+type Editor = MemoryFile & { text: string };
+type Props = { profileId: string; baseUrl: string; botId: string; isLocal: boolean };
+
+// Mounted only while inspecting memory. The parent keys the panel by endpoint and identity.
+// Both drafts live only here. Switching files never sends the other file's contents to Rust.
+export function MemoryTab({ profileId, baseUrl, botId, isLocal }: Props) {
+  const [kind, setKind] = useState<Kind>("agent");
+  const [editors, setEditors] = useState<Partial<Record<Kind, Editor>>>({});
+  const [reload, setReload] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [unavailable, setUnavailable] = useState("");
+  const [saved, setSaved] = useState(false);
+  const editor = editors[kind];
+  const dirty = (e?: Editor) => !!e && e.content !== e.text;
+  const request = useInspectorGuard({ dirty: Object.values(editors).some(dirty), busy: saving });
+
+  useEffect(() => {
+    if (editor) return;
+    let current = true;
+    invoke<MemoryState>("fetch_agent_memory", { profileId, baseUrl, botId, kind, isLocal })
+      .then(state => {
+        if (!current) return;
+        if (state.botId !== botId) throw new Error("分身已变化，请重新打开档案台");
+        if (!state.canEdit) {
+          setUnavailable(state.unavailable || "该节点暂不提供完整记忆快照。");
+          return;
+        }
+        const f = state.file;
+        if (!isLocal || !f?.revision || typeof f.content !== "string") throw new Error("未取得有效的本机记忆快照");
+        setEditors(prev => ({ ...prev, [kind]: { ...f, text: f.content } }));
+      })
+      .catch(err => { if (current) setError(String(err)); });
+    return () => { current = false; };
+  }, [profileId, baseUrl, isLocal, botId, kind, reload, editor]);
+
+  const refresh = () => {
+    setError("");
+    setSaved(false);
+    setEditors(prev => ({ ...prev, [kind]: undefined }));
+    setReload(n => n + 1);
+  };
+  const save = async () => {
+    if (!editor || saving || !dirty(editor)) return;
+    setSaving(true);
+    setError("");
+    try {
+      const file = await invoke<MemoryFile>("save_agent_memory", {
+        profileId, baseUrl, botId, kind, content: editor.text, expectedRevision: editor.revision,
+      });
+      setEditors(prev => ({ ...prev, [kind]: { ...file, text: file.content } }));
+      setSaved(true);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (unavailable) return <p role="status" className="px-5 py-8 leading-6">{unavailable}</p>;
+  const text = editor?.text ?? "";
+  const count = Array.from(text).length;
+  const tokens = Math.ceil((count + 3 * (text.match(/[^\x00-\x7F]/gu)?.length ?? 0)) / 4);
+  return <section className="p-4 flex flex-col h-full gap-3">
+    <div className="flex items-center gap-1">
+      {isLocal && (Object.keys(files) as Kind[]).map(key =>
+        <button key={key} disabled={saving} aria-pressed={key === kind}
+          className="rounded-lg py-1.5 px-2 aria-pressed:bg-black/[.06] dark:aria-pressed:bg-white/10 hover:bg-black/5 dark:hover:bg-white/5"
+          onClick={() => {
+            if (kind === key) return;
+            setKind(key);
+            setError("");
+            setSaved(false);
+          }}>{files[key]}{dirty(editors[key]) && " •"}</button>)}
+      <button className="ml-auto p-1.5" title="重新读取当前文件" onClick={() => dirty(editor) ? request(refresh) : refresh()} disabled={saving}>
+        <RefreshCw size={14}/>
+      </button>
+    </div>
+    {error && <p role="alert" className="text-rose-600 dark:text-rose-400 selectable-text">{error}</p>}
+    {editor ? <>
+      <textarea value={text} aria-label={files[kind]} readOnly={saving}
+        placeholder={editor.exists ? "此文件为空" : "文件尚不存在，保存时创建"}
+        spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"
+        className="min-h-24 flex-1 p-3 resize-none rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-zinc-950 font-mono leading-relaxed selectable-text"
+        onChange={e => {
+          setSaved(false);
+          setEditors({ ...editors, [kind]: { ...editor, text: e.target.value } });
+        }}/>
+      <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+        <span>{count} 字符 · 约 {tokens} Tokens</span>
+        <span role="status" className="ml-auto">{saved ? "已保存" : dirty(editor) ? "尚未保存" : ""}</span>
+        <button className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 disabled:opacity-40"
+          disabled={!dirty(editor) || saving} onClick={save}>{saving ? "保存中…" : "保存记忆"}</button>
+      </div>
+      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">仅编辑当前分身的内置记忆。已有会话可能继续使用启动时的快照。</p>
+    </> : !error && <span role="status">正在读取记忆…</span>}
+  </section>;
+}

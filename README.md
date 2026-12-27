@@ -25,27 +25,34 @@ The screenshots were taken against a mock API server; all content in them is syn
 | --- | --- |
 | <img src="assets/screenshots/inline-approval.png" alt="An approval card under a running answer, asking to allow a terminal command, with buttons to allow once, allow for this session, or deny"> | <img src="assets/screenshots/execution-trace.png" alt="An expanded execution trace listing two tool calls and token usage, followed by the answer and a code block"> |
 
-**Scheduled jobs.** The cron panel, opened from the command palette.
+**Scheduled jobs in an earlier version.** Use the Routines tab in the inspector today.
 
 <img src="assets/screenshots/cron-jobs.png" alt="The cron jobs panel listing one scheduled job with actions to run, pause, and delete">
 
 ## Features
 
-- **One window, three stages.** Stage 0 is a centered input box and nothing else. Stage 1 begins with the first message: the input docks to the bottom, tool activity runs as a single live line, and once there are two conversations the sidebar entry appears (hover the left edge to peek, press `⌘B` to pin). Stage 2 keeps the rest out of sight until it is asked for: the command palette (`⌘K` or `/`) holds sessions, nodes, model, working directory, fork, and scheduled jobs, and the title bar shows a node switcher only with two or more profiles.
+- **One window, three stages.** Stage 0 is a centered input box and nothing else. Stage 1 begins with the first message: the input docks to the bottom, tool activity runs as a single live line, and once there is a conversation or another bot the sidebar entry appears (hover the left edge to peek, press `⌘B` to pin). Stage 2 keeps the rest out of sight until it is asked for: the command palette (`⌘K` or `/`) holds sessions, nodes, model, working directory, fork, and scheduled jobs, and the title bar shows a node switcher only with two or more profiles.
 - **Two engines in v0.5.0.** Use the native Gateway locally or over SSH, or connect to an HTTP API server. Check the active engine at the bottom of `⌘K`.
 - **Inline approvals.** When Hermes wants to run a protected operation, an approval card slides in under the running answer, naming the tool and the command. Allow once, allow for this session, or deny, with the mouse or with `Y`, `S`, `N`.
 - **Steer and real stop.** While a task runs, the input box stays available: text you enter is sent as a steer message and injected at the next tool boundary. `Esc` asks the server to stop the run instead of only closing the stream.
 - **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer counts, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
 - **Attachments without buttons.** Paste a screenshot (`⌘V`) or drop images and text or code files onto the window. Thumbnails and file chips appear only while something is attached. Images go in as image data (up to 8 MB, downscaled when large) and text files up to 200 KB are inlined as context. Files that look like credentials (`.env`, `*.pem`, `*.key`) are skipped.
 - **Skills, working directory, and model per conversation.** `@` opens a completion list of the skills installed on the server. `/cwd <path>` binds the conversation to a working directory and `/model` overrides the model for that conversation only; each shows as a chip under the input that clears with one click.
-- **Expert bots (Bot Mode).** The Hermes profiles of a node appear as bots, each with its own `SOUL.md`, model, and memory. On a node with the default profile alone, nothing changes. From the second bot on, a compact roster sits at the top of the sidebar and the title bar shows which bot the conversation goes to.
-- **Permanent Bot Chat.** Click a bot to open its main conversation. Use the bot pane to start a separate chat with it. `⌘N` always starts a chat with the node's default bot.
-- **Bots panel.** `/bots` opens the panel to create, edit, and delete bots: id, name, one-line description, model, and `SOUL.md`. These need a local gateway, because Dermes reads and writes the profile files under `~/.hermes`. It creates a bot with `hermes profile create <id> --clone-from default` and deletes it with `hermes profile delete <id>`. On other nodes the panel only lists what the node reports.
+- **Spaces and conversations.** Press `⌘B` or hover the left edge. A single agent gets one conversation list. Adding a second agent or starting a roundtable reveals the identity rail. Each space remembers your last conversation or new draft for the current node. The default space keeps the title bar clear.
+- **Bot Chat.** A named agent first opens its permanent Bot Chat. Click + or press `⌘N` for a separate conversation in the same space. Use `⌘⇧N` for the default agent. In a roundtable, `⌘N` opens the participant picker.
+- **Agent inspector.** Use `⌘I` or the conversation list settings to manage identity and compute, skills, memory, and routines. On a direct local connection, `/bots` and `/soul` open identity settings for local profile creation, editing, and deletion. The default agent keeps explicit overrides under `ui_meta.dermes` in its profile YAML so other agents retain the node defaults.
+- **Memory.** Open `/memory` to inspect the selected local agent’s `memories/MEMORY.md` or `USER.md`. Save checks for concurrent changes. Start a new session for the current snapshot. Remote Hermes 1.1.1 Gateway and HTTP do not expose a complete, identity-scoped snapshot.
 - **`@` a bot.** With two or more bots, `@` lists the other bots above the skills, so a bot can be called into any conversation.
 - **Roundtable.** `/group` picks 2 to 4 bots to discuss one question. They speak one after another, for at most 2 rounds and 6 speeches in total. A bot with nothing to add answers `[PASS]` and leaves no bubble; a bot that mentions another bot with `@id` sends it back in the next round. `Esc` stops the whole discussion. On a node with one bot, `/group` opens the bots panel instead.
 - **Sessions across platforms.** The sidebar merges local conversations with sessions started elsewhere (CLI, Telegram, Slack, cron) and tags each with its source. Opening one loads its history, and Fork on an answer branches the conversation from that point.
-- **Scheduled jobs (API only).** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs. With two or more bots, the panel gets a filter chip for each bot, and a job created under a bot is stored with that bot.
+- **Routines.** `/jobs` and `/cron` open the selected identity’s task list. Switch to the global view to inspect all available stores. Creation uses the selected store and a `[bot:<id>]` prefix. Gateway supports listing, scheduling, pausing, resuming and deletion. Run now requires the HTTP jobs API.
 - **Multiple nodes and SSH tunnels.** Profiles live in one TOML file, and a profile can open an SSH port forward before connecting. The node switcher appears only with two or more profiles; a status capsule appears only when the connection fails.
+
+## Manage skills
+
+Open the library from `⌘K`, `/skills`, the bottom of the `@` menu or a bot's **管理技能** action. The bot shortcut locks the target. Only enabled skills appear in completion. `/skills install <identifier>` prefills a confirmation, and the official Hermes installer runs its security scan. Use a full GitHub path, `official/…`, an HTTPS SKILL.md URL without credentials or a Hermes install link.
+
+Local connections support editing, creating, Finder, opt-out from future bundled sync and explicit Git project trust for both `.hermes/skills` and `.agents/skills`. Only verified Hub and Dermes-created skills can be deleted. SSH Gateway supports installation and toggling with remote Python and PyYAML. Remote HTTP lists enabled skills only. Use `/learn` or hover over a completed reply to append an unsent draft. `/learn <material>`, `/plan` and chained skills go to Hermes. See [protocol and safety notes](docs/13-V05-INTEGRATION.md).
 
 ## How it works
 
@@ -55,7 +62,7 @@ Gateway uses a fresh, profile-scoped ticket from `hermes -p <bot> gateway attach
 
 Creating a bot copies the skills of the default profile, which takes a moment and uses as much disk space as those skills.
 
-Gateway and Runs support stop, steer and approvals. With Responses, Esc only closes the local stream. Gateway can resume authorized DESK/TUI sessions in place. Opening history may bind legacy records or refresh server policy. A missing route or unavailable store can still block access. For API read-only history, confirm to copy up to 20 completed exchanges (8,000 characters each) into a new local conversation and send manually. If execution is unknown, check the original session before unlocking or sending again. Gateway lacks remote fork, remote delete and scheduled jobs.
+Gateway and Runs support stop, steer and approvals. With Responses, Esc only closes the local stream. Gateway can resume authorized DESK/TUI sessions in place. Opening history may bind legacy records or refresh server policy. A missing route or unavailable store can still block access. For API read-only history, confirm to copy up to 20 completed exchanges (8,000 characters each) into a new local conversation and send manually. If execution is unknown, check the original session before unlocking or sending again. Remote fork, remote deletion and running a scheduled job immediately require the API.
 
 ## Install
 
@@ -172,7 +179,9 @@ Steers appear on the right at the point reached when you submitted them, after a
 | `Esc` | Close the top overlay; otherwise stop the running task |
 | `⌘K`, or `/` followed by Enter | Open the command palette |
 | `↑` `↓`, `Enter` | Move through the palette and run the selected action |
-| `⌘N` | New conversation |
+| `⌘N` / `⌘⇧N` | New conversation here / with default Hermes |
+| `⌘1`–`⌘9` | Default agent / up to eight named agents |
+| `⌘I` | Agent inspector |
 | `⌘B` | Show or hide the sidebar |
 | `⌘,` | Open `config.toml` in the default editor |
 | `@` | Pick a bot or a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
@@ -186,8 +195,9 @@ Commands typed into the composer
 | `/cwd <path>` | Bind the current conversation to a working directory |
 | `⌘M`, `/m`, `/model` | Open Compute Lens with an optional search query |
 | `/e`, `/effort` | Focus the current model or pass a level, `min/l/m/h/xh`, or `default/off/reset` |
-| `/jobs` | Open the cron jobs panel |
-| `/bots` | Open the bots panel |
+| `/jobs`, `/cron` | Routines |
+| `/bots`, `/soul` | Identity and compute |
+| `/memory` | Long-term memory |
 | `/group` | Start a roundtable with 2 to 4 bots |
 | `/fork` | Branch the current conversation from its latest answer |
 | `/new`, `/reset`, `/compact` | The first two start a new chat outside Bot Chat. In Bot Chat all three request Gateway compression via `session.mutate` (`compress`). API reports it unavailable and sends no command text. |

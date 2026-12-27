@@ -722,6 +722,53 @@ fn default_bot(hermes_home: &Path, fallback_model: &str) -> BotSummary {
     }
 }
 
+// default 的 config.yaml 同时是节点配置。显式绑定只属于 Dermes，不能改变其他分身继承的节点值。
+pub(crate) fn apply_default_identity(home: &Path, bot: &mut BotSummary) {
+    let profile = read_text(&home.join("profile.yaml")).unwrap_or_default();
+    let get = |key: &str| yaml_scalar(&profile, &["ui_meta", "dermes", key]);
+    bot.name = get("title").unwrap_or_else(|| "Hermes".into());
+    bot.description = get("description").unwrap_or_else(|| "默认主控 Agent".into());
+    bot.model = get("model");
+    bot.provider = get("provider");
+    bot.reasoning_effort = get("reasoning_effort");
+}
+
+pub(crate) fn write_default_identity(home: &Path, input: &UpdateBotInput) -> Result<BotSummary, String> {
+    if input.id != "default" || !home.is_dir() {
+        return Err("请重新选择默认身份".into());
+    }
+    let path = home.join("profile.yaml");
+    let original = yaml_for_edit(&path)?;
+    let mut updated = original.clone();
+    let name = input.name.trim();
+    let title = Some(Some(if name.is_empty() { "Hermes".into() } else { name.into() }));
+    let description = Some(Some(input.description.trim().to_string()));
+    for (key, field) in [("title", &title), ("description", &description), ("model", &input.model),
+        ("provider", &input.provider), ("reasoning_effort", &input.reasoning_effort)] {
+        let Some(value) = field else { continue };
+        let field_path = ["ui_meta", "dermes", key];
+        let value = value.as_deref().filter(|v| !v.is_empty());
+        updated = match value {
+            Some(v) => upsert_yaml_scalar(&updated, &field_path, v),
+            None => remove_yaml_leaf(&updated, &field_path),
+        };
+        if yaml_scalar(&updated, &field_path).as_deref() != value {
+            return Err("未识别默认身份的 profile.yaml 格式，未修改文件".into());
+        }
+    }
+    let soul_path = home.join("SOUL.md");
+    if yaml_for_edit(&soul_path)? != input.soul {
+        if input.soul.trim().is_empty() {
+            return Err("default 的 SOUL.md 不能清空".into());
+        }
+        write_file_atomically(&soul_path, &input.soul)?;
+    }
+    if updated != original { write_file_atomically(&path, &updated)?; }
+    let mut summary = default_bot(home, "");
+    apply_default_identity(home, &mut summary);
+    Ok(summary)
+}
+
 /// 扫描本机 `~/.hermes` 与 `~/.hermes/profiles/*`，得到分身表。default 排第一，其余按代号排序。
 pub fn scan_local_bots_in(hermes_home: &Path, fallback_model: &str) -> Vec<BotSummary> {
     let mut map = BTreeMap::new();
@@ -1294,6 +1341,29 @@ mod tests {
 
     /// 照真实安装里的 config.yaml 造的样例："gateway" 字样在注释和别的键里都出现过
     const REAL_CONFIG_YAML: &str = "# gateway: 注释里也出现这个字样\nagent:\n  max_turns: 40\n  # bot_mode_protocol: true 注释掉的不算\nmodel:\n  provider: custom:zhipu-id\n  default: glm-5.3-flash\n  base_url: https://open.bigmodel.cn/api/coding/paas/v4\nplatforms:\n  feishu:\n    enabled: true\n  api_server:\n    # gateway: 下面这行别把它带偏\n    hermes_gateway_note: x\n    host: 127.0.0.1\n";
+
+    #[test]
+    fn default_identity_binding_never_changes_inherited_node_model() {
+        let home = TempDir::new("inspector");
+        let root = home.home();
+        write(&root.join("profile.yaml"), "ui_meta:\n  other: keep # sibling\n");
+        write(&root.join("config.yaml"), "model: original\n");
+        let mut input = update_input("default", "我的助手", "记录", Some("bound"), "soul");
+        input.provider = Some(Some("example".into()));
+        input.reasoning_effort = Some(Some("high".into()));
+        let custom = write_default_identity(&root, &input).unwrap();
+        assert_eq!(custom.model.as_deref(), Some("bound"));
+        assert_eq!(custom.name, "我的助手");
+        assert_eq!(custom.provider.as_deref(), Some("example"));
+        assert_eq!(custom.reasoning_effort.as_deref(), Some("high"));
+        input.model = Some(None);
+        input.provider = Some(None);
+        input.reasoning_effort = Some(None);
+        let reset = write_default_identity(&root, &input).unwrap();
+        assert_eq!((reset.model, reset.provider, reset.reasoning_effort), (None, None, None));
+        assert!(read_text(&root.join("profile.yaml")).unwrap().contains("other: keep # sibling"));
+        assert_eq!(read_text(&root.join("config.yaml")).unwrap(), "model: original\n");
+    }
 
     #[test]
     fn validate_bot_id_follows_the_hermes_rule() {

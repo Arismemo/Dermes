@@ -4,6 +4,8 @@ pub mod config;
 pub mod hermes;
 pub mod management;
 mod native_gateway;
+mod skills;
+mod memories;
 mod transport;
 pub mod tunnel;
 use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
@@ -238,9 +240,11 @@ async fn delete_session_remote(
 async fn fetch_jobs(
     profile_id: String,
     bot_id: Option<String>,
+    expected_transport: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<CronJobItem>, String> {
     let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
+    route.require_engine(expected_transport.as_deref())?;
     route.jobs().await
 }
 
@@ -251,9 +255,11 @@ async fn create_cron_job(
     schedule: String,
     prompt: String,
     bot_id: Option<String>,
+    expected_transport: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
+    route.require_engine(expected_transport.as_deref())?;
     route.create_job(name, schedule, prompt).await
 }
 
@@ -263,10 +269,52 @@ async fn control_cron_job(
     job_id: String,
     action: String,
     bot_id: Option<String>,
+    expected_transport: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
+    route.require_engine(expected_transport.as_deref())?;
     route.control_job(job_id.trim(), action.trim()).await
+}
+
+#[tauri::command]
+async fn fetch_agent_memory(
+    profile_id: String,
+    base_url: String,
+    is_local: bool,
+    bot_id: String,
+    kind: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<memories::AgentMemoryState, String> {
+    memories::filename(&kind)?;
+    let profile = active_profile(&state).await?;
+    if profile.id != profile_id || profile.base_url != base_url
+        || is_local != bots::is_direct_local_profile(&profile)
+    {
+        return Err("节点已变化，请重新打开档案台".into());
+    }
+    if !is_local {
+        let gateway = TransportRouter(&state).known_gateway(&profile).await;
+        return memories::unavailable(&bot_id, gateway);
+    }
+    let file = memories::read_local_memory_in(&bots::hermes_home_dir(), &bot_id, &kind)?;
+    Ok(memories::local(&bot_id, file))
+}
+
+#[tauri::command]
+async fn save_agent_memory(
+    profile_id: String,
+    base_url: String,
+    bot_id: String,
+    kind: String,
+    content: String,
+    expected_revision: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<memories::MemoryFile, String> {
+    memories::require_local(&active_profile(&state).await?, &profile_id, &base_url)?;
+    memories::save_local_memory_file_in(
+        &bots::hermes_home_dir(), &bot_id, &kind, &content, &expected_revision,
+    )
 }
 
 /// 当前节点的专家分身目录与多路复用状态。
@@ -276,10 +324,16 @@ async fn fetch_bots_workspace(
     excluded: Option<Vec<String>>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotsWorkspaceState, String> {
-    backend(&state, Some(&profile_id), None)
+    let mut workspace = backend(&state, Some(&profile_id), None)
         .await?
         .bots(&excluded.unwrap_or_default())
-        .await
+        .await?;
+    if workspace.is_local_gateway {
+        if let Some(default) = workspace.bots.iter_mut().find(|bot| bot.is_default) {
+            bots::apply_default_identity(&bots::hermes_home_dir(), default);
+        }
+    }
+    Ok(workspace)
 }
 
 /// 把分身的永久主对话绑到服务端上标题为 "Bot Chat" 的会话，返回会话 id。
@@ -320,9 +374,13 @@ async fn create_bot(
 async fn update_bot(
     profile_id: String,
     input: bots::UpdateBotInput,
+    edit_default: Option<bool>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<bots::BotSummary, String> {
     local_gateway(&state, &profile_id).await?;
+    if edit_default == Some(true) && input.id == "default" {
+        return bots::write_default_identity(&bots::hermes_home_dir(), &input);
+    }
     bots::write_bot_files_in(&bots::hermes_home_dir(), &input)
 }
 
@@ -914,6 +972,15 @@ pub fn run() {
         if let Some(item) = menu.get(WINDOW_SUBMENU_ID) {
             if let Some(window) = item.as_submenu() {
                 window.remove_at(0)?;
+                for (key, title) in [("B", "切换侧栏"), ("I", "智能体档案台"),
+                    ("N", "新建对话"), ("Shift+N", "新建默认 Hermes 对话")] {
+                    window.append(&MenuItem::with_id(app, format!("dermes-key-{key}"), title,
+                        true, Some(format!("Cmd+{key}")) )?)?;
+                }
+                for n in 1..=9 {
+                    window.append(&MenuItem::with_id(app, format!("dermes-key-{n}"),
+                        format!("身份空间 {n}"), true, Some(format!("Cmd+{n}")))?)?;
+                }
                 window.insert(&MenuItem::with_id(app, "dermes-compute", "算力透镜", true, Some("Cmd+M"))?, 0)?;
                 window.insert(&MenuItem::with_id(app, "dermes-minimize", "Minimize", true, None::<&str>)?, 1)?;
             }
@@ -921,7 +988,15 @@ pub fn run() {
         Ok(menu)
     }).on_menu_event(|app, event| {
         if let Some(window) = app.get_webview_window("main") {
-            if event.id() == "dermes-minimize" {
+            if let Some(key) = event.id().as_ref().strip_prefix("dermes-key-") {
+                let shift = key == "Shift+N";
+                let key = if shift { "N" } else { key };
+                if matches!(key, "B" | "I" | "N" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") {
+                    let _ = window.eval(format!(
+                        "window.dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',metaKey:true,shiftKey:{shift}}}))"
+                    ));
+                }
+            } else if event.id() == "dermes-minimize" {
                 let _ = window.minimize();
             } else if event.id() == "dermes-compute" {
                 let _ = window.eval("window.dispatchEvent(new Event('dermes-compute'))");
@@ -951,6 +1026,16 @@ pub fn run() {
             steer_stream,
             respond_approval,
             fetch_workspace_catalog,
+            skills::fetch_skills_workspace,
+            skills::read_skill_markdown,
+            skills::save_skill_markdown,
+            skills::toggle_skill_enabled,
+            skills::install_external_skill,
+            skills::delete_custom_skill,
+            skills::set_bot_bundled_opt_out,
+            skills::reveal_skill_in_finder,
+            skills::probe_cwd_skills,
+            skills::trust_cwd_skills,
             list_bot_sessions,
             fetch_sessions_page,
             create_bot_session,
@@ -963,6 +1048,8 @@ pub fn run() {
             fetch_jobs,
             create_cron_job,
             control_cron_job,
+            fetch_agent_memory,
+            save_agent_memory,
             fetch_bots_workspace,
             ensure_bot_chat,
             get_bot_soul,

@@ -319,3 +319,54 @@ export interface SessionsPageResult {
   canonicalSessionId?: string;
   error?: string | null;
 }
+
+export type SkillSourceKind = "bundled" | "hub" | "custom" | "external" | "remote" | "unknown";
+
+export interface ManagedSkillItem {
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  toggleBlock?: string | null;
+  revision?: string;
+  enabled: boolean;
+  sourceKind: SkillSourceKind;
+  /** 本机可定位时的相对路径，如 "devops/github/SKILL.md" */
+  relativePath?: string | null;
+  /** 是否包含 references/、templates/ 或 scripts/ 等附属资源目录 */
+  hasSupportFiles?: boolean;
+}
+
+export interface SkillsWorkspaceState {
+  botId: string;
+  skills: ManagedSkillItem[];
+  /** 当前分身是否开启了 .no-bundled-skills 净空标记 */
+  bundledOptedOut: boolean;
+  /** 能力裁剪位（前端据此诚实隐藏不支持的写按钮，严守铁律 S5） */
+  warning?: string;
+  canToggle: boolean;
+  canEditFiles: boolean;
+  canCliInstall: boolean;
+  canRevealInFinder: boolean;
+}
+
+export interface SaveSkillMarkdownInput {
+  original?: string;
+  /** 新建时传期望的分类与技能代号；编辑已有技能时传原 relativePath */
+  category: string;
+  name: string;
+  relativePath?: string | null;
+  content: string;
+}
+
+export interface InstallSkillResult {
+  installedName?: string | null;
+  warning?: string;
+}
+
+export interface ProjectSkillsProbe {
+  workingDir: string;
+  root: string;
+  skillNames: string[];
+  needsTrust: boolean;
+}
