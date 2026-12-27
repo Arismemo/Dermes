@@ -24,7 +24,7 @@ window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   invoke: async (cmd, args={}) => {
     const {botId,offset,sessionId,profileId,payload,onEvent} = args;
-    calls.push({cmd,botId,offset,sessionId,profileId,payload});
+    calls.push({cmd,botId,offset,sessionId,profileId,payload,requestId:args.requestId});
     if (cmd==='get_bootstrap_state') return {activeProfileId:node,profiles};
     if (cmd==='check_health') return health;
     if (cmd==='switch_profile') { node=profileId; return health; }
@@ -34,7 +34,7 @@ window.__TAURI_INTERNALS__ = {
       {id:'luna',label:'luna',provider:'other'}, {id:'luna-high',label:'luna',provider:'test'}
     ],skills:[],remoteSessions:root};
     if (profileId && profileId!==node) throw Error('profile');
-    if (cmd==='reasoning_options') return { model:args.model||'test',provider:'mock',levels:botId==='writer'?[]:['low','high'] };
+    if (cmd==='reasoning_options') return { model:args.model||'test',provider:args.provider||'mock',levels:botId==='writer'||args.provider==='other'?[]:['low','high'] };
     if (cmd==='fetch_sessions_page') {
       if (args.limit!==50) throw Error('invalid page size');
       if (botId==='default' && offset===50 && window.failMore) return {status:'error',error:'timeout'};
@@ -66,16 +66,31 @@ window.__TAURI_INTERNALS__ = {
         if (window.increment) cached.push({id:'ext',role:'assistant',content:'external reply'});
         return cached;
       }
+      if (window.longHistory && sessionId==='old') return Array.from({length:50},(_,i)=>({
+        id:String(i), role:i%2?'assistant':'user', content:i===49?'😀'.repeat(9000):'line-'+i, createdAtMs:i+1
+      }));
       if (sessionId.startsWith('new-')) return JSON.parse(sessionStorage[botId+sessionId] || '[]');
       return Array.from({length:80}, (_,i)=>({id:String(i),role:i%2?'assistant':'user',
         content:botId+' '+sessionId+' line '+i+' rev '+(window.rev||1),createdAtMs:i+1}));
     }
-    if (cmd==='steer_stream') { if (window.rejectSteer) throw Error('409 run_not_accepting_steer'); return; }
+    if (cmd==='steer_stream') {
+      if (window.delaySteer) {
+        await new Promise(r=>window.releaseSteer=r);
+        throw {status:409,code:'steer_not_accepted',message:'opaque'};
+      }
+      if (window.rejectSteer) throw Error('409 run_not_accepting_steer');
+      return;
+    }
+    if (cmd==='cancel_stream') return;
     if (cmd==='send_message') {
       const {sessionId:id,botId:b,prompt} = payload;
       const emit = (type,data={})=>onEvent.onmessage({type,...data});
       window.emit=emit;
       if (window.pauseSend) await new Promise(r=>window.resumeSend=r);
+      if (window.apiError) {
+        if (!window.rejectOnly) emit('error',window.apiError);
+        throw window.apiError;
+      }
       if (window.rejectSend) throw Error("401 denied");
       if (payload.sessionKey.startsWith("group-")) {
         emit("started"); emit("text_delta",{delta:"response"}); emit("completed"); return;
@@ -626,6 +641,133 @@ def check(page):
     print("narrow, reverse, floating, reduced motion, interrupted send passed")
 
 
+def api_regression(page):
+    page.set_default_timeout(5000)
+    page.add_init_script(MOCK)
+    errors=[]
+    page.on("pageerror",lambda error:errors.append(str(error)))
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.get_by_title("历史对话侧栏 (⌘B)").click()
+    text=page.locator("textarea")
+    main=page.locator("main")
+    side=page.locator("aside[aria-label]")
+    bot=lambda name:page.locator(f'aside button[title*="(@{name})"]')
+    def send(value):
+        text.fill(value)
+        text.press("Enter")
+    def sent():
+        return page.evaluate("calls.filter(c=>c.cmd==='send_message').map(c=>c.payload)")
+    def palette(query):
+        page.keyboard.press("Meta+k")
+        page.locator("input[type=text]").fill(query)
+        return page.locator("div.overscroll-contain")
+    bot("coder").click()
+    side.get_by_title("Coder history",exact=True).click()
+    expect(main).to_contain_text("line 79")
+    attach(text)
+    for i,(status,code,label) in enumerate([
+        (409,"unknown_execution","执行结果未知"),(503,"admission_queued","已受理并排队"),
+        (409,"idempotency_key_conflict","幂等键冲突"),(409,"session_busy","另一端忙碌"),
+        (409,"approval_not_pending","opaque"),
+    ]):
+        page.evaluate("([status,code,i])=>{window.rejectOnly=i%2;window.apiError={status,code,message:'opaque'}}",[status,code,i])
+        send("draft-"+str(i))
+        expect(main).to_contain_text(label)
+        expect(main).not_to_contain_text("在新会话继续")
+        expect(text).to_have_value("draft-"+str(i))
+        expect(main.get_by_title("移除",exact=True)).to_have_count(2)
+        if i<2:
+            text.press("Enter")
+            expect(main.get_by_role("alert")).to_contain_text("勿重复发送")
+            main.get_by_text("已在原入口核实").click()
+        assert len(sent())==i+1
+    page.evaluate("window.apiError={status:409,code:'permission_denied',message:'opaque'}")
+    send("readonly draft")
+    expect(text).to_be_disabled()
+    main.get_by_text("在新会话继续",exact=True).click()
+    expect(main.get_by_role("dialog")).to_contain_text("20/40")
+    main.get_by_text("取消",exact=True).click()
+    expect(text).to_have_value("readonly draft")
+    expect(main.get_by_title("移除",exact=True)).to_have_count(2)
+    assert len(sent())==6
+    page.evaluate("window.apiError=null; window.longHistory=true")
+    side.get_by_title("Desktop sample",exact=True).click()
+    main.get_by_text("在新会话继续",exact=True).click()
+    dialog=main.get_by_role("dialog")
+    for fragment in ["Mock","node","@coder","20/25","8,000","超长问答已截断","需手动发送"]:
+        expect(dialog).to_contain_text(fragment)
+    dialog.get_by_text("确认创建").evaluate("el=>{el.click();el.click()}")
+    expect(text).to_be_focused()
+    assert len(sent())==6
+    page.wait_for_function("JSON.parse(localStorage.dermes_threads_v1).some(t=>t.seedHistoryOnce)")
+    assert page.evaluate("JSON.parse(localStorage.dermes_threads_v1).filter(t=>t.seedHistoryOnce).length")==1
+    send("manual")
+    expect(main).to_contain_text("answer manual")
+    first=sent()[-1]
+    assert first["botId"]=="coder" and first["sessionId"] is None
+    history=first["conversationHistory"]
+    assert len(history)==40 and history[0]["content"]=="line-10"
+    assert len(history[-1]["content"])+len(history[-2]["content"])==8000
+    palette("luna").get_by_text("切换当前会话模型：luna",exact=True).first.click()
+    palette("effort").get_by_text("思考强度 · high",exact=True).click()
+    send("model-a")
+    expect(main).to_contain_text("answer model-a")
+    a=sent()[-1]
+    assert not a["conversationHistory"] and a["providerOverride"]=="test" and a["reasoningEffort"]=="high"
+    palette("luna").get_by_text("切换当前会话模型：luna",exact=True).last.click()
+    expect(palette("effort")).to_contain_text("未声明可用档位")
+    page.keyboard.press("Escape")
+    page.evaluate("window.hold=true")
+    send("model-b")
+    expect(main).to_contain_text("已排队")
+    b=sent()[-1]
+    assert a["modelOverride"]==b["modelOverride"]=="luna" and b["providerOverride"]=="other" and b["reasoningEffort"] is None
+    send("same")
+    expect(main).to_contain_text("追加指令已接收")
+    page.evaluate("window.delaySteer=true")
+    send("  same  ")
+    page.wait_for_function("!!window.releaseSteer")
+    text.fill("later")
+    attach(text)
+    page.evaluate("window.hold=false;proceed()")
+    expect(main).to_contain_text("answer model-b")
+    bot("writer").click()
+    text.fill("other slot")
+    page.evaluate("releaseSteer()")
+    expect(text).to_have_value("other slot")
+    bot("coder").click()
+    side.get_by_title("Desktop sample · 继续",exact=True).click()
+    expect(text).to_have_value("  same  \nlater")
+    expect(main.get_by_title("移除",exact=True)).to_have_count(2)
+    expect(main.get_by_text("same",exact=True)).to_have_count(1)
+    assert len({p["requestId"] for p in sent()})==len(sent())==9
+    # 取消时只停止绑定的请求，迟到的 completed 不得提交半截响应。
+    bot("writer").click()
+    side.get_by_title("Writer history",exact=True).click()
+    expect(main).to_contain_text("writer same line")
+    page.evaluate("window.hold=true")
+    send("cancel me")
+    expect(main).to_contain_text("已排队")
+    page.evaluate("emit('started',{responseId:'partial'});emit('activity',{name:'compact',running:true,failed:false})")
+    expect(main).to_contain_text("正在压缩上下文")
+    page.keyboard.press("Escape")
+    expect(main).to_contain_text("本轮已中断")
+    expect(main).not_to_contain_text("正在压缩上下文")
+    assert page.evaluate("calls.filter(c=>c.cmd==='cancel_stream').map(c=>c.requestId)")==[sent()[-1]["requestId"]]
+    page.evaluate("window.hold=false;proceed()")
+    send("after stop")
+    expect(main).to_contain_text("answer after stop")
+    assert sent()[-1]["previousResponseId"] is None
+    bot("coder").click()
+    side.get_by_title("Desktop sample · 继续",exact=True).click()
+    page.evaluate("window.apiError={status:403,code:'gateway_auth_failed',message:'opaque'}")
+    text.press("Enter")
+    expect(side).to_contain_text("未获 API 授权")
+    expect(text).to_have_value("  same  \nlater")
+    assert not errors,errors
+    print("structured failures, no replay, continuation caps, same-name providers, scoped late steer passed")
+
+
 if __name__ == "__main__":
     handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
@@ -635,6 +777,7 @@ if __name__ == "__main__":
             page = browser.new_page(viewport={"width":1180,"height":740})
             navigation(page)
             page.close()
+            api_regression(browser.new_page(viewport={"width":1180,"height":740}))
             check(browser.new_page(viewport={"width":1180,"height":740}))
         finally:
             browser.close()

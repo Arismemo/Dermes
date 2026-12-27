@@ -138,7 +138,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           <div key={note.id} className="mt-2 ml-auto max-w-[85%] w-fit rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3 py-2 selectable-text">
             <p className="text-sm whitespace-pre-wrap break-words">{note.text}</p>
             <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300 mt-1 break-words">
-              {{ pending: "正在追加…", accepted: "追加指令已接收", failed: "追加失败", undelivered: "本轮未处理，请确认后重新发送" }[note.status]}
+              {{ pending: "正在追加…", accepted: "追加指令已接收", failed: "追加失败", undelivered: "本轮未处理此插话" }[note.status]}
               {note.error && " · " + note.error}
             </p>
           </div>

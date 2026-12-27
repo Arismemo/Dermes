@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatThread, RemoteMessageItem, RemoteSessionSummary } from "../types.ts";
-import { sessionKeyOf } from "./threads.ts";
+import { knownReadOnly, sessionKeyOf } from "./threads.ts";
 
 export type SessionPage = { sessions: RemoteSessionSummary[]; nextOffset: number | null };
 
@@ -36,7 +36,7 @@ export function sessionThread(profileId: string, botId: string, row: RemoteSessi
     sessionKey: sessionKeyOf(encodeURIComponent(key)), title: row.title || "新会话",
     source: row.source, sessionModel: row.model, updatedAt: row.updatedAtMs, lastResponseId: null, messages: [],
     // Hermes gateway/session_api_turn.py 在接收输入前检查原会话的来源。
-    readOnly: row.archived || !["api_server", "bot_room"].includes(row.source),
+    readOnly: knownReadOnly(row.source, row.archived),
     archived: row.archived,
   };
 }
@@ -67,13 +67,20 @@ export function historyRows(
 
 /** 只在本地已确认的对话尾部找到对应位置时补入远端增量。保留本地附件、轨迹及失败记录。 */
 export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem[], appendOnly = false): ChatMessage[] {
-  const remote = items.map((item, i): ChatMessage => ({
+  const seenSteers = new Set<string>();
+  const remote = items.filter(item => {
+    // 无服务端 id 的旧消息由 Rust 按页填入 msg_<index>，不能跨页用它去重。
+    if (!item.steer || !item.id || /^msg_\d+$/.test(item.id)) return true;
+    if (seenSteers.has(item.id)) return false;
+    seenSteers.add(item.id);
+    return true;
+  }).map((item, i): ChatMessage => ({
     id: "rm_" + i, role: item.role === "user" ? "user" : "assistant",
     content: item.content, status: "done", createdAt: item.createdAtMs, steer: item.steer,
   }));
   if (local.some(m => m.status === "streaming")) return local;
   const matches = (a: ChatMessage, b: ChatMessage) =>
-    a.role === b.role && a.content.trim() === b.content.trim();
+    a.role === b.role && Boolean(a.steer) === Boolean(b.steer) && a.content.trim() === b.content.trim();
   if (local.every(m => m.id.startsWith("rm_"))) {
     if (!appendOnly) return remote;
     if (remote.length <= local.length || !local.every((m, i) => matches(m, remote[i]))) return local;
@@ -90,7 +97,7 @@ export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem
   if (index < 0) return local;
   // 有些网关把已处理的插话写在回答之后。只消耗这一轮已显示的相同插话，
   // 不按正文全局去重（用户可能有意重复发送）。
-  const notes = (local[anchor].additions ?? []).filter(a => a.status === "accepted").map(a => a.text);
+  const notes = (local[anchor].additions ?? []).filter(a => a.status === "accepted" || a.status === "pending").map(a => a.text.trim());
   const tail = local.slice(anchor + 1);
   let consumed = 0;
   const extra = remote.slice(index + 1).filter(m => {
@@ -115,21 +122,9 @@ export function sidebarLayout(width: number, requested: typeof defaults, open: b
   return { bots, sessions, single };
 }
 
-/** 只复制可见的已完成文字，不带远端标识、附件、工具调用、系统指令或未发送内容。 */
-export function continuation(source: ChatThread, id: string, now: number) {
-  const failed = source.messages[source.messages.length - 1]?.status === "error";
+/** 旧版拒绝续聊只留下失败气泡，迁移时可回填该问题。 */
+export function refusedQuestion(source: ChatThread) {
+  const last = source.messages[source.messages.length - 1];
   const previous = source.messages[source.messages.length - 2];
-  const draft = failed && previous?.role === "user" ? previous.content : "";
-  const messages: ChatMessage[] = [];
-  for (const [index, m] of source.messages.entries()) {
-    if (m.status !== "done" || !m.content.trim() || m.steer) continue;
-    if (m.role === "user" && source.messages[index + 1]?.status === "error") continue;
-    messages.push({ id: "copy_" + index, role: m.role, content: m.content, status: "done", createdAt: m.createdAt });
-  }
-  const thread: ChatThread = {
-    id, profileId: source.profileId, botId: source.botId ?? "default", title: source.title + " · 继续",
-    sessionKey: sessionKeyOf(id), messages, lastResponseId: null, seedHistoryOnce: messages.length > 0,
-    updatedAt: now,
-  };
-  return { thread, draft };
+  return last?.status === "error" && previous?.role === "user" && !previous.steer ? previous.content : "";
 }

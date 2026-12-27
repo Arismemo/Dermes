@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatThread, PendingApproval } from "../types.ts";
+import type { ChatMessage, ChatThread, ModelOption, PendingApproval } from "../types.ts";
 
 /** 会话键的前缀：同一对话的各轮在服务端归到同一个会话名下 */
 const SESSION_KEY_PREFIX = "dermes-";
@@ -17,6 +17,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function sessionKeyOf(threadId: string): string {
   return `${SESSION_KEY_PREFIX}${threadId}`;
+}
+
+/** 旧字符串没有锁定提供商。同名时不猜测，保持原有的模型路由。 */
+export function normalizeModelOverride(raw: unknown, models: ModelOption[] = []): ModelOption | null {
+  const item = typeof raw === "string" ? { id: raw } : raw as Partial<ModelOption> | null;
+  if (typeof item?.id !== "string" || !item.id.trim()) return null;
+  const id = item.id.trim();
+  const provider = typeof item.provider === "string" ? item.provider.trim() || null : null;
+  const matches = models.filter(m => m.id === id && (!provider || m.provider === provider));
+  const label = typeof item.label === "string" && item.label.trim() ? item.label.trim()
+    : matches.length === 1 ? matches[0].label : id;
+  return { id, provider, label };
+}
+
+export function knownReadOnly(source?: string, archived?: boolean) {
+  const origin = typeof source === "string" ? source.trim().toLowerCase() : "";
+  return Boolean(archived || (origin && !["api_server", "api", "bot_room"].includes(origin)));
 }
 
 /**
@@ -56,6 +73,7 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
       const message = rawMessage as unknown as ChatMessage;
       messages.push({
         ...message,
+        activities: undefined,
         status: message.status === "streaming" ? "cancelled" : message.status,
         ...(Array.isArray(message.steeredNotes) && !message.additions && {
           additions: message.steeredNotes.map((text, i) => ({ id: "legacy-" + i, text, status: "accepted" as const })),
@@ -81,7 +99,7 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
     const stored = item as unknown as ChatThread;
     result.push({
       ...stored,
-      ...(stored.remoteSessionId && stored.source && !["api_server", "api", "bot_room"].includes(stored.source)
+      ...(stored.remoteSessionId && knownReadOnly(stored.source, stored.archived)
         ? { readOnly: true } : {}),
       sessionKey:
         typeof item.sessionKey === "string" && item.sessionKey
@@ -137,7 +155,7 @@ export function needsHistorySeed(thread: ChatThread): boolean {
   if (thread.seedHistoryOnce) {
     return historyTurnsOf(thread.messages).length > 0;
   }
-  if (hasCommittedServerTurn(thread)) return false;
+  if (thread.seedHistoryOnce === false || hasCommittedServerTurn(thread)) return false;
   return historyTurnsOf(thread.messages).length > 0;
 }
 
@@ -257,6 +275,7 @@ export function settleTurn(thread: ChatThread, turn: SettledTurn): ChatThread {
     responseId: turn.responseId || message.responseId,
     runId: turn.runId || message.runId,
     status,
+    activities: undefined,
     errorMessage: undefined,
     toolCalls: (message.toolCalls || []).map((call) =>
       call.status === "running" ? { ...call, status: "done" as const } : call

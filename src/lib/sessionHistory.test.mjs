@@ -77,13 +77,15 @@ test("宽窗两栏，窄窗单栏。拖宽不会侵占聊天区预留宽度", ()
 });
 
 test("用户确认的续聊只带可见已完成文字，不沿用旧路由、失败问题、工具及附件", async () => {
-  const { continuation } = await import("./sessionHistory.ts");
+  const { refusedQuestion } = await import("./sessionHistory.ts");
+  const { prepareReadonlyContinuation } = await import("./apiErrors.ts");
   const src = { ...sessionThread("node","a",row("desk","desktop")), messages: [
     { ...user("ok"), images: ["img"] }, { ...reply("yes"), reasoning: "private" },
     { ...user("extra"), steer: true }, user("draft"), { ...reply(""), status:"error" },
   ]};
   const original = structuredClone(src);
-  const {thread,draft} = continuation(src,"fresh",12);
+  const {newThread:thread} = prepareReadonlyContinuation(src,"fresh",12);
+  const draft = refusedQuestion(src);
   assert.deepEqual(src,original);
   assert.equal(thread.botId,"a");
   assert.equal(thread.profileId,"node");

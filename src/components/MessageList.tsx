@@ -10,7 +10,7 @@ interface MessageListProps {
     choice: "once" | "session" | "always" | "deny"
   ) => void;
   onForkFromHere: (messageId: string) => void;
-  onContinueIncomplete: () => void;
+  onContinueIncomplete?: () => void;
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
