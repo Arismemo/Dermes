@@ -1224,7 +1224,6 @@ export const App: React.FC = () => {
           activeThreadId={currentThread?.id || null}
           onSelectThread={handleSelectThread}
           onDeleteThread={handleDeleteThread}
-          onTogglePin={() => setSidebarPinned(false)}
         />
       )}
 
@@ -1244,10 +1243,6 @@ export const App: React.FC = () => {
           activeThreadId={currentThread?.id || null}
           onSelectThread={handleSelectThread}
           onDeleteThread={handleDeleteThread}
-          onTogglePin={() => {
-            setSidebarPeekOpen(false);
-            setSidebarPinned(true);
-          }}
           onMouseLeaveFloating={() => setSidebarPeekOpen(false)}
         />
       )}

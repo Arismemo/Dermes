@@ -1,14 +1,14 @@
 import React from "react";
-import { Trash2, Pin, PinOff } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { ChatThread } from "../types";
 
 interface SidebarProps {
   mode: "pinned" | "floating";
   threads: ChatThread[];
+  /** 当前选中的对话。刚点开、历史还没读回来的服务端会话也要立刻高亮 */
   activeThreadId: string | null;
   onSelectThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
-  onTogglePin: () => void;
   onMouseLeaveFloating?: () => void;
 }
 
@@ -18,7 +18,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeThreadId,
   onSelectThread,
   onDeleteThread,
-  onTogglePin,
   onMouseLeaveFloating,
 }) => {
   const isFloating = mode === "floating";
@@ -32,28 +31,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       onMouseLeave={isFloating ? onMouseLeaveFloating : undefined}
       className={containerClass}
     >
-      {/* 顶栏只放固定/收起按钮并靠右：常驻时窗口红绿灯压在左上角 */}
-      <div
-        data-tauri-drag-region={!isFloating ? true : undefined}
-        className={`flex items-center justify-end px-3 ${
-          isFloating ? "h-9 pt-1" : "h-11"
-        } shrink-0`}
-      >
-        <button
-          type="button"
-          onClick={onTogglePin}
-          title={isFloating ? "固定侧边栏 (⌘B)" : "收起侧边栏 (⌘B)"}
-          className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
-        >
-          {isFloating ? (
-            <Pin className="w-3.5 h-3.5" />
-          ) : (
-            <PinOff className="w-3.5 h-3.5" />
-          )}
-        </button>
-      </div>
+      {/* 常驻时顶部留出窗口红绿灯的位置，这一条顺便用来拖动窗口。
+          侧栏的展开和收起统一走顶栏的按钮和 ⌘B，这里不再放别针 */}
+      {!isFloating && <div data-tauri-drag-region className="h-11 shrink-0" />}
 
-      <div className="flex-1 overflow-y-auto px-2 py-1.5 space-y-0.5">
+      <div
+        className={`flex-1 overflow-y-auto px-2 space-y-0.5 ${
+          isFloating ? "pt-3 pb-2" : "py-1.5"
+        }`}
+      >
         {threads.map((thread) => {
           const active = thread.id === activeThreadId;
           const badge =
