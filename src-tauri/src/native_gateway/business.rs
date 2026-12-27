@@ -366,7 +366,7 @@ impl NativeGatewayTransport {
 
     pub(crate) async fn catalog(&self, include_sessions: bool) -> Result<WorkspaceCatalog, String> {
         let options = self.rpc("model.options", json!({})).await?;
-        let mut catalog = management::model_catalog(&options, &self.reasoning_models);
+        let mut catalog = management::model_catalog(&options, &self.profile.reasoning_models);
         if include_sessions {
             catalog.remote_sessions = self.sessions(50, 0, None).await?.sessions;
         }

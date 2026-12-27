@@ -93,15 +93,16 @@ impl Approval {
 }
 
 pub(super) struct ActiveTurn {
-    session: String,
+    pub(super) session: String,
+    pub(super) children: super::subagents::Roster,
     admission: String,
-    generation: Option<i64>,
+    pub(super) generation: Option<i64>,
     pending: HashMap<String, Approval>,
     seen: HashSet<String>,
 }
 
 impl NativeGatewayTransport {
-    fn with_turn<T>(&self, run: &str, f: impl FnOnce(&mut ActiveTurn) -> T) -> Result<T, String> {
+    pub(super) fn with_turn<T>(&self, run: &str, f: impl FnOnce(&mut ActiveTurn) -> T) -> Result<T, String> {
         let mut slot = self.turn.lock().unwrap();
         slot.as_mut()
             .filter(|turn| turn.admission == run)
@@ -330,6 +331,12 @@ impl NativeGatewayTransport {
         Ok(params)
     }
 
+    async fn child_list(&self, sid: &str, run: &str) -> super::Reply {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let _ = self.with_turn(run, |t| t.children.refresh = false);
+        self.connection.call("subagent.list", json!({"session_id":sid})).await
+    }
+
     pub(crate) async fn execute(
         &self,
         mut p: SendMessagePayload,
@@ -401,6 +408,7 @@ impl NativeGatewayTransport {
         *self.turn.lock().unwrap() = Some(ActiveTurn {
             session: sid.into(),
             admission: id.into(),
+            children: Default::default(),
             generation: receipt["execution_generation"].as_i64(),
             pending: HashMap::new(),
             seen: HashSet::new(),
@@ -419,7 +427,31 @@ impl NativeGatewayTransport {
             emit(StreamEvent::QueueState { queued: true })?;
         }
         let mut stream = Projection::default();
-        while let Some(frame) = subscription.events.recv().await {
+        // Coalesce a fan-out's start frames. No timer or RPC before delegation,
+        // no detached task and no list latency on the parent event path.
+        let mut refresh: Option<futures_util::future::BoxFuture<'_, super::Reply>> = None;
+        loop {
+            let frame = if let Some(read) = &mut refresh {
+                tokio::select! {
+                    frame = subscription.events.recv() => frame,
+                    result = read => {
+                        refresh = None;
+                        let list = result.unwrap_or(Value::Null);
+                        let (events, again) = self.with_turn(id, |t| (
+                            t.children.sync(&self.profile, &list),
+                            std::mem::take(&mut t.children.refresh)
+                        ))?;
+                        for event in events { emit(event)?; }
+                        if again {
+                            refresh = Some(Box::pin(self.child_list(sid, id)));
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                subscription.events.recv().await
+            };
+            let Some(frame) = frame else { break };
             let params = &frame["params"];
             if params["session_id"] != sid {
                 continue;
@@ -465,6 +497,17 @@ impl NativeGatewayTransport {
             }
             if let Some(g) = generation {
                 self.with_turn(id, |t| t.generation = Some(g))?;
+            }
+            if kind.starts_with("subagent.")
+                || (matches!(kind, "tool.start" | "tool.complete") && body["name"] == "delegate_task")
+            {
+                let (events, schedule) = self.with_turn(id, |t| (
+                    t.children.observe(&self.profile, kind, body),
+                    refresh.is_none() && std::mem::take(&mut t.children.refresh)
+                ))?;
+                for event in events { emit(event)?; }
+                if schedule { refresh = Some(Box::pin(self.child_list(sid, id))); }
+                if kind.starts_with("subagent.") { continue; }
             }
             match kind {
                 "message.start" => emit(StreamEvent::QueueState { queued: false })?,
@@ -526,7 +569,17 @@ impl NativeGatewayTransport {
                     return Ok(());
                 }
                 _ => {
-                    for ev in stream.project(kind, body)? {
+                    for mut ev in stream.project(kind, body)? {
+                        if body["name"] == "delegate_task" {
+                            let content = match &mut ev {
+                                StreamEvent::ToolCallStarted { arguments, .. } => Some(arguments),
+                                StreamEvent::ToolCallFinished { output, .. } => Some(output),
+                                _ => None,
+                            };
+                            if let Some(s) = content {
+                                *s = crate::delegation::tool_preview(&self.profile, s);
+                            }
+                        }
                         emit(ev)?;
                     }
                 }

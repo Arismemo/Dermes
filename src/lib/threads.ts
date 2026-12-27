@@ -74,6 +74,10 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
       messages.push({
         ...message,
         activities: undefined,
+        ...(message.subagents && { subagents: Array.isArray(message.subagents)
+          ? message.subagents.filter(row => row && typeof row.key === "string" && typeof row.title === "string")
+            .map(row => ({ ...row, verified: false, acceptingSteer: false }))
+          : undefined }),
         status: message.status === "streaming" ? "cancelled" : message.status,
         ...(Array.isArray(message.steeredNotes) && !message.additions && {
           additions: message.steeredNotes.map((text, i) => ({ id: "legacy-" + i, text, status: "accepted" as const })),

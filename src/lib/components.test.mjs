@@ -559,3 +559,17 @@ test("检查点入口仅在有权限、完成文件工具调用的回答悬停�
   for(const variant of [{status:"streaming"},{role:"user"},{toolCalls:[]},{status:"error"}])
     assert.doesNotMatch(bubble(variant),/回滚变更/);
 });
+
+test("M10 仅有子代理事件也能展开轨迹，默认不挂载日志与控制，API 不显示历史控件", () => {
+  const { MessageItem } = components("MessageItem.tsx");
+  const message = {role:"assistant",content:"",status:"streaming",subagents:[
+    {status:"running",title:"目标一"},{status:"completed"},{status:"running"},
+  ]};
+  const html = render(React.createElement(MessageItem, {message}));
+  assert.match(html,/2 个子代理运行中（1\/3 已完成）/);
+  assert.doesNotMatch(html,/目标一|<input|data-subagents|中止/);
+  const api = render(React.createElement(MessageItem,{message,childScope:null}));
+  assert.doesNotMatch(api,/子代理|协作|<input/);
+  const settled = render(React.createElement(MessageItem,{message:{...message,status:"done"}}));
+  assert.doesNotMatch(settled,/运行中|animate-spin/);
+});

@@ -1,3 +1,4 @@
+mod subagents;
 use super::*;
 use crate::hermes::{SendMessagePayload, StreamEvent};
 use tauri::ipc::{Channel, InvokeResponseBody};

@@ -1,3 +1,4 @@
+import type { ChildScope } from "../lib/subagents";
 import { fileTurn } from "../lib/rollback";
 import { validAnchor } from "../lib/additions";
 import type { Addition } from "../types";
@@ -17,6 +18,7 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
 
 interface MessageItemProps {
+  childScope?: ChildScope | null;
   message: ChatMessage;
   onDecideApproval?: (
     approval: PendingApproval,
@@ -29,7 +31,7 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, childScope, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
     const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
@@ -104,6 +106,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
       );
     };
     const hasTrace =
+      Boolean(childScope !== null && message.subagents?.length) ||
       Boolean(message.reasoning) ||
       Boolean(message.toolCalls && message.toolCalls.length > 0);
 
@@ -125,6 +128,8 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </div>
         )}
         <ExecutionTrace
+          childScope={childScope}
+          subagents={childScope === null ? undefined : message.subagents}
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}
           steeredNotes={notes.filter(n => n.status === "accepted").map(n => n.text)}

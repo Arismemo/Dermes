@@ -1,4 +1,4 @@
-//! 仅在首次连接或探活时决议引擎。每轮持有自己的连接快照，控制操作不再查配置。
+//! 仅在首次连接或探活时决议引擎。每轮持有自己的连接快照，控制操作不重新路由。
 use crate::bots::{self, BotsWorkspaceState};
 use crate::config::ProfileConfig;
 use crate::hermes::{self, ApiFailure, NodeCapabilities, SendMessagePayload, StreamEvent};
@@ -296,6 +296,13 @@ pub enum BackendTransport {
 }
 
 impl BackendTransport {
+    pub(crate) fn child_transport(self) -> Result<NativeGatewayTransport, String> {
+        match self {
+            Self::Gateway(native) => Ok(native),
+            Self::Api(_) => Err("单独操作子代理需要本轮的 Native Gateway 连接".into()),
+        }
+    }
+
     #[cfg(test)]
     pub fn profile(&self) -> &ProfileConfig {
         match self {

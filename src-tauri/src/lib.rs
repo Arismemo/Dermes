@@ -1,6 +1,7 @@
 //! Dermes 桌面客户端的后端入口：注册 Tauri Commands、挂载毛玻璃、管理流与 SSH 隧道的生命周期。
 pub mod bots;
 pub mod config;
+mod delegation;
 pub mod hermes;
 pub mod management;
 mod native_gateway;
@@ -1152,6 +1153,9 @@ pub fn run() {
             send_message,
             cancel_stream,
             steer_stream,
+            native_gateway::subagents::tail_subagent,
+            native_gateway::subagents::steer_subagent,
+            native_gateway::subagents::interrupt_subagent,
             respond_approval,
             fetch_workspace_catalog,
             skills::fetch_skills_workspace,

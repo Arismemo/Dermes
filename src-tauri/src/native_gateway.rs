@@ -4,6 +4,7 @@ mod business;
 pub(crate) mod rollback;
 mod routines;
 mod turn;
+pub(crate) mod subagents;
 
 use crate::bots;
 use crate::config::ProfileConfig;
@@ -696,7 +697,7 @@ pub(crate) struct GatewayPool {
 pub(crate) struct NativeGatewayTransport {
     pub(crate) connection: Arc<GatewayConnection>,
     pub(crate) bot: String,
-    reasoning_models: Vec<String>,
+    profile: Arc<ProfileConfig>,
     local_home: Option<PathBuf>,
     pub(crate) ssh: Option<GatewaySsh>,
     // 只在同一轮及它的控制句柄之间共享。池只缓存连接，不缓存轮次。
@@ -792,7 +793,7 @@ impl GatewayPool {
             ssh: ssh.clone(),
             connection,
             bot: bot.into(),
-            reasoning_models: profile.reasoning_models.clone(),
+            profile: Arc::new(profile.clone()),
             turn: Default::default(),
             local_home: if bots::is_direct_local_profile(profile) {
                 app.gateway.local_cli().map(|(_, home)| home)
