@@ -1191,7 +1191,6 @@ export const App: React.FC = () => {
     : draftModelOverride;
 
   const composerProps: Omit<ComposerProps, "centered"> = {
-    familiarLevel: threads.length,
     isStreaming: Boolean(activeRequestId),
     canSteer,
     skills: catalog?.skills ?? [],

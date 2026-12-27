@@ -18,7 +18,6 @@ const MAX_IMAGES = 6;
 
 export interface ComposerProps {
   centered: boolean;
-  familiarLevel: number;
   isStreaming: boolean;
   /** 当前节点支持运行中插话时，生成期间输入的文字可以发给正在跑的任务 */
   canSteer: boolean;
@@ -51,7 +50,6 @@ function dirLabel(dir: string): string {
 
 export const Composer: React.FC<ComposerProps> = ({
   centered,
-  familiarLevel,
   isStreaming,
   canSteer,
   skills,
@@ -300,12 +298,6 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  // 渐进式占位文案：新手期零噪音，满 3 次对话后轻声提示高阶入口
-  const placeholder =
-    familiarLevel >= 3
-      ? "发消息给 Hermes... (输入 / 或按 ⌘K 唤出命令)"
-      : "发消息给 Hermes...";
-
   // 生成期间：能插话的节点保留输入，敲了字按钮就变成插话；不能插话的节点只给停止按钮
   const steerMode = isStreaming && canSteer;
   const showStop = isStreaming && !(steerMode && input.trim());
@@ -375,7 +367,7 @@ export const Composer: React.FC<ComposerProps> = ({
               placeholder={
                 steerMode
                   ? "补充一句要求，Enter 插话给正在运行的任务..."
-                  : placeholder
+                  : "发消息给 Hermes..."
               }
               className="flex-1 max-h-[180px] resize-none bg-transparent text-[14.5px] leading-6 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none selectable-text disabled:opacity-60"
             />
