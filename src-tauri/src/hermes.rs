@@ -182,6 +182,12 @@ pub enum StreamEvent {
         choice: String,
     },
     #[serde(rename_all = "camelCase")]
+    SessionUsage {
+        input_tokens: u64,
+        output_tokens: u64,
+        total_tokens: u64,
+    },
+    #[serde(rename_all = "camelCase")]
     Usage {
         input_tokens: u64,
         output_tokens: u64,

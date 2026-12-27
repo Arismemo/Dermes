@@ -353,7 +353,7 @@ async fn new_image_turn_uses_one_turn_model_metadata_and_projects_only_matching_
             ("status.update", json!({"kind":"compacted"})),
             (
                 "message.complete",
-                json!({"text":"hello!","status":"complete","usage":{"input_tokens":6,"output_tokens":2}}),
+                json!({"text":"hello!","status":"complete","usage":{"input":6,"output":2,"total":8}}),
             ),
         ] {
             send(&mut ws, event(kind, body)).await;
@@ -375,7 +375,7 @@ async fn new_image_turn_uses_one_turn_model_metadata_and_projects_only_matching_
         assert_eq!(next(&mut rx, "activity").await["running"], running);
     }
     assert_eq!(next(&mut rx, "text_delta").await["delta"], "!");
-    assert_eq!(next(&mut rx, "usage").await["totalTokens"], 8);
+    assert_eq!(next(&mut rx, "session_usage").await["totalTokens"], 8);
     assert_eq!(next(&mut rx, "completed").await["sessionId"], "desk");
 }
 

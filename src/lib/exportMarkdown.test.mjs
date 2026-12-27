@@ -13,6 +13,7 @@ test("M11 commands are local, including during steering", () => {
 
 test("local estimates keep usage separate and hidden categories unknown", () => {
   assert.deepEqual(estimate([]).counts, [null, null, null, null, null]);
+  assert.equal(estimate([{content:"ok",usage:{inputTokens:999,sessionTotal:true}}]).used, null);
   const r = estimate([{content:"hello",usage:{inputTokens:11}}, {content:"ok",usage:{inputTokens:900},
     toolCalls:[{arguments:"{}",output:"result!"}]}]);
   assert.equal(r.used, 900);

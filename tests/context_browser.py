@@ -60,7 +60,8 @@ def check(page, url, mode):
     page.locator('[data-space="coder"]').click()
     command("核对工作区")
     page.wait_for_function("!!window.proceed")
-    page.evaluate("emit('usage',{inputTokens:824,outputTokens:60,totalTokens:884})")
+    page.evaluate("type => emit(type,{inputTokens:824,outputTokens:60,totalTokens:884})",
+                  "usage" if api else "session_usage")
     command("/context")
     expect(dialog).to_be_visible()
     if not api:
@@ -71,6 +72,8 @@ def check(page, url, mode):
     main.get_by_role("button", name="执行记录").click()
     token = main.get_by_role("button", name="Tokens:")
     expect(token).to_contain_text("824")
+    if not api:
+        expect(token).to_contain_text("会话累计")
     attach(text)
     text.fill("未发送草稿")
     if mode == "late":
@@ -92,10 +95,12 @@ def check(page, url, mode):
     expect(dialog.locator("[data-context-bar] span")).to_have_count(5)
     if api or mode == "absent":
         expect(dialog).to_contain_text("本地估算")
-        expect(dialog).to_contain_text("824")
         if api:
+            expect(dialog).to_contain_text("824")
             expect(button).to_have_count(0)
             assert page.evaluate("!reads.length")
+        else:
+            expect(dialog).not_to_contain_text("824")
         shot(page, "m11-" + mode)
     else:
         expect(dialog).to_contain_text("9,600")
