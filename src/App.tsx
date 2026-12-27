@@ -355,13 +355,14 @@ export const App: React.FC = () => {
     setActiveBotId(botId);
   };
 
+  // 流结束那一下也要触发：圆桌散场时对话内容没有再变，只盯着对话的话最后一次写盘会漏掉
   useEffect(() => {
     if (streamingRef.current) return;
     const delay = streamJustEndedRef.current ? 0 : PERSIST_DEBOUNCE_MS;
     streamJustEndedRef.current = false;
     const timer = window.setTimeout(() => persistThreads(threads), delay);
     return () => window.clearTimeout(timer);
-  }, [threads]);
+  }, [threads, activeRequestId]);
 
   // 启动时清洗过的对话马上写回去，别让"还在生成"的旧状态一直留在磁盘上。
   // 还没有任何对话时不写：新键一有内容，下次启动就不再去读旧键了。
