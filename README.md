@@ -1,20 +1,96 @@
+[English](README.md) · [简体中文](README.zh-CN.md)
+
 # Dermes
 
-Dermes 是 Hermes Agent 的 macOS 桌面客户端。界面上只有一个窗口和一个输入框，其余能力在用到的时候才出现。
+[![CI](https://github.com/Arismemo/Dermes/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/Arismemo/Dermes/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Arismemo/Dermes?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
+[![Platform: macOS](https://img.shields.io/badge/Platform-macOS-lightgrey?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
+[![Tauri: v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white&style=flat-square)](https://v2.tauri.app/)
 
-仓库：https://github.com/Arismemo/Dermes
+Dermes is a lightweight, native macOS desktop client for [Hermes Agent](https://github.com/NousResearch/hermes-agent), built with Tauri 2. It follows a progressive-minimalist design: a new window holds nothing but a title and an input box, and everything else appears only when it is needed.
 
-## 能做什么
+> [!NOTE]
+> The interface text is in Chinese only. Release builds are ad-hoc signed and not notarized, so macOS asks for confirmation on first launch (see [Install](#install)).
 
-- 对话走 Hermes API Server 的 `/v1/runs`：`Esc` 让服务端真正停掉任务，运行中可以插话，受保护操作会在回答下方滑出审批卡片。旧版节点自动回退到 `/v1/responses`
-- 直接粘贴或拖入图片、代码和文本文件；输入 `@` 呼出服务端已安装的 Skills
-- `/cwd <路径>` 指定当前对话的工作目录；`⌘K` 里可以只给当前对话换模型
-- 侧栏把本地对话和 CLI、Telegram、Cron 等平台上的服务端会话合成一份列表，点开可以接着聊，悬停回答可以派生分支
-- `⌘K` 里的定时任务面板可以查看、新建、暂停和立即触发 Cron 任务
+## Screenshots
 
-## 配置
+The screenshots were taken against a mock API server; all content in them is synthetic.
 
-配置文件在 `~/.config/dermes/config.toml`，权限是 `0600`，按 `⌘,` 可以直接打开编辑：
+**Day 0.** A new window is a title and an input box.
+
+<img src="assets/screenshots/day-0.png" alt="Dermes on first launch: a dark window with only a centered title and an input box" width="720">
+
+| Inline approval | Execution trace |
+| --- | --- |
+| <img src="assets/screenshots/inline-approval.png" alt="An approval card under a running answer, asking to allow a terminal command, with buttons to allow once, allow for this session, or deny"> | <img src="assets/screenshots/execution-trace.png" alt="An expanded execution trace listing two tool calls and token usage, followed by the answer and a code block"> |
+
+**Scheduled jobs.** The cron panel, opened from the command palette.
+
+<img src="assets/screenshots/cron-jobs.png" alt="The cron jobs panel listing one scheduled job with actions to run, pause, and delete">
+
+## Features
+
+- **One window, three stages.** Stage 0 is a centered input box and nothing else. Stage 1 begins with the first message: the input docks to the bottom, tool activity runs as a single live line, and once there are two conversations the sidebar entry appears (hover the left edge to peek, press `⌘B` to pin). Stage 2 keeps the rest out of sight until it is asked for: the command palette (`⌘K` or `/`) holds sessions, nodes, model, working directory, fork, and scheduled jobs, and the title bar shows a node switcher only with two or more profiles.
+- **Two transports, negotiated automatically.** On connect Dermes reads `GET /v1/capabilities`. Nodes that expose the Runs API are driven through `POST /v1/runs`; others fall back to `POST /v1/responses`, so older Hermes installations keep working.
+- **Inline approvals.** When Hermes wants to run a protected operation, an approval card slides in under the running answer, naming the tool and the command. Allow once, allow for this session, or deny, with the mouse or with `Y`, `S`, `N`.
+- **Steer and real stop.** While a task runs, the input box stays available: text you enter is sent as a steer message and injected at the next tool boundary. `Esc` asks the server to stop the run instead of only closing the stream.
+- **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer notes, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
+- **Attachments without buttons.** Paste a screenshot (`⌘V`) or drop images and text or code files onto the window. Thumbnails and file chips appear only while something is attached. Images go in as image data (up to 8 MB, downscaled when large) and text files up to 200 KB are inlined as context. Files that look like credentials (`.env`, `*.pem`, `*.key`) are skipped.
+- **Skills, working directory, and model per conversation.** `@` opens a completion list of the skills installed on the server. `/cwd <path>` binds the conversation to a working directory and `/model` overrides the model for that conversation only; each shows as a chip under the input that clears with one click.
+- **Sessions across platforms.** The sidebar merges local conversations with sessions started elsewhere (CLI, Telegram, Slack, cron) and tags each with its source. Opening one loads its history, and Fork on an answer branches the conversation from that point.
+- **Scheduled jobs.** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs.
+- **Multiple nodes and SSH tunnels.** Profiles live in one TOML file, and a profile can open an SSH port forward before connecting. The node switcher appears only with two or more profiles; a status capsule appears only when the connection fails.
+
+## How it works
+
+Dermes is a Tauri 2 app: a React interface rendered by the system WebKit view, with a Rust backend. The interface never calls Hermes itself. Every request and event stream goes through a Rust command, which keeps the API key out of the web view and needs no CORS configuration. The server stays the source of truth for the conversation context; Dermes only keeps a local copy of what was said.
+
+Stop, steer, and approvals need the Runs API. On servers that do not provide it, `Esc` only closes the local stream and the task keeps running on the server, the input box is disabled until the task ends, and approvals are not available.
+
+## Install
+
+Download the build for your Mac from the [latest release](https://github.com/Arismemo/Dermes/releases/latest):
+
+| Mac | Disk image | App archive |
+| --- | --- | --- |
+| Apple Silicon | `Dermes_<version>_aarch64.dmg` | `Dermes_<version>_aarch64.app.tar.gz` |
+| Intel | `Dermes_<version>_x86_64.dmg` | `Dermes_<version>_x86_64.app.tar.gz` |
+
+Open the disk image and drag Dermes into Applications. The app archive holds the same signed app without the disk image, for scripted installs.
+
+Dermes requires macOS 11 or later. Builds are produced and checked on Apple Silicon; the Intel build is cross-compiled and has not been tested on Intel hardware.
+
+### First launch
+
+Release builds are ad-hoc signed and not notarized, so Gatekeeper refuses to open them until you approve. Either:
+
+1. In Finder, Control-click Dermes in Applications and choose Open, then confirm in the dialog. If the dialog offers no way to open the app, approve it under System Settings, Privacy & Security, Open Anyway.
+2. Or clear the quarantine flag in Terminal:
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Dermes.app
+   ```
+
+### Verify a download
+
+Each release ships a `SHA256SUMS.txt`. Put it in the same folder as the downloaded files and run:
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+## First-time setup
+
+### 1. Run a Hermes API server
+
+Dermes does not include an agent. It connects to the API server of a Hermes Agent installation, which listens on `http://127.0.0.1:8642` by default. Enable it and start the gateway as described in the upstream [API server documentation](https://hermesagent.com/docs/user-guide/features/api-server), and keep the API key at hand.
+
+Dermes is tested against Hermes Agent v1.1.1.
+
+### 2. Fill in the config file
+
+On first launch Dermes creates `~/.config/dermes/config.toml` with a placeholder key. Press `⌘,` to open it in your default editor, or create it yourself:
 
 ```toml
 active_profile = "local"
@@ -23,30 +99,108 @@ active_profile = "local"
 id = "local"
 name = "Local Hermes"
 base_url = "http://127.0.0.1:8642"
-api_key = "<你的 API Key>"
+api_key = "<API key of your Hermes API server>"
 model = "hermes-agent"
 ```
 
-节点在前，密钥只留在本机。远程节点可以加一行 `ssh_tunnel = "ssh -N -L 8642:127.0.0.1:8642 user@host"`，应用会在连接前把隧道拉起来。
+The file stores the API key in plain text. Dermes writes it with `0600` permissions; keep it that way, especially if you edit the file yourself:
 
-从 HermesLite 升级过来时，第一次启动会把 `~/.config/hermes-lite/config.toml` 原样复制到新位置，旧文件保留不动。
-
-## 开发
-
-需要 Rust、Node.js 22 和 Xcode Command Line Tools。
-
-```bash
-npm install
-npm run tauri dev      # 开发调试
-npm run tauri build    # 打包，产物在 src-tauri/target/release/bundle/
+```sh
+chmod 600 ~/.config/dermes/config.toml
 ```
 
-提交前跑一遍检查：
+Dermes re-reads the file whenever the window regains focus, so edits apply without a restart.
 
-```bash
-cd src-tauri && cargo test   # Rust 侧
-npm test                     # 前端的纯逻辑
-npx tsc --noEmit && npm run build
+### 3. Add a remote node (optional)
+
+A profile with an `ssh_tunnel` line makes Dermes open the port forward before it connects. With two or more profiles, a node switcher appears in the title bar and `⌘K` lists every node.
+
+```toml
+active_profile = "local"
+
+[[profiles]]
+id = "local"
+name = "Local Hermes"
+base_url = "http://127.0.0.1:8642"
+api_key = "<local API key>"
+model = "hermes-agent"
+
+[[profiles]]
+id = "remote"
+name = "Remote Workstation"
+base_url = "http://127.0.0.1:18642"
+api_key = "<remote API key>"
+model = "hermes-agent"
+ssh_tunnel = "ssh -N -L 18642:127.0.0.1:8642 user@remote-host"
 ```
 
-设计文档在 `docs/` 目录下。
+The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single and double quotes are honored and `~/` expands to your home directory. The tunnel runs with `BatchMode=yes`, so it has to authenticate with a key or an agent rather than a password.
+
+> Upgrading from HermesLite (v0.2): if `~/.config/dermes/config.toml` does not exist yet, Dermes copies `~/.config/hermes-lite/config.toml` on first launch and leaves the old file in place. Conversation history is not carried over.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `Enter` | Send the message |
+| `Shift`+`Enter` | Insert a new line |
+| `Esc` | Close the top overlay; otherwise stop the running task |
+| `⌘K`, or `/` in an empty input box | Open the command palette |
+| `↑` `↓`, `Enter` | Move through the palette and run the selected action |
+| `⌘N` | New conversation |
+| `⌘B` | Pin or unpin the sidebar |
+| `⌘,` | Open `config.toml` in the default editor |
+| `@` | Pick a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
+| `Enter` while a task is running | Send the text as a steer message |
+| `Y`, `S`, `N` | On an approval card: allow once, allow for this session, deny |
+
+Commands typed into the palette:
+
+| Command | Action |
+| --- | --- |
+| `/cwd <path>` | Bind the current conversation to a working directory |
+| `/model` | Override the model for the current conversation |
+| `/jobs` | Open the cron jobs panel |
+| `/fork` | Branch the current conversation from its latest answer |
+
+## Build from source
+
+You need macOS with the Xcode Command Line Tools, Node.js 22, and a stable Rust toolchain.
+
+```sh
+git clone https://github.com/Arismemo/Dermes.git
+cd Dermes
+npm ci
+npm run tauri dev
+```
+
+Run all checks before opening a pull request:
+
+```sh
+npx tsc --noEmit
+npm test
+npm run build    # The Rust build embeds dist/, so build the frontend first
+cd src-tauri
+cargo check --all-targets
+cargo test
+```
+
+`npm run tauri build` produces a release bundle in `src-tauri/target/release/bundle/`. A plain local build carries only the linker's signature on the executable; to seal the bundle the same way the releases do:
+
+```sh
+codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.app
+```
+
+## Documentation
+
+Design and implementation notes are in [`docs/`](docs): files `01` to `03` cover v0.2 and files `04` to `06` cover v0.3. They are written in Chinese.
+
+[CONTRIBUTING.md](CONTRIBUTING.md) describes the development setup, the checks that CI runs, and the pull request flow. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
+
+## License
+
+Dermes is released under the [MIT License](LICENSE).
+
+## Acknowledgements
+
+Dermes is a client for [Hermes Agent](https://github.com/NousResearch/hermes-agent) by Nous Research. It is an independent project and is not affiliated with or endorsed by Nous Research.
