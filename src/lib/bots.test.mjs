@@ -13,6 +13,7 @@ import {
   formatBotJobName,
   initialRoundtableQueue,
   isRoundtablePass,
+  isRoundtableThread,
   jobBotId,
   mentionedRoomBots,
   parseJobBotTag,
@@ -84,6 +85,13 @@ test("每个分身在每个节点上只有一段永久 Bot Chat，标题固定",
   assert.equal(canonicalThreadId("remote", "coder"), "botchat:remote:coder");
   assert.equal(canonicalThreadId("local", "default"), "botchat:local:default");
   assert.equal(canonicalSessionKey("coder"), "botchat-coder");
+});
+
+test("两位以上与会的分身才算圆桌对话", () => {
+  assert.equal(isRoundtableThread({ participantBotIds: ["coder", "reviewer"] }), true);
+  assert.equal(isRoundtableThread({ participantBotIds: ["a", "b", "c", "d"] }), true);
+  assert.equal(isRoundtableThread({ participantBotIds: ["coder"] }), false);
+  assert.equal(isRoundtableThread({}), false);
 });
 
 test("任务名里的 [bot:<id>] 前缀能读能写，读写往返一致", () => {

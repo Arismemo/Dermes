@@ -64,10 +64,17 @@ export function canonicalSessionKey(botId: string): string {
   return `botchat-${botId}`;
 }
 
+/** 这段对话是不是多专家圆桌：有两位以上与会的分身就是 */
+export function isRoundtableThread(
+  thread: Pick<ChatThread, "participantBotIds">
+): boolean {
+  return (thread.participantBotIds ?? []).length >= 2;
+}
+
 export function ensureCanonicalBotThread(
   threads: ChatThread[],
   profileId: string,
-  bot: BotSummary,
+  bot: Pick<BotSummary, "id">,
   now = Date.now()
 ): { thread: ChatThread; nextThreads: ChatThread[] } {
   const id = canonicalThreadId(profileId, bot.id);

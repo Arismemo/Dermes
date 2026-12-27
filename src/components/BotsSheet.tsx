@@ -31,6 +31,8 @@ interface BotsSheetProps {
   multiplexEnabled: boolean;
   models: ModelOption[];
   onSelectBot: (botId: string) => void;
+  /** 一位分身被删掉了：它的永久主对话留在本地也没有去处 */
+  onBotDeleted?: (botId: string) => void;
   onRefreshBots: () => Promise<void>;
   onNotify: (text: string) => void;
 }
@@ -54,6 +56,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
   multiplexEnabled,
   models,
   onSelectBot,
+  onBotDeleted,
   onRefreshBots,
   onNotify,
 }) => {
@@ -175,6 +178,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
     setConfirmDeleteId(null);
     try {
       await invoke("delete_bot", { botId });
+      onBotDeleted?.(botId);
       await onRefreshBots();
       if (activeBotId === botId) {
         onSelectBot("default");

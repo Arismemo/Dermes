@@ -194,6 +194,35 @@ test("从对话中间派生：本地分支切到分支点为止", () => {
   assert.equal(source.messages.length, 4);
 });
 
+test("分支记着原对话发给哪位专家分身，但不带走永久主对话和圆桌的身份", () => {
+  const canonical = {
+    id: "botchat:local:coder",
+    title: "Bot Chat",
+    profileId: "local",
+    botId: "coder",
+    isCanonicalBotChat: true,
+    sessionKey: "botchat-coder",
+    remoteSessionId: "sess_1",
+    lastResponseId: null,
+    messages: [message("u1", "user", "第一句", "done")],
+    updatedAt: 1,
+  };
+  const branch = forkThreadAt(canonical, "u1", "th_branch", 9);
+  // 分支里说的话照样发给 coder，不会串到 default 去
+  assert.equal(branch.botId, "coder");
+  // 分支是一段普通对话：不藏在花名册后面，/new 也不必改成 /compact
+  assert.equal(branch.isCanonicalBotChat, undefined);
+  assert.equal(branch.remoteSessionId, null);
+
+  const roundtable = { ...canonical, id: "th_1", isCanonicalBotChat: undefined, participantBotIds: ["coder", "reviewer"] };
+  const copy = forkThreadAt(roundtable, "u1", "th_copy", 9);
+  assert.equal(copy.participantBotIds, undefined);
+
+  // 没有分身的对话，分支里也不多出这个字段
+  const plain = { ...canonical, botId: undefined, isCanonicalBotChat: undefined };
+  assert.equal(Object.hasOwn(forkThreadAt(plain, "u1", "th_plain", 9), "botId"), false);
+});
+
 test("在对话末尾派生：接得上响应链，但不带原会话 id", () => {
   const bound = {
     id: "remote:sess_1",
