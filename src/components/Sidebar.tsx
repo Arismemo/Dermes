@@ -32,15 +32,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       onMouseLeave={isFloating ? onMouseLeaveFloating : undefined}
       className={containerClass}
     >
+      {/* 顶栏只放固定/收起按钮并靠右：常驻时窗口红绿灯压在左上角 */}
       <div
         data-tauri-drag-region={!isFloating ? true : undefined}
-        className={`flex items-center justify-between px-3 ${
-          isFloating ? "h-9 pt-1" : "h-11 pl-[76px]"
+        className={`flex items-center justify-end px-3 ${
+          isFloating ? "h-9 pt-1" : "h-11"
         } shrink-0`}
       >
-        <span className="text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-          历史对话
-        </span>
         <button
           type="button"
           onClick={onTogglePin}

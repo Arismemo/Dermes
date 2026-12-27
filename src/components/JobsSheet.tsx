@@ -94,7 +94,7 @@ export const JobsSheet: React.FC<JobsSheetProps> = ({ open, onClose }) => {
     ? "正在读取定时任务..."
     : error
       ? "没有取到定时任务列表"
-      : "暂无后台定时任务（点击右上角 + 可快速创建）";
+      : "暂无后台定时任务";
 
   return (
     <div

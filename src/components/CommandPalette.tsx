@@ -407,7 +407,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             placeholder={
               mode === "cwd"
                 ? "输入工作目录路径，例如 ~/code/hermes"
-                : "搜索命令、切换节点或查找历史对话...（也可以敲 /cwd、/model、/jobs、/fork）"
+                : "搜索命令、切换节点或查找历史对话..."
             }
             className="w-full bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
           />
