@@ -60,7 +60,7 @@ cargo test
 ## Branches, commits, and pull requests
 
 - Branch from `main` and keep to one change, or one closely related group of changes, per branch.
-- Commit subjects follow the existing history: a type, a colon, and a short summary, for example `新增: 支持导出会话` or `修复: 隧道握手期间 Esc 无效`. The types in use are `新增` (add), `修复` (fix), `重构` (refactor), and `优化` (improve). Summaries may be written in Chinese or English.
+- Commit subjects follow the existing history: a type, a colon, and a short summary, for example `新增: 支持导出会话` or `修复: 隧道握手期间 Esc 无效`. The types in use are `新增` (add), `修复` (fix), `重构` (refactor), and `优化` (improve); dependency updates use `升级` (upgrade). Summaries may be written in Chinese or English.
 - Reference the issue a change addresses in the pull request description.
 - Fill in the pull request template: say what changed and why, describe how you verified it, and tick the checks you ran.
 - For a user-visible change, add a line under `Unreleased` in `CHANGELOG.md`.
