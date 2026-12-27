@@ -6,6 +6,7 @@ export interface ProfilePublic {
   baseUrl: string;
   model: string;
   hasSshTunnel: boolean;
+  workspaceSshTarget?: string;
 }
 
 export interface BootstrapState {
@@ -196,6 +197,7 @@ export type StreamEvent =
   | { type: "paused_unknown"; admission: PausedUnknown }
   | ({ type: "activity" } & Activity)
   | { type: "queue_state"; queued: boolean }
+  | { type: "workspace_resolved"; labels: string[]; notice?: string | null }
   | { type: "pending_steer"; text: string }
   | {
       type: "started";

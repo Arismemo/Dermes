@@ -860,3 +860,320 @@ async fn workspace_completion_and_single_literal_expansion_on_bot_socket() {
     });
     assert!(outcome.is_err());
 }
+
+#[tokio::test]
+async fn ssh_workspace_bound_host_only_from_completion_to_submit() {
+    use std::os::unix::fs::symlink;
+    let mut f = Fixture::new().await;
+    let files = Fixture::new().await;
+    let client = files.home.join("client");
+    let server = files.home.join("server");
+    for root in [&client, &server] {
+        fs::create_dir_all(root.join("src")).unwrap();
+    }
+    fs::write(client.join("src/a.ts"), "CLIENT_SENTINEL").unwrap();
+    fs::write(client.join("client.ts"), "CLIENT_ONLY").unwrap();
+    fs::write(server.join("src/a.ts"), "before").unwrap();
+    fs::write(server.join("src/.env"), "ENV_SENTINEL").unwrap();
+    fs::write(server.join("id_rsa"), "KEY_SENTINEL").unwrap();
+    fs::write(server.join("secret.pem"), "PEM_SENTINEL").unwrap();
+    fs::write(files.home.join("outside"), "OUTSIDE_SENTINEL").unwrap();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .current_dir(&files.home)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid"
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["add", "server", "outside"]);
+    git(&["commit", "-qm", "mock"]);
+    fs::write(
+        server.join("src/a.ts"),
+        "REMOTE_SENTINEL @diff @file:src/.env",
+    )
+    .unwrap();
+    git(&["add", "server/src/a.ts"]);
+    git(&["mv", "server/secret.pem", "server/public.txt"]);
+    git(&["rm", "-q", "server/id_rsa"]);
+    fs::write(server.join("src/.env"), "ENV_CHANGED").unwrap();
+    fs::write(files.home.join("outside"), "OUTSIDE_CHANGED").unwrap();
+    symlink("../outside", server.join("alias")).unwrap();
+    symlink("src/.env", server.join("linked")).unwrap();
+    symlink("../client", server.join("escape")).unwrap();
+    fs::write(server.join("large"), "x".repeat(120 * 1024 + 1)).unwrap();
+    fs::create_dir(server.join("build")).unwrap();
+    fs::write(server.join("build/heavy"), "heavy").unwrap();
+    for name in ["one", "two", "three"] {
+        fs::write(server.join(name), "界".repeat(34000)).unwrap();
+    }
+
+    f.profile.ssh_tunnel = Some("ssh -N -L 18642:127.0.0.1:8642 user@mock".into());
+    let profile = f.profile.clone();
+    let target = profile.workspace_ssh_target().unwrap();
+    let app = Arc::get_mut(&mut f.app).unwrap();
+    app.gateway.mock_cli = None;
+    app.config_loader = Arc::new(move || {
+        Ok(AppConfig {
+            active_profile: profile.id.clone(),
+            profiles: vec![profile.clone()],
+        })
+    });
+    let addr = f.listener.local_addr().unwrap();
+    // Two host namespaces with the same absolute path. Translate only at
+    // the simulated SSH boundary. Execute the production helper unchanged.
+    script(
+        &f.home.join("mock-ssh"),
+        &format!(
+            r#"
+export HERMES_HOME='{}'
+export PATH="$HERMES_HOME:/usr/bin:/bin"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -W ]; then
+    [ "$2" = "{addr}" ] && [ "$3" = user@mock ] || exit 1
+    exec /usr/bin/nc 127.0.0.1 {}
+  fi
+  if [ "$1" = user@mock ]; then
+    case "$2" in
+      *'gateway attach'*) exec /bin/sh -c "$2";;
+      *'src/a.ts'*|*'CLIENT_SENTINEL'*) exit 2;;
+      *'python3'*)
+        [ ! -e "$HERMES_HOME/deny" ] || exit 11
+        set -o pipefail
+        sed 's|{client}|{server}|g' | /bin/sh -c "$2" | sed 's|{server}|{client}|g'
+        exit $?;;
+    esac
+  fi
+  shift
+done
+exit 1"#,
+            f.home.display(),
+            addr.port(),
+            client = client.display(),
+            server = server.display()
+        ),
+    );
+    let (native, mut ws, _) = f.pair("coder").await;
+    let profile = native.meta()["profile_id"].clone();
+    let dir = client.to_str().unwrap();
+    let info =
+        json!({"terminal_backend":"local","cwd":dir,"profile_id":profile,"source":"desktop"});
+    let route = crate::workspace_backend(&f.app, "local", Some("coder"), "gateway", Some(&target))
+        .await
+        .unwrap();
+    assert!(
+        crate::workspace_backend(&f.app, "local", Some("coder"), "gateway", None)
+            .await
+            .is_err()
+    );
+    let (items, ()) =
+        tokio::join!(
+            route.complete_workspace(Some("desk"), dir, "src/".into()),
+            async {
+                assert_eq!(
+                    reply(&mut ws, "session.info", info.clone()).await,
+                    json!({"session_id":"desk"})
+                );
+                let params=reply(&mut ws,"complete.path",json!({"items":[
+            {"text":"@file:src/a.ts"},{"text":"@file:src/.env"},{"text":"@file:../outside"},
+            {"text":"@file:alias"},{"text":"@file:linked"},{"text":"@file:escape/src/a.ts"},
+            {"text":"@file:client.ts"},{"text":"@file:build/heavy"},{"text":"@file:large"}
+        ]})).await;
+                assert_eq!(
+                    params,
+                    json!({"session_id":"desk","word":"@src/","cwd":dir})
+                );
+            }
+        );
+    assert_eq!(
+        serde_json::to_value(items.unwrap()).unwrap(),
+        json!([{"relativePath":"src/a.ts","isDir":false}])
+    );
+    let (items, ()) = tokio::join!(
+        route.complete_workspace(Some("desk"), dir, "src/".into()),
+        async {
+            reply(&mut ws, "session.info", info.clone()).await;
+            let req = read(&mut ws).await;
+            assert_eq!(req["method"], "complete.path");
+            send(
+                &mut ws,
+                json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32601,"message":"missing"}}),
+            )
+            .await;
+        }
+    );
+    assert_eq!(items.unwrap().len(), 1);
+    assert!(route
+        .complete_workspace(None, dir, "client".into())
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(route
+        .complete_workspace(None, dir, "escape/".into())
+        .await
+        .is_err());
+    for (field, value) in [
+        ("profile_id", "other"),
+        ("terminal_backend", "ssh"),
+        ("terminal_backend", "docker"),
+        ("cwd", "/another"),
+    ] {
+        let mut bad = info.clone();
+        bad[field] = json!(value);
+        let (items, _) = tokio::join!(
+            route.complete_workspace(Some("desk"), dir, "src/".into()),
+            reply(&mut ws, "session.info", bad)
+        );
+        assert!(items.is_err());
+        silent(&mut ws).await;
+    }
+    fs::write(f.home.join("deny"), "").unwrap();
+    assert!(route
+        .complete_workspace(None, dir, "client".into())
+        .await
+        .is_err());
+    fs::remove_file(f.home.join("deny")).unwrap();
+    let (rejected, ()) = tokio::join!(
+        route.complete_workspace(Some("desk"), dir, "src/".into()),
+        async {
+            reply(&mut ws, "session.info", info.clone()).await;
+            let req = read(&mut ws).await;
+            assert_eq!(req["method"], "complete.path");
+            send(
+                &mut ws,
+                json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":403,"message":"denied"}}),
+            )
+            .await;
+        }
+    );
+    assert!(rejected.is_err());
+    let (verified, _) = tokio::join!(
+        native.verify_remote_dir(Some("desk"), dir, ""),
+        reply(&mut ws, "session.info", info.clone())
+    );
+    assert_eq!(verified.unwrap(), dir);
+    let make = |session: Option<&str>| -> SendMessagePayload {
+        serde_json::from_value(json!({
+        "requestId":"req_test","sessionKey":"key","botId":"coder","sessionId":session,
+        "prompt":"review @src/a.ts @diff","workingDir":dir,
+        "sshRefs":{"target":target,"includeGitDiff":true,
+            "filePaths":["src/a.ts","alias","linked","escape/src/a.ts","client.ts","../outside","src/.env","large","build/heavy","one","two","three"]}
+    })).unwrap()
+    };
+    let mut p = make(Some("desk"));
+    p.ssh_refs.as_mut().unwrap().target = "stale".into();
+    let (tx, _rx) = channel();
+    assert!(
+        crate::send_turn(f.app.clone(), "local".into(), p, tx, Some("gateway".into()))
+            .await
+            .is_err()
+    );
+    silent(&mut ws).await;
+    let mut snap = snapshot();
+    snap["info"] = info;
+    for field in ["session_id", "cwd", "terminal_backend"] {
+        let mut bad = snap.clone();
+        if field == "session_id" {
+            bad[field] = json!("other");
+        } else {
+            bad["info"][field] = json!("other");
+        }
+        let (tx, _rx) = channel();
+        let (outcome, _) = tokio::join!(
+            crate::send_turn(
+                f.app.clone(),
+                "local".into(),
+                make(Some("desk")),
+                tx,
+                Some("gateway".into())
+            ),
+            reply(&mut ws, "session.resume", bad)
+        );
+        assert!(outcome.is_err());
+        silent(&mut ws).await;
+    }
+    fs::write(f.home.join("deny"), "").unwrap();
+    let (tx, _rx) = channel();
+    let (outcome, _) = tokio::join!(
+        crate::send_turn(
+            f.app.clone(),
+            "local".into(),
+            make(Some("desk")),
+            tx,
+            Some("gateway".into())
+        ),
+        reply(&mut ws, "session.resume", snap.clone())
+    );
+    assert!(outcome.is_err());
+    silent(&mut ws).await;
+    fs::remove_file(f.home.join("deny")).unwrap();
+    for session in [Some("desk"), None] {
+        let (tx, mut rx) = channel();
+        let (outcome, ()) = tokio::join!(
+            crate::send_turn(
+                f.app.clone(),
+                "local".into(),
+                make(session),
+                tx,
+                Some("gateway".into())
+            ),
+            async {
+                let method = if session.is_some() {
+                    "session.resume"
+                } else {
+                    "session.create"
+                };
+                let params = reply(&mut ws, method, snap.clone()).await;
+                if session.is_none() {
+                    assert_eq!(params["cwd"], dir);
+                }
+                let prompt = reply(&mut ws, "prompt.submit", receipt(&profile, "started")).await;
+                assert_eq!(prompt["session_id"], "desk");
+                let api = prompt["api_text"].as_str().unwrap();
+                assert!(
+                    api.contains("+REMOTE_SENTINEL") && api.matches("REMOTE_SENTINEL").count() == 2
+                );
+                assert!(api.len() < 240 * 1024);
+                assert!(!prompt["text"].as_str().unwrap().contains("SENTINEL"));
+                for bad in [
+                    "@diff",
+                    "@file:",
+                    "CLIENT_",
+                    "ENV_",
+                    "KEY_",
+                    "PEM_",
+                    "OUTSIDE_",
+                    "public.txt",
+                    "heavy",
+                    "secret.pem",
+                ] {
+                    assert!(!api.contains(bad), "unexpected {bad}");
+                }
+                send(
+                    &mut ws,
+                    event("message.complete", json!({"text":"ok","status":"complete"})),
+                )
+                .await;
+            }
+        );
+        outcome.unwrap();
+        next(&mut rx, "started").await;
+        let result = next(&mut rx, "workspace_resolved").await;
+        assert_eq!(result["labels"], json!(["diff", "src/a.ts", "one", "two"]));
+        assert!(result["notice"].is_string());
+        next(&mut rx, "text_delta").await;
+        next(&mut rx, "completed").await;
+    }
+    f.app.gateway.shutdown().await;
+}

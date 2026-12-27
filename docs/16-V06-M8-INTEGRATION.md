@@ -9,9 +9,19 @@
 ### M8 补全与提交
 
 - `tui_gateway/methods_complete.py`、`gateway/session_complete_path.py`、`gateway/session_local.py`。请求字段为 `word`、`session_id`、可选 `cwd`，没有 `prefix` 或 `query`。裸 `@` 返回内置指令、分身与插件提示，因此根目录使用 `@./`，子目录使用 `@src/`。候选位于 `items[].text/display/meta`，`text` 可为 `@file:src/App.tsx`、`@folder:src/`，目录有尾斜杠与 `meta=dir`。`display` 可能仅含 basename。返回值仍需对照本地目录检查。
-- 侧车有按终端后端列目录的分支。共享网关采用会话冻结的 policy.cwd，忽略请求中的 cwd，非宿主机工作区返回空。仅对本机直连且显式绑定的目录调用。已有会话检查 `session.info` 的 `terminal_backend` 和 `cwd`，匹配才请求网关。临时覆盖、无会话、方法不存在及本机 API 走 Rust。SSH、远端 HTTP 和已知非本机终端不使用本机文件。遇到权限拒绝不切换通道。
+- 侧车有按终端后端列目录的分支。共享网关采用会话冻结的 policy.cwd，忽略请求中的 cwd，非宿主机工作区返回空。仅对显式绑定、宿主终端且目录一致的会话调用。已有会话检查 `session.info` 的 `terminal_backend` 和 `cwd`，匹配才请求网关。本机临时覆盖、无会话、方法不存在及本机 API 走 Rust。SSH Gateway 走下述远端校验。远端 HTTP（含经 SSH 转发的 HTTP）不提供文件引用。遇到权限拒绝不切换通道。
 - `agent/context_references.py`、`gateway/session_context_refs.py`、`gateway/session_cli_turn.py`、`tui_gateway/prompt_turn.py`。Hermes 展开 `@file:`、`@folder:`、`@diff`、`@staged` 等，普通 `@src/App.tsx` 不会触发。原生 diff 为 `git diff`，缺失已暂存变更。普通共享会话优先展开 `api_text`，托管执行路径会看 `text`。客户端对两者中的网关指令在 @ 后插入 U+2060，包含附件、历史及文件内嵌指令，重开时还原。仅 `api_text` 附本轮引用。服务端会在该次 admission 内保留模型输入，不能视为网关无存储。HTTP 的输入附带标记块，重开先去块再构造消息，标题预览也截去尾块。后续导出应从清理过的显示记录生成。
 - 引用只解析本轮用户主动发送的文字。圆桌、自动续跑、历史、附件正文、运行中插话不触发文件读取。IPC 返回的内容仅随本次发送传递，切换工作区、身份或会话会丢弃晚到结果。首发允许原槽从无远端 ID 变为已绑定的目标 ID。
+
+### SSH Gateway 工作区
+
+修正最初将 SSH Gateway 与远端 HTTP 一起禁用的判断。SSH 只说明客户端如何连接网关。网关会话的 `terminal_backend=local` 指网关所在机器。该字段为 ssh、docker 或缺失时，不能将网关宿主机文件当作会话工作区。
+
+1. 仅当节点明确配置 SSH 且实际引擎为 Gateway 时，Composer 允许远端候选。启动信息只提供进程内目标标识，配置里的节点、地址或 SSH 命令变更会使旧标识失效。所有操作复用取票和 WS 转发的 `GatewaySsh` 目标解析及参数限制，SSH 命令和票据不传给前端。
+2. 已有会话以当前分身连接调用 `session.info`，比对 `profile_id`、终端和 `cwd`。远端辅助程序先核对物理分身目录及显式工作目录，再检查待补全目录各级链接。正常走 `complete.path`，返回路径须在同一 SSH 主机复核后才显示。仅新建前无会话或明确返回 -32601 时使用远端限流扫描，权限拒绝不会降级。并行远端检索最多 4 个，远端扫描与本机同为 150 ms 或 5000 项。网络延迟与网关内部检索时间不在扫描计时内。
+3. `prepare_ssh_workspace` 只将远端校验后的绝对目录交给 UI。Rust 提交时再与当前目标和 `session.create/resume` 的会话快照核对，原会话 ID、目录、分身或终端不符时停止。SSH 已有会话要求绑定其真实物理目录，临时指向其他目录会拒绝。新建时先将该目录传入会话创建，收到宿主终端确认后才读取正文。若此时失败，服务端可能已创建空会话，未提交提示词。
+4. `gateway/session_complete_path.py` 只返回候选。`agent/context_references.py` 的 `_expand_git_reference` 执行普通 diff，`_read_file_reference` 以模型 token 预算限制读取，二者不能保证 M8 的 HEAD 范围、文件过滤和字节上限。因此通过固定的 `workspace_refs/ssh.py` 在原 SSH 目标读取，参数以 JSON 经 stdin 传递，禁用 Python 启动站点、环境导入和字节码写入。路径按目录描述符逐级打开，禁跟随链接，拒绝硬链接及非普通文件。Git 先筛索引名称和变更对象，再按安全路径生成 HEAD 补丁。Rust 再验标签和 UTF-8 大小，按本机相同规则组块及防重复展开。仅标签和跳过提示回传 UI，远端正文不经前端 IPC。
+5. 远端需要 POSIX 文件系统、支持非交互命令的已配置 SSH、Python 3.7+ 和可选 Git。每次辅助调用上限 8 秒，Git 处理限 3 秒。目录支持绝对路径或远端 `~/子目录`，拒绝链接目录。无权限、命令不可用、身份无法确认或没有任何安全内容时明确报错，不改读客户端文件。仅部分引用可用时提交允许的部分并提示。未验证真实远端的 SSH 环境、时延及文件系统差异。
 
 ### M9 检查点注意事项
 
@@ -38,6 +48,7 @@
 ## M8 验收及边界
 
 - AC-V6-01、03、12 的浏览器覆盖见 `tests/context_refs_browser.py` 和已有 workspace、session、skills、compute 四组脚本。包含本机 API、Gateway、远端 API、过期结果、目录连续补全、草稿切换、分身主会话绑定、单 Composer、默认顶栏、浅深主题与已有管理入口。Rust 的模拟 WS 检查真实字段、方法缺失回退、临时目录覆盖、SSH 终端拒绝、单次模型输入和断线不重发。回环 HTTP 检查具名路由与引用块。
+- SSH 补验以 `tests/context_refs_browser.py` 模拟 IPC，检查 SSH Gateway 补全、目标标识、拒绝后保稿、切换后不发送、具名主会话和 SSH HTTP 隐藏。Rust `ssh_workspace_bound_host_only_from_completion_to_submit` 用模拟 SSH 在两个隔离目录间映射同一绝对路径，执行生产只读辅助程序及模拟 WS。验证 -32601 和权限拒绝的区别、非宿主终端、目录与身份偏差、SSH 失败、过期目标、新建和续聊、已暂存补丁、敏感删除与改名、目录外变更、软链、超限以及只向正确会话提交一次。浏览器与 Rust 测试分层运行，没有启动真实桌面网关。
 - AC-V6-02、03 见 `workspace_refs.rs`。临时目录和独立 Git 仓库覆盖敏感路径、链接、越界、二进制、多字节限额、已暂存及未暂存、删除、跨保护边界改名和子目录。Git 先按名称和对象 ID 筛选，再按允许路径生成 HEAD 补丁。禁用外部 diff、textconv、全局配置、可选锁与钩子，发现仓库 clean/process 过滤器则拒绝。存在受保护或越界删除时可能保守跳过其他新增项。未跟踪文件不在 HEAD 补丁内。无 HEAD、超时、超限或无可用补丁给提示。
-- AC-V6-04 运行 `cargo test workspace -- --nocapture`。一次实测跳过 10000 个 node_modules 文件，仅检查 3 项，用时 0.157 ms。同一批文件移至普通目录后检查 5000 项，用时 8.04 ms。150 ms 是本地迭代中的截止时间，不承诺阻塞系统调用、网关 RPC、Git 或端到端渲染耗时。输入防抖 80 ms，路径最多 8 个，合并最多 10 项。
+- AC-V6-04 运行 `cargo test workspace -- --nocapture`。一次实测跳过 10000 个 node_modules 文件，仅检查 3 项，用时 0.193 ms。同一批文件移至普通目录后检查 5000 项，用时 8.60 ms。150 ms 是本地迭代中的截止时间，不承诺阻塞系统调用、网关 RPC、Git 或端到端渲染耗时。输入防抖 80 ms，路径最多 8 个，合并最多 10 项。
 - 路径支持字母、数字、点、下划线、连字符及目录分隔符，不支持带空格路径。每轮最多检查 32 个引用路径，目录仅提供有限列表，单文件与补丁各限 120 KiB，含标记的展开块合计限 240 KiB。文件名规则无法发现普通源码中硬编码的秘密。未验证真实账号、远端文件系统、模型、安装版、打包或持续帧率。

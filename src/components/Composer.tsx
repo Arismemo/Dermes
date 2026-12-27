@@ -151,7 +151,7 @@ export const Composer: React.FC<ComposerProps> = ({
     const timer = setTimeout(() => {
       invoke<WorkspacePathCandidate[]>("complete_workspace_path", JSON.parse(lookup)).then(
         paths => { if (!stale) setCompletion({ key: lookup, paths }); },
-        () => { if (!stale) setCompletion({ key: lookup, paths: [], error: "当前会话无法补全工作区路径" }); }
+        () => { if (!stale) setCompletion({ key: lookup, paths: [], error: workspace?.sshTarget ? "远端补全不可用，请核对会话目录和 SSH 权限" : "当前会话无法补全工作区路径" }); }
       );
     }, 80);
     return () => { stale = true; clearTimeout(timer); };
@@ -159,7 +159,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const matchedMentions = useMemo(() => {
     if (query == null) return [];
     const primary = matchMentions(bots, activeBotId, skills, query);
-    if (!lookup) return primary;
+    if (!lookup || (completion?.key === lookup && completion.error)) return primary;
     const known = new Set([...bots.map(b => b.id), ...skills.map(s => s.name)].map(n => n.toLowerCase()));
     return mergeMentions(primary, query, completion?.key === lookup ? completion.paths : [], known);
   }, [query, skills, bots, activeBotId, completion, lookup]);

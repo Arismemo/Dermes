@@ -2,6 +2,7 @@ import { isSecretFile } from "./attachments.ts";
 import type { MentionCandidate, WorkspacePathCandidate } from "../types.ts";
 
 export interface WorkspaceScope {
+  sshTarget?: string;
   profileId: string;
   botId: string;
   expectedTransport: "api" | "gateway";

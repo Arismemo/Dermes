@@ -101,14 +101,14 @@ pub(super) fn read_only(snapshot: &Value) -> bool {
 }
 
 impl NativeGatewayTransport {
-    pub(super) fn meta(&self) -> &Value {
+    pub(crate) fn meta(&self) -> &Value {
         self.connection
             .runtime_meta
             .get()
             .expect("握手完成后才会进入连接池")
     }
 
-    pub(super) async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub(crate) async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
         self.connection
             .call(method, params)
             .await

@@ -290,6 +290,13 @@ impl BackendTransport {
         query: String,
     ) -> Result<Vec<crate::workspace_refs::WorkspacePathCandidate>, String> {
         use crate::workspace_refs as refs;
+        match self {
+            Self::Gateway(native) if native.ssh.is_some() =>
+                return native.remote_paths(session, dir, &query).await,
+            Self::Api(api) if !bots::is_direct_local_profile(&api.profile) =>
+                return Err("远端 HTTP 不支持工作区引用".into()),
+            _ => (),
+        }
         let root = refs::canonical_root(dir)?;
         refs::query_dir(&root, &query)?;
         if let (Self::Gateway(native), Some(id)) = (self, session) {
@@ -318,6 +325,9 @@ impl BackendTransport {
             Self::Api(api) => {
                 if payload.bot_id.as_deref().unwrap_or("default").trim() != api.bot {
                     return Err("消息与连接的分身不匹配".to_string().into());
+                }
+                if payload.ssh_refs.is_some() {
+                    return Err("远端 HTTP 不支持工作区引用".to_owned().into());
                 }
                 if let Some(context) = payload.workspace_context.take() {
                     payload.prompt.push_str("\n\n");
@@ -742,7 +752,7 @@ mod tests {
             })
         });
         assert!(
-            matches!(crate::workspace_backend(&app,"one",Some("coder"),"api").await, Err(e) if e.contains("远端"))
+            matches!(crate::workspace_backend(&app,"one",Some("coder"),"api",None).await, Err(e) if e.contains("远端"))
         );
     }
 

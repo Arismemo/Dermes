@@ -692,6 +692,7 @@ pub(crate) struct NativeGatewayTransport {
     pub(crate) bot: String,
     reasoning_models: Vec<String>,
     local_home: Option<PathBuf>,
+    pub(crate) ssh: Option<GatewaySsh>,
     // 只在同一轮及它的控制句柄之间共享。池只缓存连接，不缓存轮次。
     turn: Arc<Mutex<Option<turn::ActiveTurn>>>,
 }
@@ -765,7 +766,24 @@ impl GatewayPool {
             .entry(bot.into())
             .or_default()
             .clone();
+        let ssh = match profile
+            .ssh_tunnel
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(command) => Some(
+                app.tunnel
+                    .lock()
+                    .await
+                    .gateway_ssh(command)
+                    .map_err(Refused)?,
+            ),
+            None if bots::is_direct_local_profile(profile) => None,
+            None => return Err(Refused("远端网关需要 SSH 连接")),
+        };
         let bind = |connection| NativeGatewayTransport {
+            ssh: ssh.clone(),
             connection,
             bot: bot.into(),
             reasoning_models: profile.reasoning_models.clone(),
@@ -787,24 +805,8 @@ impl GatewayPool {
         // 同一 bot 的并发调用共享这次握手，其他 bot 的取票和 RPC 不占这把锁。
         let socket_exit = exit.clone();
         let establish = async {
-            let ssh = match profile
-                .ssh_tunnel
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(command) => Some(
-                    app.tunnel
-                        .lock()
-                        .await
-                        .gateway_ssh(command)
-                        .map_err(Refused)?,
-                ),
-                None if bots::is_direct_local_profile(profile) => None,
-                None => return Err(Refused("远端网关需要 SSH 连接")),
-            };
             let (ticket, target) = mint_ticket(&app.gateway, ssh.as_ref(), bot).await?;
-            let (socket, endpoint) = timeout(Duration::from_secs(5), dial(ticket, target, ssh))
+            let (socket, endpoint) = timeout(Duration::from_secs(5), dial(ticket, target, ssh.clone()))
                 .await
                 .map_err(|_| Refused("网关握手超时"))??;
             let connection = GatewayConnection::start(socket, socket_exit, PING_INTERVAL);
