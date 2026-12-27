@@ -130,6 +130,7 @@ pub(crate) fn conversation_history_of(payload: &SendMessagePayload) -> Option<Va
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    SubagentUpdated { subagent: crate::native_gateway::subagents::Child },
     PausedUnknown { admission: crate::native_gateway::PausedUnknown },
     Activity { name: String, running: bool, failed: bool },
     QueueState { queued: bool },
@@ -788,6 +789,7 @@ async fn consume_sse(
     tracker: &mut ResponseTracker,
     emit: &(dyn Fn(StreamEvent) + Sync),
 ) -> Result<(), ApiFailure> {
+    let mut delegates = crate::delegation::ApiDelegates::default();
     let mut stream = response.bytes_stream().eventsource();
     loop {
         let item = match stream.next().await {
@@ -808,6 +810,9 @@ async fn consume_sse(
             tracker.saw_done_marker = true;
         }
         let mut step = tracker.handle(&event.event, &event.data);
+        if let Step::Continue(events) = &mut step {
+            delegates.project(profile, events);
+        }
         if let Step::Complete(events) | Step::Fail(events, _) = &mut step {
             if let Ok(value) = serde_json::from_str::<Value>(&event.data) {
                 if let Some(text) = non_empty(&value["pending_steer"]) {
@@ -1198,7 +1203,7 @@ impl ResponseTracker {
                 return Step::Complete(self.terminal_events(&parsed, incomplete, true));
             }
 
-            // run.steered、subagent.* 等进度类事件没有对应的界面元素
+            // HTTP 只有委派工具本身，没有当前共享会话的子代理权限。
             _ => Vec::new(),
         };
         // 包含真正显示的评注及分隔符，严禁模糊匹配后拼接相似正文。
@@ -2803,6 +2808,32 @@ mod tests {
             continuing(&mut tracker, "subagent.start", &json!({})),
             Vec::<StreamEvent>::new()
         );
+    }
+
+    #[test]
+    fn api_delegates_only_project_observed_tools_and_filter_private_output() {
+        let profile = profile("http://127.0.0.1:0");
+        let mut tracker = ResponseTracker::for_run("mock".into());
+        let mut delegates = crate::delegation::ApiDelegates::default();
+        let mut project = |name: &str, data: Value| {
+            let mut events = continuing(&mut tracker, name, &data);
+            delegates.project(&profile, &mut events);
+            events
+        };
+        let start = project("tool.started", json!({"tool":"delegate_task","tool_call_id":"d","preview":"检查构建"}));
+        assert!(matches!(&start[..], [StreamEvent::ToolCallStarted{name,arguments,..}] if name=="delegate_task" && arguments=="检查构建"));
+        for kind in ["subagent.start", "subagent.tool", "subagent.complete"] {
+            assert!(project(kind,json!({"subagent_id":"#2","goal":"hidden"})).is_empty());
+        }
+        let summary = json!({"summary":"已核实","tool_trace":["hidden"],"missed_steer":"hidden","output_tail":"hidden"});
+        let end = project("tool.completed", json!({"tool":"delegate_task","tool_call_id":"d","preview":summary.to_string()}));
+        assert!(matches!(&end[..], [StreamEvent::ToolCallFinished{output,..}] if output.contains("已核实") && !output.contains("hidden")));
+        project("response.output_item.added",json!({"item":{"type":"function_call","name":"delegate_task","call_id":"d2"}}));
+        for delta in ["test-", "key"] {
+            assert!(project("response.function_call_arguments.delta", json!({"call_id":"d2","delta":delta})).is_empty());
+        }
+        let end = project("response.output_item.done",json!({"item":{"type":"function_call_output","call_id":"d2","output":"ok"}}));
+        assert!(matches!(&end[..], [StreamEvent::ToolCallStarted{arguments,..}, StreamEvent::ToolCallFinished{output,..}] if arguments=="[redacted]" && output=="ok"));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { mergeChild, type ChildScope } from "./lib/subagents";
 import { RollbackSheet } from "./components/RollbackSheet";
 import { describeRestore, invalidateHistory, type CheckpointList, type RestoreOutcome, type ReviewScope } from "./lib/rollback";
 import { extractWorkspaceRefTokens, type ExpandedRefsBlock, type WorkspaceScope } from "./lib/contextRefs";
@@ -365,6 +366,7 @@ export const App: React.FC = () => {
   const streamJustEndedRef = useRef(false);
   const threadsRef = useRef(threads);
   // 正在跑的这一轮属于哪个请求、哪个对话。事件回调和全局快捷键只认这两位
+  const childScope = useRef<ChildScope>();
   const activeRequestIdRef = useRef<string | null>(null);
   const streamingThreadIdRef = useRef<string | null>(null);
   const pendingApprovalRef = useRef<PendingApproval | null>(null);
@@ -807,6 +809,7 @@ export const App: React.FC = () => {
       rafIdRef.current = null;
     }
     streamBody.current = undefined;
+    childScope.current = undefined;
     activeRequestIdRef.current = null;
     streamingThreadIdRef.current = null;
     setActiveRequestId(null);
@@ -1080,7 +1083,9 @@ export const App: React.FC = () => {
         keysRef.current.openPalette("", mode);
       }
     };
-    const nativeCompute = () => togglePalette("compute");
+    const nativeCompute = () => {
+      if (!document.activeElement?.closest("[data-subagents]")) togglePalette("compute");
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (overlaysRef.current.rollbackOpen || overlaysRef.current.inspector) return;
@@ -1150,6 +1155,7 @@ export const App: React.FC = () => {
     let text = "";
     let failure: string | null = null;
 
+    childScope.current = undefined;
     activeRequestIdRef.current = requestId;
     streamingThreadIdRef.current = threadId;
     setActiveRequestId(requestId);
@@ -1283,7 +1289,18 @@ export const App: React.FC = () => {
             ...m, additions: markUndelivered(m.additions, ev.text, requestId),
           })));
           break;
+        case "subagent_updated":
+          if (native) setThreads(prev => patchMessage(prev, m => ({
+            ...m, queued: false, subagents: mergeChild(m.subagents, ev.subagent),
+          })));
+          break;
         case "started": {
+          if (native && ev.sessionId && ev.runId) {
+            childScope.current = {
+              requestId, profileId: activeProfileId, botId: request.botId ?? "default",
+              sessionId: ev.sessionId, runId: ev.runId,
+            };
+          }
           // 响应 id 和会话 id 只记在消息与对话上。thread.lastResponseId 要等 completed 才提交：
           // 中途按 Esc 或断网时服务端没有落库，拿半截的 response id 续聊会报 400/404。
           setThreads((prev) =>
@@ -2017,6 +2034,14 @@ export const App: React.FC = () => {
   const target = React.useMemo(() => canReview && sessionId
     ? { profileId: activeProfileId, botId: activeBotId, sessionId } : null,
     [canReview, activeProfileId, activeBotId, sessionId]);
+  const parent = childScope.current;
+  const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
+    parent.profileId === activeProfileId && liveThread?.id === activeThreadId && liveMessage?.runId === parent.runId &&
+    currentThread?.profileId === parent.profileId && showChat && !reading && !denied && !missingSpace &&
+    !rollbackOpen && !paletteOpen && !inspector && !roundtableOpen && !confirmCopy &&
+    (round ? liveMessage.authorBotId === parent.botId :
+      parent.botId === activeBotId && sessionId === parent.sessionId && !currentThread.readOnly)
+    ? parent : undefined;
   const [available, setAvailable] = useState<typeof target>(null);
   useEffect(() => {
     setAvailable(null);
@@ -2277,6 +2302,7 @@ export const App: React.FC = () => {
             <MessageList
               key={activeThreadId}
               messages={currentMessages}
+              childScope={native ? childTarget : null}
               audit={audit}
               onRollback={target && available === target ? openRollback : undefined}
               onDecideApproval={handleDecideApproval}

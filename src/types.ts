@@ -193,7 +193,23 @@ export interface TokenUsage {
 
 export type Activity = { name: "compact" | "memory" | "skill_manage"; running: boolean; failed: boolean };
 
+export interface SubagentItem {
+  key: string;
+  subagentId: string | null;
+  title: string;
+  model: string | null;
+  activeTool: string | null;
+  status: keyof typeof import("./lib/subagents").statusLabel;
+  summary: string | null;
+  durationMs: number | null;
+  depth: number;
+  verified: boolean;
+  acceptingSteer: boolean;
+  missedSteer: boolean;
+}
+
 export type StreamEvent =
+  | { type: "subagent_updated"; subagent: SubagentItem }
   | { type: "paused_unknown"; admission: PausedUnknown }
   | ({ type: "activity" } & Activity)
   | { type: "queue_state"; queued: boolean }
@@ -276,6 +292,7 @@ export interface ChatMessage {
   activities?: Activity[];
   reasoning?: string;
   toolCalls?: ToolCallItem[];
+  subagents?: SubagentItem[];
   pendingApproval?: PendingApproval;
   /** 同一轮里已经处理完的审批，按先后排列。单轮多次审批时每一条都留在这里 */
   approvalHistory?: PendingApproval[];

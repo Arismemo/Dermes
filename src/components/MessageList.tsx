@@ -1,9 +1,11 @@
+import type { ChildScope } from "../lib/subagents";
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
 import { MessageItem } from "./MessageItem";
 
 interface MessageListProps {
+  childScope?: ChildScope | null;
   messages: ChatMessage[];
   onDecideApproval: (
     approval: PendingApproval,
@@ -19,7 +21,7 @@ interface MessageListProps {
 export const MessageList: React.FC<MessageListProps> = ({
   messages,
   onDecideApproval,
-  audit, onRollback, onLearnFromMessage, onForkFromHere,
+  childScope, audit, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -120,6 +122,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             <MessageItem
               key={msg.id}
               message={msg}
+              childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
               onDecideApproval={onDecideApproval}
               onRollback={onRollback}
               onLearnFromMessage={onLearnFromMessage}
