@@ -79,9 +79,11 @@ export function ResizableColumn({ width, label, onResize, children }: {
     <div role="separator" aria-orientation="vertical" aria-label={label} aria-valuenow={width} aria-valuemax={420}
       tabIndex={0} className="absolute z-10 -right-1 top-11 bottom-0 w-2 cursor-col-resize touch-none hover:bg-sky-500/30 focus-visible:bg-sky-500/30"
       onPointerDown={e => {
+        e.currentTarget.parentElement?.setAttribute("data-dragging", "true");
         start.current = e.clientX - width;
         e.currentTarget.setPointerCapture(e.pointerId);
       }}
+      onLostPointerCapture={e => e.currentTarget.parentElement?.removeAttribute("data-dragging")}
       onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) onResize(e.clientX - start.current); }}
       onKeyDown={e => {
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") onResize(width + (e.key === "ArrowLeft" ? -10 : 10));

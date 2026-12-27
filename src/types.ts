@@ -234,6 +234,7 @@ export interface ChatMessage {
 
 export interface ChatThread {
   readOnly?: boolean;
+  sessionModel?: string | null;
   archived?: boolean;
   id: string;
   title: string;

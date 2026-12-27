@@ -29,9 +29,44 @@ export const MessageList: React.FC<MessageListProps> = ({
     setUserScrolledUp(false);
   }, []);
 
+  // 保留第一条可见消息与视口顶部之间的距离，底部阅读时继续跟底。
+  const anchor = useRef<{ row: Element; offset: number } | null>(null);
+  const remember = (el: HTMLDivElement) => {
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 90) {
+      anchor.current = null;
+      return;
+    }
+    const rows = el.firstElementChild?.children;
+    if (!rows?.length) return;
+    const top = el.getBoundingClientRect().top;
+    let lo = 0, hi = rows.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+      else hi = mid;
+    }
+    anchor.current = { row: rows[lo], offset: rows[lo].getBoundingClientRect().top - top };
+  };
+  React.useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth) return;
+      width = el.clientWidth;
+      const saved = anchor.current;
+      if (saved?.row.isConnected) {
+        el.scrollTop += saved.row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+      } else el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const handleScroll = () => {
     const el = containerRef.current;
     if (!el) return;
+    remember(el);
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     setUserScrolledUp(distanceFromBottom > 90);
   };

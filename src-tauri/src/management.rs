@@ -406,6 +406,57 @@ async fn fetch_models(client: &Client, profile: &ProfileConfig) -> Vec<ModelOpti
     }
 }
 
+#[derive(Serialize, Debug)]
+pub struct EffortOptions {
+    model: String,
+    provider: String,
+    levels: Vec<String>,
+}
+
+// reasoning=true 只是通用能力，不能由此推断档位。仅接受明确声明，并与 API 词表取交集。
+fn effort_options(value: &Value, model: &str) -> EffortOptions {
+    let provider = value["provider"].as_str().unwrap_or("");
+    let mut rows = value["providers"].as_array().into_iter().flatten()
+        .filter(|row| row["capabilities"][model].is_object())
+        .filter(|row| value["model"] != model || provider.is_empty() || row["slug"] == provider);
+    let row = rows.next().unwrap_or(&Value::Null);
+    let caps = &row["capabilities"][model];
+    let mut levels = vec![];
+    // Hermes 1.1.1 agent/reasoning_effort.py 的 Codex 路由约束。
+    // 仅在提供商和型号都可核实时补齐目录省略的基础档位。
+    let codex = row["slug"] == "openai-codex" && caps["reasoning"] == true;
+    let no_disable = matches!(model, "gpt-6-astra" | "gpt-6-astra-900k" | "gpt-6.2-astra" |
+        "gpt-6.2-sol" | "gpt-6.3-astra" | "gpt-6.1-sol");
+    let known = codex && (no_disable || matches!(model, "gpt-6-luna" | "gpt-6-sol" | "gpt-5.6"));
+    if rows.next().is_none() && caps["reasoning"] != false {
+        for level in ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] {
+            let declared = caps["reasoning_efforts"].as_array().is_some_and(|items| items.iter().any(|v| v == level));
+            let standard = known && caps["reasoning_efforts"].is_null()
+                && matches!(level, "none" | "low" | "medium" | "high" | "xhigh" | "max");
+            if (standard || declared || (level == "persistent" && caps["persistent_reasoning"] == true)
+                || (level == "none" && caps["can_disable_reasoning"] == true))
+                && !(level == "none" && (caps["can_disable_reasoning"] == false || (codex && no_disable)))
+                && !(codex && level == "minimal") {
+                levels.push(level.to_owned());
+            }
+        }
+    }
+    EffortOptions { model: model.into(), provider: row["slug"].as_str().unwrap_or("").into(), levels }
+}
+
+pub async fn fetch_efforts(client: &Client, profile: &ProfileConfig, model: Option<&str>) -> Result<EffortOptions, String> {
+    let capabilities = session_json(request(client, profile, Method::GET, "/v1/capabilities", None).await?).await?;
+    if capabilities["features"]["model_options"] != true {
+        return Err("节点未声明思考强度设置能力".into());
+    }
+    let options = session_json(request(client, profile, Method::GET, "/api/model/options", None).await?).await?;
+    let selected = model.unwrap_or(&profile.model);
+    let actual = if selected == "hermes-agent" || capabilities["model"] == selected {
+        non_empty(&options["model"]).ok_or("无法识别当前模型")?
+    } else { selected };
+    Ok(effort_options(&options, actual))
+}
+
 async fn fetch_sessions(client: &Client, profile: &ProfileConfig) -> Vec<RemoteSessionSummary> {
     get_json(client, profile, &format!("/api/sessions?limit={SESSIONS_LIMIT}"))
         .await
@@ -856,6 +907,20 @@ mod tests {
         assert!(parse_skills(&json!({ "data": [] })).is_empty());
         assert!(parse_skills(&json!({})).is_empty());
         assert!(parse_skills(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn only_declared_reasoning_efforts_are_offered() {
+        let options = json!({"model":"m","provider":"a","providers":[
+            {"slug":"a","capabilities":{"m":{"reasoning_efforts":["none","low","high","other"],"can_disable_reasoning":false},
+            "n":{"reasoning":true},"x":{"reasoning":false,"reasoning_efforts":["high"]}}},
+            {"slug":"b","capabilities":{"m":{"reasoning_efforts":["max"]}}}]});
+        let codex = json!({"providers":[{"slug":"openai-codex","capabilities":{
+            "gpt-6-luna":{"reasoning":true},"gpt-6.3-astra":{"reasoning":true}}}]});
+        assert_eq!(effort_options(&codex,"gpt-6-luna").levels, ["none","low","medium","high","xhigh","max"]);
+        assert_eq!(effort_options(&codex,"gpt-6.3-astra").levels, ["low","medium","high","xhigh","max"]);
+        assert_eq!(effort_options(&options,"m").levels, ["low", "high"]);
+        for name in ["n","x","missing"] { assert!(effort_options(&options,name).levels.is_empty()); }
     }
 
     #[test]

@@ -34,7 +34,7 @@ export function sessionThread(profileId: string, botId: string, row: RemoteSessi
   return {
     id: "remote:" + key, profileId, botId, remoteSessionId: row.id,
     sessionKey: sessionKeyOf(encodeURIComponent(key)), title: row.title || "新会话",
-    source: row.source, updatedAt: row.updatedAtMs, lastResponseId: null, messages: [],
+    source: row.source, sessionModel: row.model, updatedAt: row.updatedAtMs, lastResponseId: null, messages: [],
     // Hermes gateway/session_api_turn.py 在接收输入前检查原会话的来源。
     readOnly: row.archived || !["api_server", "bot_room"].includes(row.source),
     archived: row.archived,
@@ -55,7 +55,7 @@ export function historyRows(
     const thread = byId.get(row.id);
     const stub = sessionThread(profileId, botId, row);
     result.push(thread ? {
-      ...thread, source: stub.source, archived: stub.archived, readOnly: stub.readOnly || thread.readOnly,
+      ...thread, sessionModel: row.model ?? thread.sessionModel, source: stub.source, archived: stub.archived, readOnly: stub.readOnly || thread.readOnly,
       title: row.title === "新对话" ? thread.title : row.title,
       updatedAt: Math.max(thread.updatedAt, row.updatedAtMs),
     } : stub);
@@ -105,4 +105,23 @@ export function sidebarLayout(width: number, requested: typeof defaults, open: b
   const bots = Math.min(Math.max(176, requested.bots), 360, Math.max(176, available - (open && !single ? 204 : 0)));
   const sessions = Math.min(Math.max(204, requested.sessions), 420, Math.max(204, available - (single ? 0 : bots)));
   return { bots, sessions, single };
+}
+
+/** 只复制可见的已完成文字，不带远端标识、附件、工具调用、系统指令或未发送内容。 */
+export function continuation(source: ChatThread, id: string, now: number) {
+  const failed = source.messages[source.messages.length - 1]?.status === "error";
+  const previous = source.messages[source.messages.length - 2];
+  const draft = failed && previous?.role === "user" ? previous.content : "";
+  const messages: ChatMessage[] = [];
+  for (const [index, m] of source.messages.entries()) {
+    if (m.status !== "done" || !m.content.trim() || m.steer) continue;
+    if (m.role === "user" && source.messages[index + 1]?.status === "error") continue;
+    messages.push({ id: "copy_" + index, role: m.role, content: m.content, status: "done", createdAt: m.createdAt });
+  }
+  const thread: ChatThread = {
+    id, profileId: source.profileId, botId: source.botId ?? "default", title: source.title + " · 继续",
+    sessionKey: sessionKeyOf(id), messages, lastResponseId: null, seedHistoryOnce: messages.length > 0,
+    updatedAt: now,
+  };
+  return { thread, draft };
 }

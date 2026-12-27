@@ -137,6 +137,14 @@ async fn session_profile(state: &AppState, profile_id: &str, bot_id: &str) -> Re
 }
 
 #[tauri::command]
+async fn reasoning_options(
+    profile_id: String, bot_id: String, model: Option<String>, state: State<'_, Arc<AppState>>,
+) -> Result<management::EffortOptions, String> {
+    let profile = session_profile(&state, &profile_id, &bot_id).await?;
+    management::fetch_efforts(&state.http_client, &profile, model.as_deref()).await
+}
+
+#[tauri::command]
 async fn list_bot_sessions(
     profile_id: String, bot_id: String, offset: u64, state: State<'_, Arc<AppState>>,
 ) -> Result<management::SessionPage, String> {
@@ -816,6 +824,7 @@ pub fn run() {
             steer_stream,
             respond_approval,
             fetch_workspace_catalog,
+            reasoning_options,
             list_bot_sessions,
             create_bot_session,
             load_remote_session,

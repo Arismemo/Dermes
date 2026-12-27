@@ -78,6 +78,8 @@ pub struct SendMessagePayload {
     pub session_key: String,
     pub working_dir: Option<String>,
     pub model_override: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub skill_hint: Option<String>,
     /// 接续服务端上已有的会话时给它的 id（例如从 CLI 里点开的历史会话）。
     /// 不给就由服务端新建会话，并用 `session_key` 归到同一个对话名下。
@@ -401,6 +403,12 @@ enum RunsOutcome {
     Failed(String),
 }
 
+fn apply_effort(body: &mut Value, payload: &SendMessagePayload) {
+    if let Some(effort) = payload.reasoning_effort.as_deref() {
+        body["model_options"] = json!({"reasoning":{"effort":effort}});
+    }
+}
+
 fn effective_model(profile: &ProfileConfig, payload: &SendMessagePayload) -> String {
     payload
         .model_override
@@ -540,6 +548,7 @@ async fn stream_via_runs_api(
         "model": effective_model(profile, payload),
         "input": runs_input(payload),
     });
+    apply_effort(&mut body, payload);
     if let Some(instructions) =
         build_extra_instructions(payload.working_dir.as_deref(), payload.skill_hint.as_deref())
     {
@@ -677,6 +686,7 @@ async fn stream_via_responses_api(
     if let Some(previous) = chained {
         body["previous_response_id"] = json!(previous);
     }
+    apply_effort(&mut body, payload);
     if let Some(instructions) =
         build_extra_instructions(payload.working_dir.as_deref(), payload.skill_hint.as_deref())
     {
@@ -1776,6 +1786,7 @@ mod tests {
             session_key: SESSION_KEY.to_string(),
             working_dir: None,
             model_override: None,
+            reasoning_effort: None,
             skill_hint: None,
             session_id: None,
             conversation_history: Vec::new(),
@@ -3967,6 +3978,22 @@ mod tests {
                 StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_late".into()), incomplete: false, cancelled: false },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn reasoning_effort_is_turn_local_on_both_transports() {
+        for runs in [true, false] {
+            let (url, log) = spawn_mock(|_, _| json_reply(400, "{}")).await;
+            let mut request = payload("test", None);
+            request.reasoning_effort = Some("high".into());
+            let caps = if runs { all_runs() } else { NodeCapabilities::default() };
+            let _ = run_turn(&url, caps, request).await;
+            let calls = log.lock().unwrap();
+            assert_eq!(body_json(&calls[0])["model_options"], json!({"reasoning":{"effort":"high"}}));
+        }
+        let mut body = json!({});
+        apply_effort(&mut body, &payload("test", None));
+        assert!(body.get("model_options").is_none());
     }
 
     #[test]
