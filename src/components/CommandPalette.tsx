@@ -115,7 +115,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const results = useRef<HTMLDivElement>(null);
   const keyboard = useRef(true);
 
-  useEffect(() => {
+  // 在可输入之前重置上次搜索，避免快速重开时覆盖用户刚输入的跳转目标。
+  React.useLayoutEffect(() => {
     if (!open) return;
     setQuery(initialQuery);
     setMode("root");

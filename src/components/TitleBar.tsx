@@ -1,17 +1,18 @@
 import React from "react";
-import { PanelLeft, Plus, AlertCircle, ChevronDown } from "lucide-react";
+import { ChevronLeft, PanelLeft, Plus, AlertCircle, ChevronDown } from "lucide-react";
 import { BotSummary, ConnectionStatus, ProfilePublic } from "../types";
 import { botAccentHex } from "../lib/bots";
 
 interface TitleBarProps {
   canShowSidebarToggle: boolean;
   sidebarPinned: boolean;
+  backToSessions?: boolean;
   onToggleSidebar: () => void;
   profiles: ProfilePublic[];
   activeProfileId: string;
   connection: ConnectionStatus | null;
   checkingHealth: boolean;
-  hasActiveMessages: boolean;
+  canStartNewChat: boolean;
   /** 当前对话发给哪个专家分身 */
   activeBot?: BotSummary;
   /** 当前节点上一共有几位专家分身。至少两位时，顶栏才显示分身身份胶囊 */
@@ -24,12 +25,13 @@ interface TitleBarProps {
 export const TitleBar: React.FC<TitleBarProps> = ({
   canShowSidebarToggle,
   sidebarPinned,
+  backToSessions,
   onToggleSidebar,
   profiles,
   activeProfileId,
   connection,
   checkingHealth,
-  hasActiveMessages,
+  canStartNewChat,
   activeBot,
   totalBotsCount = 0,
   onNewChat,
@@ -62,10 +64,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onMouseDown={e => e.preventDefault()}
             onClick={onToggleSidebar}
-            title="历史对话侧栏 (⌘B)"
+            title={backToSessions ? "返回分身会话" : "历史对话侧栏 (⌘B)"}
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 dark:text-zinc-500 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
           >
-            <PanelLeft className="w-4 h-4" />
+            {backToSessions ? <ChevronLeft size={16}/> : <PanelLeft className="w-4 h-4" />}
           </button>
         )}
 
@@ -114,9 +116,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       {/* 中部纯净拖拽区 */}
       <div data-tauri-drag-region className="flex-1 h-full" />
 
-      {/* 右侧区域：仅在当前已有对话内容时才浮现"新建对话"按钮 */}
+      {/* 右侧区域：已选择会话或正在给分身起草时显示"新建对话"按钮 */}
       <div className="flex items-center gap-1">
-        {hasActiveMessages && (
+        {canStartNewChat && (
           <button
             type="button"
             onClick={onNewChat}

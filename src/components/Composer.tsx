@@ -16,6 +16,7 @@ import {
   skillHintOf,
   skillTokenBefore,
 } from "../lib/composerInput";
+import type { ComposerDraft } from "../lib/drafts";
 import { SkillPopover } from "./SkillPopover";
 
 // 一次最多带这么多张图，再多模型也看不过来
@@ -24,7 +25,9 @@ const MAX_IMAGES = 6;
 export interface ComposerProps {
   centered: boolean;
   draftKey: string;
-  copyDraft: React.MutableRefObject<(target: string, fallback: string) => void>;
+  draft: ComposerDraft;
+  onDraftChange: (change: (draft: ComposerDraft) => ComposerDraft) => void;
+  visible: boolean;
   readOnly?: boolean;
   isStreaming: boolean;
   /** 这会儿发不出去（比如正在读服务端会话的历史）。输入框照常可以打字，只是先不发送 */
@@ -47,7 +50,7 @@ export interface ComposerProps {
     text: string,
     attachments: ComposerAttachment[],
     skillHint: string | null,
-    accepted?: () => void
+    fromDraft?: boolean
   ) => void;
   onSteer: (text: string) => Promise<boolean>;
   onCancel: () => void;
@@ -72,7 +75,9 @@ function dirLabel(dir: string): string {
 export const Composer: React.FC<ComposerProps> = ({
   centered,
   draftKey,
-  copyDraft,
+  draft,
+  onDraftChange: update,
+  visible,
   readOnly,
   isStreaming,
   sendBlocked = false,
@@ -96,28 +101,11 @@ export const Composer: React.FC<ComposerProps> = ({
   onSetWorkingDir,
   onSetModelOverride,
 }) => {
-  // 一个 Composer，按节点、分身和对话分别保留草稿。文件异步读完也回到原草稿。
-  type Draft = { input: string; attachments: ComposerAttachment[] };
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
-  const draft = drafts[draftKey] ?? { input: "", attachments: [] };
-  const { input, attachments } = draft;
-  React.useLayoutEffect(() => {
-    copyDraft.current = (target, fallback) => setDrafts(prev => ({
-      ...prev, [target]: { input: prev[draftKey]?.input || fallback, attachments: [] },
-    }));
-  }, [copyDraft, draftKey]);
-  const update = (change: (d: Draft) => Draft) => setDrafts(prev => ({
-    ...prev, [draftKey]: change(prev[draftKey] ?? draft),
-  }));
-  const setInput = (value: string) => update(d => ({ ...d, input: value }));
+  // update 由父组件绑定到本次渲染的槽位，异步读文件及插话失败也写回原槽。
+  const { text: input, attachments } = draft;
+  const setInput = (text: string) => update(d => ({ ...d, text, textVersion: (d.textVersion ?? 0) + 1 }));
   const setAttachments = (change: (a: ComposerAttachment[]) => ComposerAttachment[]) =>
     update(d => ({ ...d, attachments: change(d.attachments) }));
-  const accepted = () => {
-    update(d => ({
-      input: d.input === input ? "" : d.input,
-      attachments: d.attachments.filter(a => !attachments.includes(a)),
-    }));
-  };
   const [dragOver, setDragOver] = useState(false);
   // 光标前那个还没写完的 @，以及浮层里高亮的是第几项
   const [mention, setMention] = useState<{
@@ -131,7 +119,15 @@ export const Composer: React.FC<ComposerProps> = ({
   // 用户按 Esc 关掉过哪个 @ 的补全，在换到下一个 @ 之前不再弹
   const dismissedTokenRef = useRef<number | null>(null);
 
-  React.useLayoutEffect(() => { setMention(null); dismissedTokenRef.current = null; }, [draftKey]);
+  React.useLayoutEffect(() => {
+    setMention(null);
+    setDragOver(false);
+    dismissedTokenRef.current = null;
+    caretAfterRenderRef.current = null;
+    caretRef.current = input.length;
+    textareaRef.current?.setSelectionRange(input.length, input.length);
+    if (visible) textareaRef.current?.focus();
+  }, [draftKey, visible]);
 
   const skillToken = mention?.token ?? null;
   const skillIndex = mention?.index ?? 0;
@@ -146,11 +142,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [input, attachments.length]);
-
-  useEffect(() => {
-    textareaRef.current?.focus();
-  }, [centered]);
+  }, [input, attachments.length, draftKey, visible, centered]);
 
   // 补全选中之后把光标放到技能名后面
   useEffect(() => {
@@ -271,8 +263,8 @@ export const Composer: React.FC<ComposerProps> = ({
         // 铁律 18：分身的永久 Bot Chat 不能换会话。在这里 /new 和 /reset 改发 /compact，
         // 压缩上下文，长期合作记忆保留
         if (isCanonicalBotChat) {
-          onSend("/compact", [], null);
-          onNotify("已在永久 Bot Chat 中转为 /compact 压缩上下文，长期合作记忆保留");
+          onNotify("永久 Bot Chat 使用 /compact，压缩效果取决于网关模式");
+          onSend("/compact", [], null, true);
         } else {
           onNewChat?.();
         }
@@ -298,14 +290,14 @@ export const Composer: React.FC<ComposerProps> = ({
     const command = trimmed ? parseSlashCommand(trimmed) : null;
     if (command) {
       runCommand(command);
-      setInput("");
+      if (command.kind !== "new-or-reset" || !isCanonicalBotChat) setInput("");
       setMention(null);
       return;
     }
     if (!trimmed) {
       // 只有附件、没写文字也可以直接发
       if (!isStreaming && attachments.length > 0) {
-        onSend("看一下这些内容", attachments, null, accepted);
+        onSend("看一下这些内容", attachments, null, true);
       }
       return;
     }
@@ -314,7 +306,7 @@ export const Composer: React.FC<ComposerProps> = ({
       if (canSteer) {
         setInput("");
         void onSteer(trimmed).then(ok => {
-          if (!ok) update(d => ({ ...d, input: d.input ? input + "\n" + d.input : input }));
+          if (!ok) update(d => ({ ...d, text: d.text ? input + "\n" + d.text : input }));
         });
         setMention(null);
       } else {
@@ -322,7 +314,7 @@ export const Composer: React.FC<ComposerProps> = ({
       }
       return;
     }
-    onSend(trimmed, attachments, skillHintOf(trimmed, skills), accepted);
+    onSend(trimmed, attachments, skillHintOf(trimmed, skills), true);
     setMention(null);
   };
 
@@ -439,7 +431,7 @@ export const Composer: React.FC<ComposerProps> = ({
               onKeyUp={syncCaret}
               onClick={syncCaret}
               onPaste={handlePaste}
-              disabled={readOnly || (isStreaming && !canSteer)}
+              disabled={readOnly}
               placeholder={
                 readOnly ? "只读会话" : steerMode
                   ? "补充一句要求，Enter 插话给正在运行的任务..."

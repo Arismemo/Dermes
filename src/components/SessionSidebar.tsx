@@ -9,8 +9,7 @@ interface Props {
   main: ChatThread;
   loading: boolean;
   error: string;
-  creating: boolean;
-  createError: string;
+  onReturnAll?: () => void;
   onCreate: () => void;
   onOpen: (thread: ChatThread) => void;
   onBack: () => void;
@@ -20,7 +19,7 @@ interface Props {
 const category = (thread: ChatThread) => thread.archived ? "归档"
   : /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "") ? "自动任务" : "普通";
 
-export function SessionSidebar({ bot, rows, activeId, main, loading, error, creating, createError, onCreate, onOpen, onBack, onRefresh }: Props) {
+export function SessionSidebar({ bot, rows, activeId, main, loading, error, onReturnAll, onCreate, onOpen, onBack, onRefresh }: Props) {
   const [group, setGroup] = useState("全部");
   const [limit, setLimit] = useState(100);
   const groups = ["全部", ...["自动任务", "归档"].filter(g => rows.some(t => category(t) === g))];
@@ -38,19 +37,19 @@ export function SessionSidebar({ bot, rows, activeId, main, loading, error, crea
     </button>
   );
   return (
-    <aside aria-label={bot + " 的会话"} className="h-full flex flex-col px-2 text-zinc-800 dark:text-zinc-100 border-r border-black/10 dark:border-white/10">
+    <aside aria-label={bot + " 的会话"} className="w-full min-w-0 h-full flex flex-col px-2 text-zinc-800 dark:text-zinc-100 border-r border-black/10 dark:border-white/10">
       <div data-tauri-drag-region className="h-11 shrink-0" />
       <div className="flex items-center mb-1 text-xs">
-        <button className="flex gap-1 items-center min-w-0 p-1.5 hover:underline" title="返回分身列表" onClick={onBack}>
-          <ChevronLeft size={15} className="shrink-0"/><span className="truncate">{bot}</span>
+        <button className="flex gap-1 items-center min-w-0 p-1.5 hover:underline" title={onReturnAll ? "返回全部" : "返回分身列表"} onClick={onReturnAll ?? onBack}>
+          <ChevronLeft size={15} className="shrink-0"/><span className="truncate">{onReturnAll ? "返回全部 · " : ""}{bot}</span>
         </button>
-        <button title="刷新会话" className="ml-auto p-2" onClick={onRefresh}><RefreshCw size={14} className={loading ? "animate-spin" : ""}/></button>
+        {onReturnAll && <button className="ml-auto shrink-0 p-2" title="收起会话栏" onClick={onBack}>收起</button>}
+        <button title="刷新会话" className={onReturnAll ? "p-2" : "ml-auto p-2"} onClick={onRefresh}><RefreshCw size={14} className={loading ? "animate-spin" : ""}/></button>
       </div>
-      <button onClick={() => { setGroup("全部"); onCreate(); }} disabled={creating}
+      <button onClick={() => { setGroup("全部"); onCreate(); }}
         className="flex gap-1.5 items-center px-2.5 py-2 mb-1 rounded-lg text-[13px] font-medium bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/15 disabled:opacity-60">
-        <Plus size={15}/>{creating ? "正在新建…" : "新建会话"}
+        <Plus size={15}/>新建会话
       </button>
-      {createError && <p role="alert" className="text-xs p-2 break-words">{createError} · 请核对列表后重试新建</p>}
       {row(main, true)}
       {groups.length > 1 && <div className="flex gap-1 py-1 text-xs">{groups.map(g =>
         <button key={g} aria-pressed={selected === g} className="p-1.5 rounded-md aria-pressed:bg-black/10 dark:aria-pressed:bg-white/15"
