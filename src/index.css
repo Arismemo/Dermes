@@ -1,4 +1,8 @@
-@import "tailwindcss";
+/* 关掉自动探测：默认会从仓库根目录扫起，README、CHANGELOG 和 docs 里写到的类名会被当成在用，
+   一来多出一批没人用的样式，二来某段代码的样式要靠文档里恰好出现过才生效。只认源码目录和入口页面。 */
+@import "tailwindcss" source(none);
+@source "../src";
+@source "../index.html";
 
 @layer base {
   html,
