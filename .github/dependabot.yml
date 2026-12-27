@@ -1,5 +1,7 @@
 version: 2
 # Each update arrives as a pull request and has to pass CI like any other change.
+# The commit prefix also becomes the pull request title prefix, so both follow the
+# repo's "类型: 摘要" subject format.
 updates:
   - package-ecosystem: npm
     directory: "/"
@@ -13,7 +15,7 @@ updates:
           - minor
           - patch
     commit-message:
-      prefix: "升级"
+      prefix: "升级:"
 
   - package-ecosystem: cargo
     directory: "/src-tauri"
@@ -27,7 +29,7 @@ updates:
           - minor
           - patch
     commit-message:
-      prefix: "升级"
+      prefix: "升级:"
 
   - package-ecosystem: github-actions
     directory: "/"
@@ -41,4 +43,4 @@ updates:
           - minor
           - patch
     commit-message:
-      prefix: "升级"
+      prefix: "升级:"
