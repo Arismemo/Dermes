@@ -35,6 +35,7 @@ const LIMIT: u64 = 2 * 1024 * 1024;
 
 impl NativeGatewayTransport {
     pub(crate) fn check_host(&self, info: &Value) -> Result<String, String> {
+        Self::check_workspace_input(info)?;
         if self.ssh.is_none()
             || info["profile_id"] != self.meta()["profile_id"]
             || info["terminal_backend"] != "local"

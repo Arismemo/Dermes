@@ -52,3 +52,13 @@
 - AC-V6-02、03 见 `workspace_refs.rs`。临时目录和独立 Git 仓库覆盖敏感路径、链接、越界、二进制、多字节限额、已暂存及未暂存、删除、跨保护边界改名和子目录。Git 先按名称和对象 ID 筛选，再按允许路径生成 HEAD 补丁。禁用外部 diff、textconv、全局配置、可选锁与钩子，发现仓库 clean/process 过滤器则拒绝。存在受保护或越界删除时可能保守跳过其他新增项。未跟踪文件不在 HEAD 补丁内。无 HEAD、超时、超限或无可用补丁给提示。
 - AC-V6-04 运行 `cargo test workspace -- --nocapture`。一次实测跳过 10000 个 node_modules 文件，仅检查 3 项，用时 0.193 ms。同一批文件移至普通目录后检查 5000 项，用时 8.60 ms。150 ms 是本地迭代中的截止时间，不承诺阻塞系统调用、网关 RPC、Git 或端到端渲染耗时。输入防抖 80 ms，路径最多 8 个，合并最多 10 项。
 - 路径支持字母、数字、点、下划线、连字符及目录分隔符，不支持带空格路径。每轮最多检查 32 个引用路径，目录仅提供有限列表，单文件与补丁各限 120 KiB，含标记的展开块合计限 240 KiB。文件名规则无法发现普通源码中硬编码的秘密。未验证真实账号、远端文件系统、模型、安装版、打包或持续帧率。
+
+### 1.1.1 托管会话限制与实测
+
+共享网关的 `gateway/session_local.py::local_session_info` 将冻结请求投影到 `info.launch_request`。`session_policy.py` 中 safe_mode 隐含 ignore_user_config，创建请求可能只带其中一个。两者任一明确为 true，或来源明确为 kanban（`session_kanban.py` 写入来源及独立上下文），均能确认使用 `session_managed_worker.py::policy_if_managed` 的独立执行路径。自定义 provider、base_url、空工具集、字段缺失均不能单独证明托管；未公开的 managed_workers 配置不做推断。此类未识别的托管路由仍可能忽略引用。
+
+普通路径 `run_turn_runner.py` 采用 api_text。安全模式实测中，`session_context_refs.py::managed_turn_text` 只读取可见 text，模型未读到标记。现有协议没有同时保证隐藏正文、单次展开和 M8 沙箱的等效途径。不能将正文写入 text，也不能把路径交给服务端自行读取。
+
+已有会话通过 session.info 在本机展开和 SSH 读取之前检查，session.resume 或 session.create 快照在上传图片、远端展开和 prompt.submit 前再检查。若新建后才可判定，可能已产生空会话，客户端不自动删除或改投。前端等待接收事件再追加带引用的网关轮次，拒绝时保留原槽草稿与附件。普通消息不受限制。
+
+另建无工具的普通会话，以实际 prompt.submit 字段做直接协议实测，文件和 Git 补丁各包含独立随机标记。回复准确返回两者，可见用户历史与原始可见 text 完全一致。已核实并清除该测试会话与样本。此项未操作安装版窗口。模拟 WS 和浏览器覆盖首发、续聊、切换、本机、SSH、API 及拒绝后继续发送。

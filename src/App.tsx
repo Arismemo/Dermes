@@ -1775,7 +1775,7 @@ export const App: React.FC = () => {
           const restored = acceptedKey ? returnDraft(current, sent) : current;
           return { ...prev, [key]: { ...restored, hold } };
         });
-        if (!existing && !acceptedKey && !hold) showToast(error);
+        if (!existing && !acceptedKey && !hold && selection.current === origin) showToast(error);
       };
 
       if (text === "/compact") {
@@ -1883,7 +1883,7 @@ export const App: React.FC = () => {
               workspaceContext = block.appendedMarkdown;
             }
           } catch (err) {
-            showToast(errorText(err));
+            if (selection.current === origin && latestWorkspace.current.key === workspaceKey) showToast(errorText(err));
             return;
           }
         }
@@ -1921,12 +1921,19 @@ export const App: React.FC = () => {
         messages: [...base.messages, userMessage, assistantMessage], updatedAt: now,
       };
       const appendTurn = () => setThreads(prev => [updated, ...prev.filter(t => t.id !== updated.id)]);
-      if (existing) {
+      // The create/resume snapshot may reject references after preflight.
+      // Keep the original slot untouched until the gateway accepts the turn.
+      const waitForAdmission = native && Boolean(workspaceContext || sshRefs);
+      if (existing && !waitForAdmission) {
         setPreview(null);
         appendTurn();
       }
       const onAccepted = () => {
         if (existing) {
+          if (waitForAdmission) {
+            if (selection.current === origin) setPreview(null);
+            appendTurn();
+          }
           consume(draftKey);
           return;
         }
@@ -1957,7 +1964,10 @@ export const App: React.FC = () => {
         reasoningEffort: compute.reasoningEffort,
         skillHint,
         botId: botId === "default" ? null : botId,
-      }, { onAccepted, onFailure: restore });
+      }, { onAccepted, onFailure: (error, kind) => {
+        if (existing && waitForAdmission && !acceptedKey && selection.current === origin) showToast(error);
+        restore(error, kind);
+      } });
       // 走到这里请求已经登记上了，之后按 Esc 停的就是它
       sendPendingRef.current = null;
       const outcome = await stream;

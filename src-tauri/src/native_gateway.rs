@@ -706,6 +706,21 @@ pub(crate) struct NativeGatewayTransport {
 }
 
 impl NativeGatewayTransport {
+    // Hermes 1.1.1 managed_turn_text consumes visible text, not api_text.
+    // Only frozen, affirmative flags identify this path. Custom provider,
+    // missing metadata and zero tools alone do not imply a managed worker.
+    pub(crate) fn check_workspace_input(info: &Value) -> Result<(), String> {
+        let launch = &info["launch_request"];
+        if launch["safe_mode"] == true
+            || launch["ignore_user_config"] == true
+            || launch["source"] == "kanban"
+            || info["source"] == "kanban"
+        {
+            return Err("当前托管会话不支持工作区引用，消息未发送。请移除引用或在普通会话中发送，草稿和附件已保留。".into());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn workspace_cwd(&self, id: &str) -> Result<Option<PathBuf>, String> {
         if self.local_home.is_none() {
             return Err("远端连接不支持安全读取本机工作区".into());
@@ -716,6 +731,7 @@ impl NativeGatewayTransport {
             .await
         {
             Ok(info) if info["terminal_backend"] == "local" => {
+                Self::check_workspace_input(&info)?;
                 Ok(info["cwd"].as_str().map(PathBuf::from))
             }
             Ok(_) => Err("当前会话未确认使用本机终端，无法引用本机文件".into()),
