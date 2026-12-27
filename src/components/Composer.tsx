@@ -12,13 +12,14 @@ import { fileToAttachment, filesFromClipboard, isSvgFile } from "../lib/attachme
 import {
   SlashCommand,
   SkillToken,
-  completeSkill,
   matchMentions,
   parseSlashCommand,
   skillHintOf,
-  skillTokenBefore,
 } from "../lib/composerInput";
 import type { ComposerDraft } from "../lib/drafts";
+import { invoke } from "@tauri-apps/api/core";
+import type { WorkspacePathCandidate } from "../types";
+import { completeMentionToken, isSecretRelativePath, mentionTokenBeforeCaret, mergeMentions, type WorkspaceScope } from "../lib/contextRefs";
 import { SkillPopover } from "./SkillPopover";
 
 // 一次最多带这么多张图，再多模型也看不过来
@@ -46,6 +47,7 @@ export interface ComposerProps {
   isCanonicalBotChat?: boolean;
   /** 当前对话的工作目录。没设置时界面上一片不留 */
   workingDir: string | null;
+  workspace?: WorkspaceScope;
   /** 当前对话覆盖的模型。没覆盖时界面上一片不留 */
   compute: EffectiveCompute;
   onSend: (
@@ -93,7 +95,7 @@ export const Composer: React.FC<ComposerProps> = ({
   bots = [],
   activeBotId = "default",
   isCanonicalBotChat = false,
-  workingDir,
+  workingDir, workspace,
   compute,
   onSend,
   onSteer,
@@ -138,10 +140,29 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const skillToken = mention?.token ?? null;
   const skillIndex = mention?.index ?? 0;
-  const matchedMentions = useMemo(
-    () => (skillToken ? matchMentions(bots, activeBotId, skills, skillToken.query) : []),
-    [skillToken, skills, bots, activeBotId]
-  );
+  const query = skillToken?.query;
+  const lookup = visible && !isStreaming && workspace && query != null && (!query || !isSecretRelativePath(query))
+    ? JSON.stringify({ ...workspace, query }) : null;
+  const [completion, setCompletion] = useState<{ key: string; paths: WorkspacePathCandidate[]; error?: string }>();
+  useEffect(() => {
+    setCompletion(undefined);
+    if (!lookup) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      invoke<WorkspacePathCandidate[]>("complete_workspace_path", JSON.parse(lookup)).then(
+        paths => { if (!stale) setCompletion({ key: lookup, paths }); },
+        () => { if (!stale) setCompletion({ key: lookup, paths: [], error: "当前会话无法补全工作区路径" }); }
+      );
+    }, 80);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [lookup, draftKey]);
+  const matchedMentions = useMemo(() => {
+    if (query == null) return [];
+    const primary = matchMentions(bots, activeBotId, skills, query);
+    if (!lookup) return primary;
+    const known = new Set([...bots.map(b => b.id), ...skills.map(s => s.name)].map(n => n.toLowerCase()));
+    return mergeMentions(primary, query, completion?.key === lookup ? completion.paths : [], known);
+  }, [query, skills, bots, activeBotId, completion, lookup]);
   const popoverOpen = matchedMentions.length > 0;
 
   useEffect(() => {
@@ -161,7 +182,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [input]);
 
   const trackSkillToken = (text: string, caret: number) => {
-    const token = skillTokenBefore(text, caret);
+    const token = mentionTokenBeforeCaret(text, caret);
     // 光标已经离开那个 @ 了，下次再敲 @ 重新弹
     if (!token) dismissedTokenRef.current = null;
     const next =
@@ -194,11 +215,12 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const applyMention = (candidate: MentionCandidate) => {
-    const next = completeSkill(input, caretRef.current, candidate.name);
+    const next = completeMentionToken(input, caretRef.current, candidate.name, candidate.isDir);
     dismissedTokenRef.current = null;
     caretAfterRenderRef.current = next.caret;
     setInput(next.text);
-    setMention(null);
+    if (candidate.isDir) trackSkillToken(next.text, next.caret);
+    else setMention(null);
     textareaRef.current?.focus();
   };
 
@@ -514,6 +536,7 @@ export const Composer: React.FC<ComposerProps> = ({
               setMention(null);
               onOpenSkills({mentionCaret:caretRef.current});
             } : undefined}
+            workspaceError={completion?.key === lookup ? completion.error : undefined}
             candidates={matchedMentions}
             selectedIndex={skillIndex}
             onSelect={applyMention}

@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatThread, LoadedSessionDetail, RemoteMessageItem, RemoteSessionSummary } from "../types.ts";
+import { visibleUserMessage } from "./contextRefs.ts";
 import { validAnchor } from "./additions.ts";
 import { knownReadOnly, sessionKeyOf } from "./threads.ts";
 
@@ -184,7 +185,7 @@ export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem
     return true;
   }).map((item, i): ChatMessage => ({
     id: "rm_" + i, role: item.role === "user" ? "user" : "assistant",
-    content: item.content, status: "done", createdAt: item.createdAtMs, steer: item.steer,
+    ...(item.role === "user" ? visibleUserMessage(item.content) : { content: item.content }), status: "done", createdAt: item.createdAtMs, steer: item.steer,
   }));
   if (local.some(m => m.status === "streaming")) return local;
   const matches = (a: ChatMessage, b: ChatMessage) =>

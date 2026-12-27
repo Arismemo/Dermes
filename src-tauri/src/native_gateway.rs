@@ -696,6 +696,51 @@ pub(crate) struct NativeGatewayTransport {
     turn: Arc<Mutex<Option<turn::ActiveTurn>>>,
 }
 
+impl NativeGatewayTransport {
+    pub(crate) async fn workspace_cwd(&self, id: &str) -> Result<Option<PathBuf>, String> {
+        if self.local_home.is_none() {
+            return Err("远端连接不支持安全读取本机工作区".into());
+        }
+        match self
+            .connection
+            .call("session.info", json!({"session_id":id}))
+            .await
+        {
+            Ok(info) if info["terminal_backend"] == "local" => {
+                Ok(info["cwd"].as_str().map(PathBuf::from))
+            }
+            Ok(_) => Err("当前会话未确认使用本机终端，无法引用本机文件".into()),
+            Err(RpcError::Refused { code: -32601, .. }) => Ok(None),
+            Err(_) => Err("无法确认会话工作目录，请重新打开会话".into()),
+        }
+    }
+
+    pub(crate) async fn workspace_paths(
+        &self,
+        id: &str,
+        root: &Path,
+        query: &str,
+    ) -> Result<Option<Vec<crate::workspace_refs::WorkspacePathCandidate>>, String> {
+        // The authority ignores client cwd. A temporary /cwd override needs
+        // the local scanner, never a lookup in the original session directory.
+        let cwd = self.workspace_cwd(id).await?;
+        if cwd.and_then(|d| d.canonicalize().ok()).as_deref() != Some(root) {
+            return Ok(None);
+        }
+        let word = if query.is_empty() {
+            "@./".into()
+        } else {
+            format!("@{query}")
+        };
+        let params = json!({"session_id":id,"word":word,"cwd":root});
+        match self.connection.call("complete.path", params).await {
+            Ok(value) => Ok(Some(crate::workspace_refs::gateway_items(root, &value))),
+            Err(RpcError::Refused { code: -32601, .. }) => Ok(None),
+            Err(_) => Err("网关路径补全不可用".into()),
+        }
+    }
+}
+
 impl Drop for NativeGatewayTransport {
     fn drop(&mut self) {
         *self.connection.last_used.lock().unwrap() = Instant::now();

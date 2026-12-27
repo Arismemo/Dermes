@@ -133,7 +133,7 @@ impl NativeGatewayTransport {
             .connection
             .call(
                 "session.steer",
-                json!({"session_id":sid,"execution_generation":generation,"text":text}),
+                json!({"session_id":sid,"execution_generation":generation,"text":crate::workspace_refs::literal_prompt(text)}),
             )
             .await?;
         if result["execution_generation"] != generation
@@ -278,7 +278,7 @@ impl NativeGatewayTransport {
             }
             attachments.push(json!({"path":path,"mime":mime}));
         }
-        let mut params = json!({"session_id":sid,"text":p.prompt,"submission_id":p.request_id});
+        let mut params = json!({"session_id":sid,"text":crate::workspace_refs::literal_prompt(&p.prompt),"submission_id":p.request_id});
         // session_ingress_media.admit_attachments rejects [] even though the wire
         // schema accepts it. runtime.describe made this an explicit-attachment client.
         if !attachments.is_empty() {
@@ -320,9 +320,12 @@ impl NativeGatewayTransport {
         if let Some(hint) = hermes::build_extra_instructions(None, p.skill_hint.as_deref()) {
             extra.push(hint);
         }
-        if !extra.is_empty() {
+        if !extra.is_empty() || p.workspace_context.is_some() {
             extra.push(p.prompt.clone());
-            params["api_text"] = json!(extra.join("\n\n"));
+            if let Some(block) = &p.workspace_context {
+                extra.push(block.clone());
+            }
+            params["api_text"] = json!(crate::workspace_refs::literal_prompt(&extra.join("\n\n")));
         }
         Ok(params)
     }
@@ -353,6 +356,9 @@ impl NativeGatewayTransport {
                 status: None,
                 code: Some("session_read_only".into()),
             });
+        }
+        if p.workspace_context.is_some() && (self.local_home.is_none() || snapshot["info"]["terminal_backend"] != "local") {
+            return Err("会话未确认使用本机终端，未发送工作区引用".to_owned().into());
         }
         let mut subscription = self.connection.subscribe(sid).map_err(str::to_owned)?;
         let params = self.submit_params(&p, &snapshot).await?;

@@ -65,6 +65,11 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               ))}
             </div>
           )}
+          {!!message.contextRefs?.length && (
+            <div className="flex flex-wrap justify-end gap-1 max-w-[80%]">
+              {message.contextRefs.map(label => <span key={label} className="rounded-md bg-zinc-500/10 px-2 py-0.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 break-all">@{label}</span>)}
+            </div>
+          )}
           {message.content && (
             <div className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words selectable-text">
               {message.content}

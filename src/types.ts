@@ -83,9 +83,14 @@ export interface SkillSummary {
   category: string;
 }
 
-/** 输入框里敲 @ 时列出的候选项：专家分身或者技能 */
+export interface WorkspacePathCandidate {
+  relativePath: string;
+  isDir: boolean;
+}
+
 export interface MentionCandidate {
-  kind: "bot" | "skill";
+  kind: "bot" | "skill" | "diff" | "file";
+  isDir?: boolean;
   name: string;
   label: string;
   description: string;
@@ -261,6 +266,7 @@ export interface ChatMessage {
   authorBotName?: string;
   images?: string[];
   attachedFiles?: string[];
+  contextRefs?: string[];
   steer?: boolean;
   steeredNotes?: string[];
   additions?: Addition[];

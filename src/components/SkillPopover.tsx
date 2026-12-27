@@ -1,28 +1,34 @@
 import React from "react";
-import { Sparkles } from "lucide-react";
+import { Sparkles, Folder, GitBranch, FileCode } from "lucide-react";
 import { MentionCandidate } from "../types";
 
 interface SkillPopoverProps {
+  workspaceError?: string;
   onOpenSkills?: () => void;
   candidates: MentionCandidate[];
   selectedIndex: number;
   onSelect: (candidate: MentionCandidate) => void;
 }
 
-/** 敲 @ 时浮出来的补全：有专家分身时先列分身，再列技能 */
+/** 单一 @ 浮层依次列出分身、技能和当前工作区。 */
 export const SkillPopover: React.FC<SkillPopoverProps> = ({
-  onOpenSkills, candidates,
+  onOpenSkills, candidates, workspaceError,
   selectedIndex,
   onSelect,
 }) => {
+  const selected = React.useRef<HTMLButtonElement>(null);
+  React.useLayoutEffect(() => {
+    selected.current?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex, candidates]);
   if (!onOpenSkills && candidates.length === 0) return null;
 
   const hasBots = candidates.some((c) => c.kind === "bot");
   const hasSkills = candidates.some((c) => c.kind === "skill");
 
   return (
-    <div className="absolute bottom-full left-0 mb-2 w-80 max-h-56 overflow-y-auto rounded-xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl shadow-xl border border-black/[0.08] dark:border-white/[0.1] p-1 z-30 select-none">
+    <div className="absolute bottom-full left-0 mb-2 w-80 max-h-56 overflow-y-auto scroll-pb-8 rounded-xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xl shadow-xl border border-black/[0.08] dark:border-white/[0.1] p-1 z-30 select-none">
       {candidates.map((item, idx) => {
+        const Icon = item.kind === "diff" ? GitBranch : item.kind === "skill" ? Sparkles : item.isDir ? Folder : FileCode;
         const active = idx === selectedIndex;
         const prev = idx > 0 ? candidates[idx - 1] : null;
         const showBotHeader = item.kind === "bot" && idx === 0;
@@ -48,7 +54,11 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
                 {hasBots ? "技能 (Skills)" : "Hermes Skills"}
               </div>
             )}
+            {(item.kind === "file" || item.kind === "diff") && prev?.kind !== "file" && prev?.kind !== "diff" && (
+              <div className="px-2.5 py-1 text-[10px] text-zinc-400">工作区上下文</div>
+            )}
             <button
+              ref={active ? selected : undefined}
               type="button"
               onMouseDown={(e) => {
                 e.preventDefault();
@@ -66,7 +76,7 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
                   className="w-2.5 h-2.5 rounded-full mt-1 shrink-0"
                 />
               ) : (
-                <Sparkles className="w-3.5 h-3.5 mt-0.5 shrink-0 opacity-75" />
+                <Icon className="w-3.5 h-3.5 mt-0.5 shrink-0 opacity-75" />
               )}
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -101,6 +111,7 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
           </React.Fragment>
         );
       })}
+      {workspaceError && <div className="px-2.5 py-1 text-xs text-zinc-500 dark:text-zinc-400">{workspaceError}</div>}
       {onOpenSkills && <button type="button"
         onMouseDown={e => {e.preventDefault(); onOpenSkills();}}
         onClick={e => {if (!e.detail) onOpenSkills();}}

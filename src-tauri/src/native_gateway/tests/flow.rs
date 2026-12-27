@@ -758,3 +758,105 @@ exit 1"#,
     }
     assert!(!f.home.join("profiles/coder/config.yaml").exists());
 }
+
+#[tokio::test]
+async fn workspace_completion_and_single_literal_expansion_on_bot_socket() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(native);
+    let root = f.home.join("app");
+    fs::create_dir_all(root.join("src/components")).unwrap();
+    fs::write(root.join("src/App.tsx"), "@diff @file:.env fixture").unwrap();
+    fs::write(root.join("src/.env"), "ENV_SENTINEL").unwrap();
+    let dir = root.to_str().unwrap();
+    let info = json!({"terminal_backend":"local","cwd":dir});
+    let (items, ()) = tokio::join!(
+        route.complete_workspace(Some("desk"), dir, "src/".into()),
+        async {
+            assert_eq!(
+                reply(&mut ws, "session.info", info.clone()).await,
+                json!({"session_id":"desk"})
+            );
+            let params=reply(&mut ws,"complete.path",json!({"items":[
+            {"text":"@folder:src/components/","meta":"dir","display":"components/"},
+            {"text":"@file:src/App.tsx","display":"App.tsx"},
+            {"text":"@file:src/.env"},{"text":"@file:../secret"},{"text":"@coder"},{"text":"@diff"}
+        ]})).await;
+            assert_eq!(
+                params,
+                json!({"session_id":"desk","word":"@src/","cwd":dir})
+            );
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(items.unwrap()).unwrap(),
+        json!([
+        {"relativePath":"src/components/","isDir":true},{"relativePath":"src/App.tsx","isDir":false}])
+    );
+    let (items, ()) = tokio::join!(
+        route.complete_workspace(Some("desk"), dir, "src/App".into()),
+        async {
+            reply(&mut ws, "session.info", info).await;
+            let req = read(&mut ws).await;
+            assert_eq!(req["method"], "complete.path");
+            send(
+                &mut ws,
+                json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32601,"message":"missing"}}),
+            )
+            .await;
+        }
+    );
+    assert_eq!(items.unwrap().len(), 1);
+    for backend in ["local", "ssh"] {
+        let (items, _) = tokio::join!(
+            route.complete_workspace(Some("desk"), dir, "src/App".into()),
+            reply(
+                &mut ws,
+                "session.info",
+                json!({"cwd":f.home,"terminal_backend":backend})
+            )
+        );
+        assert_eq!(items.is_ok(), backend == "local");
+        silent(&mut ws).await;
+    }
+    let block =
+        crate::workspace_refs::expand_workspace_references(root, vec!["src/App.tsx".into()], false)
+            .await
+            .unwrap();
+    let mut p = payload(Some("desk"));
+    p.prompt = "read @src/App.tsx @diff".into();
+    p.working_dir = Some(f.home.join("app").to_string_lossy().into());
+    p.workspace_context = Some(
+        serde_json::to_value(block).unwrap()["appendedMarkdown"]
+            .as_str()
+            .unwrap()
+            .into(),
+    );
+    let (tx, _) = channel();
+    let (outcome, ()) = tokio::join!(route.execute(p, Default::default(), tx), async {
+        let mut snap = snapshot();
+        snap["info"]["terminal_backend"] = json!("local");
+        reply(&mut ws, "session.resume", snap).await;
+        let req = read(&mut ws).await;
+        assert_eq!(req["method"], "prompt.submit");
+        let params = &req["params"];
+        assert_eq!(params["session_id"], "desk");
+        assert_eq!(
+            params["text"].as_str().unwrap().replace("@\u{2060}", "@"),
+            "read @src/App.tsx @diff"
+        );
+        assert_eq!(
+            params["api_text"]
+                .as_str()
+                .unwrap()
+                .matches("fixture")
+                .count(),
+            1
+        );
+        for forbidden in ["@diff", "@file:", "ENV_SENTINEL"] {
+            assert!(!params.to_string().contains(forbidden));
+        }
+        ws.close(None).await.unwrap();
+    });
+    assert!(outcome.is_err());
+}

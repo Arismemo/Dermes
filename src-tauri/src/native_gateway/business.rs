@@ -211,7 +211,11 @@ impl NativeGatewayTransport {
                 if !supports("cwd") {
                     return Err("服务端不支持指定工作目录".into());
                 }
-                params["cwd"] = json!(dir);
+                params["cwd"] = if self.local_home.is_some() {
+                    json!(crate::hermes::expand_tilde(dir))
+                } else {
+                    json!(dir)
+                };
             }
         }
         let snapshot = self.rpc("session.create", params).await?;
