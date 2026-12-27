@@ -1,3 +1,5 @@
+import { placeAdditions } from "../lib/additions";
+import type { Addition } from "../types";
 import React, { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ReactMarkdown from "react-markdown";
@@ -67,16 +69,20 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
 
 interface MarkdownRendererProps {
   content: string;
+  notes?: Addition[];
+  renderNote?: (a: Addition) => React.ReactNode;
 }
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
-  content,
+  content, notes = [], renderNote,
 }) => {
   return (
     <div className="selectable-text text-[14.5px] leading-7 text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        rehypePlugins={notes.length ? [() => tree => { placeAdditions(tree, content, notes); }] : []}
         components={{
+          aside: ({ node }) => renderNote?.(notes[Number(node?.properties.index)]),
           p: ({ children }) => <p className="my-2 leading-7">{children}</p>,
           ul: ({ children }) => (
             <ul className="list-disc pl-5 my-2 space-y-1">{children}</ul>

@@ -689,6 +689,7 @@ pub(crate) struct GatewayPool {
 pub(crate) struct NativeGatewayTransport {
     pub(crate) connection: Arc<GatewayConnection>,
     pub(crate) bot: String,
+    reasoning_models: Vec<String>,
     local_home: Option<PathBuf>,
     // 只在同一轮及它的控制句柄之间共享。池只缓存连接，不缓存轮次。
     turn: Arc<Mutex<Option<turn::ActiveTurn>>>,
@@ -721,6 +722,7 @@ impl GatewayPool {
         let bind = |connection| NativeGatewayTransport {
             connection,
             bot: bot.into(),
+            reasoning_models: profile.reasoning_models.clone(),
             turn: Default::default(),
             local_home: if bots::is_direct_local_profile(profile) {
                 app.gateway.local_cli().map(|(_, home)| home)
@@ -895,6 +897,7 @@ JSON"#
                 name: "Mock".into(),
                 base_url: "http://127.0.0.1:0".into(),
                 api_key: String::new(),
+                provider: None, reasoning_effort: None, reasoning_models: vec![],
                 bot_keys: Default::default(),
                 model: "mock".into(),
                 ssh_tunnel: None,

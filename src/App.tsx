@@ -54,7 +54,9 @@ import {
   consumeDraft, continuationDraft, DRAFTS_KEY, emptyDraft, restoreDraftsFromStorage, returnDraft,
   serializeDraftsForStorage, type ComposerDraft, type Drafts,
 } from "./lib/drafts";
-import { useEffort, legacyEffort, forgetLegacyEffort } from "./lib/useEffort";
+import { makeAnchor, updateAddition, markUndelivered } from "./lib/additions";
+import { resolveEffectiveCompute, rememberSelection, uniqueModels, keyOf, modelKeyOf, effortsForModel, findCatalogModel } from "./lib/computeLens";
+import { legacyEffort, forgetLegacyEffort } from "./lib/useEffort";
 import {
   apiFailure, classifyApiFailure, completedPairs, failureNotice, prepareReadonlyContinuation,
   requestId as newRequestId, type ApiFailureKind,
@@ -226,6 +228,7 @@ export const App: React.FC = () => {
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const [sidebarPeekOpen, setSidebarPeekOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMode, setPaletteMode] = useState<"root" | "compute">("root");
   const [paletteQuery, setPaletteQuery] = useState("");
   const [jobsOpen, setJobsOpen] = useState(false);
 
@@ -317,7 +320,10 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
 
   // 技能、模型、服务端会话三份目录。拉不到就是空的，不影响连接状态
-  const [catalog, setCatalog] = useState<WorkspaceCatalog | null>(null);
+  const [catalogResult, setCatalog] = useState<{ key: string; data: WorkspaceCatalog } | null>(null);
+  const catalogKey = scopeKey(activeProfileId, nav.draftTargetBotId, connection?.activeTransport ?? "api");
+  const catalog = catalogResult?.key === catalogKey ? catalogResult.data : null;
+  const models = React.useMemo(() => uniqueModels(catalog?.models ?? []), [catalog]);
   // 在本地移除过的服务端会话，不再混进列表
   const [hiddenRemoteIds, setHiddenRemoteIds] = useState<string[]>(
     loadHiddenSessions
@@ -327,6 +333,8 @@ export const App: React.FC = () => {
   // 正在生成的这一轮属于哪位分身，侧栏花名册里它的色点会呼吸
   const [streamingBotId, setStreamingBotId] = useState<string | null>(null);
 
+  // 读到的正文在增量回调中同步累积，不依赖 React 提交或下一帧。
+  const streamBody = useRef<{ id: string; snapshot: () => string; flush: () => void }>();
   const pendingTextRef = useRef("");
   const pendingReasoningRef = useRef("");
   const rafIdRef = useRef<number | null>(null);
@@ -511,7 +519,7 @@ export const App: React.FC = () => {
         if (accessDenied(directoryRef.current[key])) return;
         const sync = (t: ChatThread) => applySessionDetail(t, items);
         setPreview(prev => prev?.id === thread.id && prev.remoteSessionId === sessionId ? sync(prev) : prev);
-        if (thread.isCanonicalBotChat) {
+        if (thread.isCanonicalBotChat || thread.messages.some(m => m.additions?.length)) {
           setThreads(prev => prev.map(t => t.id === thread.id && t.remoteSessionId === sessionId &&
             t.messages === thread.messages ? sync(t) : t));
         }
@@ -532,24 +540,17 @@ export const App: React.FC = () => {
 
   // 技能、模型和服务端会话列表在后台静默拉取。只是锦上添花的东西：
   // 拉不到就当没有，绝不反过来动连接状态。
-  const refreshCatalog = useCallback(async (perBot = false) => {
-    catalogSeqRef.current += 1;
-    const seq = catalogSeqRef.current;
-    const botId = perBot ? navRef.current.inspectedBotId ?? "default" : "default";
-    try {
-      const result = await invoke<WorkspaceCatalog>("fetch_workspace_catalog", { profileId: navRef.current.activeProfileId, botId, includeSessions: false });
-      // 期间切过节点的话，这份目录已经不属于当前节点了
-      if (catalogSeqRef.current === seq) setCatalog(result);
-    } catch {
-      // 取不到目录不影响聊天
-    }
-  }, []);
-
   useEffect(() => {
-    if (!native) return;
-    setCatalog(null);
-    void refreshCatalog(true);
-  }, [native, activeProfileId, inspectedBotId, refreshCatalog]);
+    if (!connection?.ok) return;
+    const seq = ++catalogSeqRef.current;
+    const botId = nav.draftTargetBotId;
+    const publish = (data: WorkspaceCatalog) => {
+      if (catalogSeqRef.current === seq) setCatalog({ key: catalogKey, data });
+    };
+    invoke<WorkspaceCatalog>("fetch_workspace_catalog", { profileId: activeProfileId, botId, includeSessions: false })
+      .then(publish).catch(() => publish({ skills: [], models: [], remoteSessions: [] }));
+    return () => { catalogSeqRef.current++; };
+  }, [activeProfileId, nav.draftTargetBotId, catalogKey, connection]);
 
   // 专家分身表和目录一起在后台取。取不到就当这个节点只有 default，聊天照常
   const refreshBots = useCallback(async () => {
@@ -648,8 +649,6 @@ export const App: React.FC = () => {
         if (seq !== healthSeqRef.current) return;
         setConnection(status);
         if (status.ok) {
-          if (status.activeTransport !== "gateway") void refreshCatalog();
-          else if (connectionRef.current?.activeTransport === "gateway") void refreshCatalog(true);
           void refreshBots();
         }
       } catch (err) {
@@ -661,7 +660,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [failedConnection, refreshCatalog, refreshBots, switchProfile]
+    [failedConnection, refreshBots, switchProfile]
   );
 
   useEffect(() => {
@@ -733,11 +732,13 @@ export const App: React.FC = () => {
     await invoke("open_config_in_editor");
   }, []);
 
-  const openPalette = useCallback((query = "") => {
+  const openPalette = useCallback((query = "", mode: "root" | "compute" = "root") => {
+    setPaletteMode(mode);
     setPaletteQuery(query);
     setPaletteOpen(true);
   }, []);
 
+  const openCompute = (query = "") => openPalette(query, "compute");
   const openBotsSheet = useCallback(() => setBotsSheetOpen(true), []);
 
   const openRoundtable = () => {
@@ -780,6 +781,7 @@ export const App: React.FC = () => {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
+    streamBody.current = undefined;
     activeRequestIdRef.current = null;
     streamingThreadIdRef.current = null;
     setActiveRequestId(null);
@@ -794,6 +796,7 @@ export const App: React.FC = () => {
     if (!requestId) return;
     // 先记下这次取消，残余事件从此失效
     const cancelledThreadId = streamingThreadIdRef.current;
+    streamBody.current?.flush();
     releaseStream();
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
@@ -835,21 +838,20 @@ export const App: React.FC = () => {
     const requestId = activeRequestIdRef.current;
     const threadId = streamingThreadIdRef.current;
     const message = threadsRef.current.find(t => t.id === threadId)?.messages.find(m => m.status === "streaming");
-    if (!requestId || !message || threadId !== navRef.current.activeThreadId ||
+    if (!requestId || !message || streamBody.current?.id !== message.id || threadId !== navRef.current.activeThreadId ||
         draftSlotKeyOf(navRef.current) !== draftKey) {
       showToast("运行状态已变化，内容已保留");
       return;
     }
+    const anchor = makeAnchor(streamBody.current.snapshot());
+    streamBody.current.flush();
     const steerId = "st_" + crypto.randomUUID();
     const text = input.trim();
     const round = roundtableRef.current;
     const record = (status: "pending" | "accepted" | "failed") => {
       const patch = (t: ChatThread): ChatThread => t.id !== threadId ? t : {
         ...t, messages: t.messages.map(m => m.id !== message.id ? m : {
-          ...m, additions: status === "pending"
-            ? [...(m.additions ?? []), { id: steerId, text, status }]
-            : status === "failed" ? m.additions?.filter(a => a.id !== steerId)
-            : m.additions?.map(a => a.id === steerId && a.status === "pending" ? { ...a, status } : a),
+          ...m, additions: updateAddition(m.additions, { id: steerId, text, status, anchor }),
         }),
       };
       setThreads(prev => prev.map(patch));
@@ -948,7 +950,6 @@ export const App: React.FC = () => {
         });
         if (forkedSessionId) {
           forked = bindServerFork(forked, forkedSessionId);
-          void refreshCatalog();
         }
       } catch (err) {
         showToast(`服务端派生没有成功，改为在本地复制：${errorText(err)}`);
@@ -983,19 +984,37 @@ export const App: React.FC = () => {
 
   // 工作目录和模型跟着对话走。还没有对话时先记成草稿，
   // 第一条消息建出对话时带过去，之后新开的对话又回到默认
-  const overrideFor = (patch: Partial<Pick<ComposerDraft, "workingDir" | "modelOverride">>) => {
+  const overrideFor = (patch: Partial<Pick<ComposerDraft, "workingDir" | "modelOverride" | "reasoningEffort" | "effortSource">>) => {
     updateDraft(d => ({ ...d, ...patch }));
-    if (preview) setPreview(prev => prev && { ...prev, ...patch });
+    const fields = { ...("workingDir" in patch && { workingDir: patch.workingDir }),
+      ...("modelOverride" in patch && { modelOverride: patch.modelOverride }) };
+    if (preview) setPreview(prev => prev && { ...prev, ...fields });
     if (activeThreadId) setThreads(prev => prev.map(thread => thread.id === activeThreadId
-      ? { ...thread, ...patch } : thread));
+      ? { ...thread, ...fields } : thread));
   };
 
   const handleSetWorkingDir = (dir: string | null) => overrideFor({ workingDir: dir?.trim() || null });
 
-  const handleSetModelOverride = (value: ModelOption | null) => {
+  const applyCompute = (value: ModelOption | null, level: string | null) => {
+    if (draftSlotKeyOf(navRef.current) !== draftKey) return;
     const model = normalizeModelOverride(value);
-    if (model?.id !== activeModelOverride?.id || model?.provider !== activeModelOverride?.provider) effort.set(null);
-    overrideFor({ modelOverride: model });
+    const selected = model ?? findCatalogModel(models, compute.provider, compute.modelId);
+    const declared = selected && findCatalogModel(models, selected.provider, selected.id);
+    const valid = level && effortsForModel(declared).includes(level) ? level : null;
+    if (value && declared) rememberSelection(computeScope, declared, valid);
+    const sameBase = model && keyOf(model) === modelKeyOf(baseCompute.provider, baseCompute.modelId);
+    const sessionLevel = sameBase && valid === baseCompute.reasoningEffort ? null : valid;
+    overrideFor({
+      modelOverride: sameBase ? null : model,
+      reasoningEffort: sessionLevel,
+      effortSource: sessionLevel && declared ? { model: declared.id, provider: declared.provider ?? "" } : undefined,
+    });
+    forgetLegacyEffort(activeProfileId, activeBotId, activeThreadId ?? "");
+  };
+  const changeEffort = (level: string | null) => {
+    const selected = findCatalogModel(models, compute.provider, compute.modelId);
+    if (!activeModelOverride && selected) rememberSelection(computeScope, selected, level);
+    applyCompute(activeModelOverride, !activeModelOverride && level === baseCompute.reasoningEffort ? null : level);
   };
 
   const handleForkCurrentThread = () => {
@@ -1015,13 +1034,13 @@ export const App: React.FC = () => {
     newChat: handleNewChat,
     toggleSidebar,
     openConfig: () => void handleOpenConfig(),
-    openPalette: () => openPalette(),
+    openPalette,
     decide: (approval: PendingApproval, choice: ApprovalChoice) =>
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({
     confirmCopy,
-    paletteOpen,
+    paletteOpen, paletteMode,
     botsSheetOpen,
     roundtableOpen,
     jobsOpen,
@@ -1032,17 +1051,23 @@ export const App: React.FC = () => {
   const jobsEscapeGuardRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
+    const togglePalette = (mode: "compute" | "root") => {
+      if (overlaysRef.current.confirmCopy) return;
+      if (overlaysRef.current.paletteOpen && overlaysRef.current.paletteMode === mode) {
+        setPaletteOpen(false);
+      } else {
+        keysRef.current.openPalette("", mode);
+      }
+    };
+    const nativeCompute = () => togglePalette("compute");
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (overlaysRef.current.confirmCopy) { if (e.key === "Escape") setConfirmCopy(null); return; }
       if (e.metaKey || e.ctrlKey) {
         const key = e.key.toLowerCase();
-        if (e.metaKey && key === "k") {
+        if (e.metaKey && !e.altKey && !e.shiftKey && (key === "k" || key === "m")) {
           e.preventDefault();
-          if (overlaysRef.current.paletteOpen) {
-            setPaletteOpen(false);
-          } else {
-            keysRef.current.openPalette();
-          }
+          togglePalette(key === "m" ? "compute" : "root");
         } else if (e.metaKey && key === "b") {
           e.preventDefault();
           keysRef.current.toggleSidebar();
@@ -1095,7 +1120,11 @@ export const App: React.FC = () => {
       keysRef.current.decide(approval, choice);
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("dermes-compute", nativeCompute);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("dermes-compute", nativeCompute);
+    };
   }, [keysRef, overlaysRef]);
 
   // 发起一轮流式回答并等它结束。用户消息由调用方先追加进对话，
@@ -1138,6 +1167,7 @@ export const App: React.FC = () => {
       );
 
     const flushPendingDeltas = () => {
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
       const textChunk = pendingTextRef.current;
       const reasoningChunk = pendingReasoningRef.current;
@@ -1154,6 +1184,7 @@ export const App: React.FC = () => {
       );
     };
 
+    streamBody.current = { id: assistantMessageId, snapshot: () => text, flush: flushPendingDeltas };
     const scheduleFlush = () => {
       if (rafIdRef.current === null) {
         rafIdRef.current = requestAnimationFrame(flushPendingDeltas);
@@ -1227,19 +1258,9 @@ export const App: React.FC = () => {
           setThreads(prev => patchMessage(prev, m => ({ ...m, queued: ev.queued })));
           break;
         case "pending_steer":
-          setThreads(prev => patchMessage(prev, m => {
-            const additions = [...(m.additions ?? [])];
-            let remaining = ev.text.trim();
-            for (let i = additions.length - 1; i >= 0 && remaining; i--) {
-              const a = additions[i];
-              if (a.status !== "failed" && remaining.endsWith(a.text)) {
-                additions[i] = { ...a, status: "undelivered" };
-                remaining = remaining.slice(0, -a.text.length).trim();
-              }
-            }
-            if (remaining) additions.push({ id: requestId, text: remaining, status: "undelivered" });
-            return { ...m, additions };
-          }));
+          setThreads(prev => patchMessage(prev, m => ({
+            ...m, additions: markUndelivered(m.additions, ev.text, requestId),
+          })));
           break;
         case "started": {
           // 响应 id 和会话 id 只记在消息与对话上。thread.lastResponseId 要等 completed 才提交：
@@ -1469,7 +1490,20 @@ export const App: React.FC = () => {
       return;
     }
     const speakers: BotSummary[] = present;
+    const memberCatalogs = new Map<string, WorkspaceCatalog>();
+    if (draft.reasoningEffort || activeProfile?.reasoningEffort || speakers.some(b => b.reasoningEffort)) {
+      const origin = selection.current;
+      await Promise.all(speakers.map(async bot => {
+        try {
+          const data = await invoke<WorkspaceCatalog>("fetch_workspace_catalog",
+            { profileId: activeProfileId, botId: bot.id, includeSessions: false });
+          memberCatalogs.set(bot.id, data);
+        } catch { /* 未声明能力的分身不传档位 */ }
+      }));
+      if (selection.current !== origin) return;
+    }
 
+    sendPendingRef.current = null;
     const userMessage: ChatMessage = {
       id: `u_${input.now}`,
       role: "user",
@@ -1561,6 +1595,13 @@ export const App: React.FC = () => {
       bubble = { botId, messageId: speakerMessage.id };
       appendMessage(speakerMessage);
 
+      const member = memberCatalogs.get(speaker.id);
+      const choice = resolveEffectiveCompute({
+        activeBot: speaker, activeProfile, models: member?.models ?? [],
+        activeModelFromHealth: member?.runtimeModel, runtimeProvider: member?.runtimeProvider,
+        sessionModelOverride: activeModelOverride, sessionReasoningEffort: draft.reasoningEffort,
+        effortSource: draft.effortSource,
+      });
       const outcome = await streamTurn(
         {
           requestId,
@@ -1574,7 +1615,7 @@ export const App: React.FC = () => {
           sessionId: null,
           conversationHistory: [],
           workingDir: thread.workingDir ?? null,
-          modelOverride: normalizeModelOverride(thread.modelOverride),
+          modelOverride: choice.requestModel, reasoningEffort: choice.reasoningEffort,
           skillHint: null,
           botId: speaker.id,
         },
@@ -1650,7 +1691,7 @@ export const App: React.FC = () => {
       const now = Date.now();
       const origin = selection.current;
       if (draftSlotKeyOf(navRef.current) !== draftKey || isReadingRemoteThread || readError ||
-          currentThread?.readOnly || blockedByRecovery || draft.hold || effort.checking || (activeThreadId && !currentThread)) return;
+          currentThread?.readOnly || blockedByRecovery || draft.hold || checkingCompute || (activeThreadId && !currentThread)) return;
       if (!connection?.ok) {
         showToast(connection?.error || "节点尚未连接，草稿已保留");
         return;
@@ -1701,19 +1742,16 @@ export const App: React.FC = () => {
       }
 
       if (existing && isRoundtableThread(existing)) {
-        const run = runRoundtableTurn(existing, {
+        await runRoundtableTurn(existing, {
           text,
           prompt,
           textFiles,
           images,
           now,
         }, () => consume(draftKey), restore);
-        // 走到这里第一位成员的请求已经登记上了，后面按 Esc 停的就是它
-        sendPendingRef.current = null;
         if (images.length > 0) {
           showToast("圆桌讨论不带图片：图片留在对话里，文字才会带给各位专家");
         }
-        await run;
         return;
       }
 
@@ -1811,8 +1849,8 @@ export const App: React.FC = () => {
         sessionId: remoteSessionId,
         conversationHistory,
         workingDir,
-        modelOverride,
-        reasoningEffort: effort.level,
+        modelOverride: compute.requestModel,
+        reasoningEffort: compute.reasoningEffort,
         skillHint,
         botId: botId === "default" ? null : botId,
       }, { onAccepted, onFailure: restore });
@@ -1907,11 +1945,29 @@ export const App: React.FC = () => {
     setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(prev[draftKey] ?? fallback) }));
   };
   const activeWorkingDir = draft.workingDir;
-  const activeModelOverride = normalizeModelOverride(draft.modelOverride, catalog?.models);
-  const modelLabel = activeModelOverride && [activeModelOverride.provider, activeModelOverride.label].filter(Boolean).join(" / ");
-  const effort = useEffort(activeProfileId, activeBotId, activeThreadId ?? "",
-    activeModelOverride?.id ?? currentThread?.sessionModel ?? null, activeModelOverride?.provider ?? (activeModelOverride ? null : currentThread?.sessionProvider ?? null), paletteOpen,
-    Boolean(denied || currentThread?.readOnly || currentThread?.participantBotIds || readError), draft, updateDraft, recordDenial);
+  const activeModelOverride = React.useMemo(() => normalizeModelOverride(draft.modelOverride, models), [draft.modelOverride, models]);
+  const activeProfile = profiles.find(p => p.id === activeProfileId);
+  const computeScope = scopeKey(activeProfileId, activeBotId, "");
+  const sessionModel = currentThread?.sessionModel !== "hermes-agent" ? currentThread?.sessionModel : null;
+  const runtimeModel = sessionModel || catalog?.runtimeModel || (activeBotId === "default" ? connection?.activeModel : null);
+  const runtimeProvider = sessionModel ? currentThread?.sessionProvider : catalog?.runtimeProvider;
+  const [baseCompute, compute] = React.useMemo(() => {
+    const params = { activeProfile, activeBot, models, activeModelFromHealth: runtimeModel, runtimeProvider };
+    const base = resolveEffectiveCompute({ ...params, sessionModelOverride: null, sessionReasoningEffort: null });
+    const selected = draft.modelOverride || draft.reasoningEffort ? resolveEffectiveCompute({ ...params,
+      sessionModelOverride: activeModelOverride,
+      sessionReasoningEffort: draft.reasoningEffort, effortSource: draft.effortSource }) : base;
+    return [base, selected];
+  }, [activeProfile, activeBot, models, runtimeModel, runtimeProvider, activeModelOverride, draft.reasoningEffort, draft.effortSource]);
+  const checkingCompute = !catalog && Boolean(draft.reasoningEffort || (activeBotId !== "default" && activeBot?.model) || activeBot?.reasoningEffort ||
+    activeProfile?.reasoningEffort || activeProfile?.model && activeProfile.model !== "hermes-agent");
+  useEffect(() => {
+    if (!draft.reasoningEffort || compute.hasEffortOverride || !models.length || reading || readError ||
+        (activeBotId !== "default" && !activeBot) || !findCatalogModel(models, compute.provider, compute.modelId)) return;
+    updateDraft(d => d.reasoningEffort === draft.reasoningEffort && d.effortSource === draft.effortSource
+      ? { ...d, reasoningEffort: null, effortSource: undefined } : d);
+    forgetLegacyEffort(activeProfileId, activeBotId, activeThreadId ?? "");
+  }, [draftKey, draft.reasoningEffort, models, compute.modelId, compute.provider, compute.hasEffortOverride, reading, readError, activeBot]);
   const canCopy = currentThread?.readOnly && !blockedByRecovery && !denied && !draft.hold && !readError && !reading && !currentThread.participantBotIds;
   const continueHere = () => {
     if (!canCopy || !currentThread || !confirmCopy || currentThread.id !== confirmCopy.sourceThreadId ||
@@ -1934,14 +1990,14 @@ export const App: React.FC = () => {
     visible: showChat && !paletteOpen && !botsSheetOpen && !roundtableOpen && !jobsOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
-    sendBlocked: blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || effort.checking || reading || Boolean(readError || currentThread?.readOnly),
+    sendBlocked: blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
     canSteer: admitted && canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
     skills: catalog?.skills ?? [],
     bots,
     activeBotId,
     isCanonicalBotChat: Boolean(currentThread?.isCanonicalBotChat),
     workingDir: activeWorkingDir,
-    modelOverride: activeModelOverride && { id: activeModelOverride.id, label: modelLabel! },
+    compute, onOpenCompute: openCompute, onChangeEffort: changeEffort, onClearCompute: () => applyCompute(null, null),
     onSend: handleSend,
     onSteer: handleSteer,
     onCancel: handleCancelStream,
@@ -1953,7 +2009,6 @@ export const App: React.FC = () => {
     onNewChat: handleNewChat,
     onForkCurrentThread: handleForkCurrentThread,
     onSetWorkingDir: handleSetWorkingDir,
-    onSetModelOverride: handleSetModelOverride,
   };
 
   const primary = (mode: "pinned" | "floating") => (
@@ -2133,22 +2188,25 @@ export const App: React.FC = () => {
           {denied && <p role="alert" className="text-xs text-center px-3 text-amber-700 dark:text-amber-300">
             {listing.error} <button className="underline" onClick={() => void loadPage(activeProfileId, activeBotId, 0, true)}>重试</button>
           </p>}
-          {effort.inactive && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{effort.checking ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
+          {draft.reasoningEffort && !compute.hasEffortOverride && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{checkingCompute ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
           <Composer centered={showStageZero} {...composerProps} />
         </div>
       </main>
 
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
       <CommandPalette
-        effort={effort}
+        initialMode={paletteMode}
+        effectiveCompute={compute}
+        scope={computeScope}
+        onOpenCompute={openCompute}
+        onChangeEffort={changeEffort}
         open={paletteOpen}
         initialQuery={paletteQuery}
         onClose={() => setPaletteOpen(false)}
         profiles={profiles}
         activeProfileId={activeProfileId}
         connection={connection}
-        models={catalog?.models ?? []}
-        currentModelOverride={modelLabel}
+        models={models}
         threads={paletteThreads}
         bots={bots}
         sidebarPinned={showPrimary}
@@ -2162,7 +2220,7 @@ export const App: React.FC = () => {
         onSelectBot={(botId) => void handleSelectBot(botId)}
         onToggleSidebarPin={toggleSidebar}
         onSelectProfile={handleSelectProfile}
-        onSelectModelOverride={handleSetModelOverride}
+        onApplyComputeOverride={applyCompute}
         onSelectThread={id => {
           const thread = paletteThreads.find(t => t.id === id);
           if (thread) openThread(thread, true);
@@ -2185,6 +2243,8 @@ export const App: React.FC = () => {
 
       {/* 专家分身：花名册、新建、改 SOUL.md。单分身时这里是唯一能建第二位的入口 */}
       <BotsSheet
+        key={activeProfileId}
+        activeProfile={activeProfile}
         profileId={activeProfileId}
         open={botsSheetOpen}
         onClose={() => setBotsSheetOpen(false)}
@@ -2193,7 +2253,7 @@ export const App: React.FC = () => {
         activeBotId={activeBotId}
         isLocalGateway={Boolean(botsWorkspace?.isLocalGateway)}
         multiplexEnabled={Boolean(botsWorkspace?.multiplexEnabled)}
-        models={catalog?.models ?? []}
+        models={models}
         onSelectBot={botId => {
           if (overlaysRef.current.botsSheetOpen) handleSelectBot(botId);
         }}

@@ -29,12 +29,12 @@ window.__TAURI_INTERNALS__ = {
     if (cmd==='check_health') return health;
     if (cmd==='switch_profile') { node=profileId; return health; }
     if (cmd==='fetch_bots_workspace') return {bots:(window.singleBot?['default']:Object.keys(sessions)).map(id=>({id,name:id,isDefault:id==='default'}))};
-    if (cmd==='fetch_workspace_catalog') return {models:[
-      ...Array(5).fill({id:'luna',label:'luna',provider:'test'}),
+    if (cmd==='fetch_workspace_catalog') return {runtimeModel:'test',runtimeProvider:'mock',models:[
+      {id:'test',label:'Test',provider:'mock',supportsReasoning:botId!=='writer',reasoningEfforts:['low','high']},
+      ...Array(5).fill({id:'luna',label:'luna',provider:'test',supportsReasoning:true}),
       {id:'luna',label:'luna',provider:'other'}, {id:'luna-high',label:'luna',provider:'test'}
     ],skills:[],remoteSessions:root};
     if (profileId && profileId!==node) throw Error('profile');
-    if (cmd==='reasoning_options') return { model:args.model||'test',provider:args.provider||'mock',levels:botId==='writer'||args.provider==='other'?[]:['low','high'] };
     if (cmd==='fetch_sessions_page') {
       if (args.limit!==50) throw Error('invalid page size');
       if (botId==='default' && offset===50 && window.failMore) return {status:'error',error:'timeout'};

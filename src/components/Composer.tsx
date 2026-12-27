@@ -1,10 +1,11 @@
+import { ComputeCapsule } from "./ComputeCapsule";
+import { parseEffortAlias, formatEffortLabel, type EffectiveCompute } from "../lib/computeLens";
 import React, { useState, useRef, useEffect, useMemo } from "react";
-import { ArrowUp, FileText, Folder, Square, X, Zap } from "lucide-react";
+import { ArrowUp, FileText, Folder, Square, X } from "lucide-react";
 import type {
   BotSummary,
   ComposerAttachment,
   MentionCandidate,
-  ModelOption,
   SkillSummary,
 } from "../types";
 import { fileToAttachment, filesFromClipboard, isSvgFile } from "../lib/attachments";
@@ -46,7 +47,7 @@ export interface ComposerProps {
   /** 当前对话的工作目录。没设置时界面上一片不留 */
   workingDir: string | null;
   /** 当前对话覆盖的模型。没覆盖时界面上一片不留 */
-  modelOverride: { id: string; label: string } | null;
+  compute: EffectiveCompute;
   onSend: (
     text: string,
     attachments: ComposerAttachment[],
@@ -64,7 +65,9 @@ export interface ComposerProps {
   onNewChat?: () => void;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
-  onSetModelOverride: (model: ModelOption | null) => void;
+  onOpenCompute: (query: string) => void;
+  onChangeEffort: (level: string | null) => void;
+  onClearCompute: () => void;
 }
 
 /** 工作目录胶囊上只显示最后一级目录名 */
@@ -88,7 +91,7 @@ export const Composer: React.FC<ComposerProps> = ({
   activeBotId = "default",
   isCanonicalBotChat = false,
   workingDir,
-  modelOverride,
+  compute,
   onSend,
   onSteer,
   onCancel,
@@ -100,7 +103,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onNewChat,
   onForkCurrentThread,
   onSetWorkingDir,
-  onSetModelOverride,
+  onOpenCompute, onChangeEffort, onClearCompute,
 }) => {
   // update 由父组件绑定到本次渲染的槽位，异步读文件及插话失败也写回原槽。
   const { text: input, attachments } = draft;
@@ -269,9 +272,20 @@ export const Composer: React.FC<ComposerProps> = ({
           onNewChat?.();
         }
         break;
-      case "model":
-        onOpenCommandPalette("模型");
+      case "compute":
+        onOpenCompute(command.query);
         break;
+      case "effort": {
+        const parsed = parseEffortAlias(command.rawLevel);
+        if (!compute.supportsReasoning) onNotify("当前模型不支持调节思考强度");
+        else if (!parsed.valid || (parsed.effort && !compute.availableEfforts.includes(parsed.effort))) {
+          onNotify("当前模型无此档位，可用 " + ["default", ...compute.availableEfforts].join(" / "));
+        } else {
+          onChangeEffort(parsed.effort);
+          onNotify("思考强度 · " + formatEffortLabel(parsed.effort));
+        }
+        break;
+      }
       case "cwd":
         onSetWorkingDir(command.path);
         break;
@@ -355,12 +369,6 @@ export const Composer: React.FC<ComposerProps> = ({
       }
     }
 
-    // 空输入框按 "/" 直接唤出命令面板
-    if (input.length === 0 && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      onOpenCommandPalette("");
-      return;
-    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
@@ -433,11 +441,7 @@ export const Composer: React.FC<ComposerProps> = ({
               onClick={syncCaret}
               onPaste={handlePaste}
               disabled={readOnly}
-              placeholder={
-                readOnly ? "只读会话" : steerMode
-                  ? "补充一句要求，Enter 插话给正在运行的任务..."
-                  : "发消息给 Hermes..."
-              }
+              placeholder="发消息给 Hermes..."
               className="flex-1 max-h-[180px] resize-none bg-transparent text-[14.5px] leading-6 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none selectable-text disabled:opacity-60"
             />
 
@@ -468,7 +472,7 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           {/* 上下文微胶囊：只有本对话设了工作目录或覆盖了模型才出现，点 × 即恢复默认 */}
-          {(workingDir || modelOverride) && (
+          {(workingDir || compute?.hasSessionOverride) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {workingDir && (
                 <span
@@ -487,23 +491,8 @@ export const Composer: React.FC<ComposerProps> = ({
                   </button>
                 </span>
               )}
-              {modelOverride && (
-                <span
-                  title={`本对话的模型：${modelOverride.label}`}
-                  className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-zinc-600 dark:text-zinc-300 select-none"
-                >
-                  <Zap className="w-3 h-3 opacity-70 shrink-0" />
-                  <span className="max-w-[12rem] truncate font-mono">{modelOverride.label}</span>
-                  <button
-                    type="button"
-                    onClick={() => onSetModelOverride(null)}
-                    title="恢复节点默认模型"
-                    className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              )}
+              {compute && <ComputeCapsule compute={compute} onOpen={() => onOpenCompute("")}
+                onChangeEffort={onChangeEffort} onClear={onClearCompute}/>}
             </div>
           )}
 

@@ -1808,6 +1808,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "test-key".to_string(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
@@ -4093,20 +4094,28 @@ mod tests {
 
     #[tokio::test]
     async fn reasoning_effort_is_turn_local_on_both_transports() {
-        for (runs, provider) in [(true,"a"), (true,"b"), (false,"a"), (false,"b")] {
+        for (runs, provider, enabled) in [
+            (true, "a", true), (true, "b", true), (false, "a", true), (false, "b", true),
+            (true, "a", false), (false, "b", false),
+        ] {
             let (url, log) = spawn_mock(|_, _| json_reply(400, "{}")).await;
             let mut request = payload("test", None);
             request.model_override = Some("same".into());
             request.provider_override = Some(provider.into());
-            request.reasoning_effort = Some("high".into());
+            request.reasoning_effort = enabled.then(|| "high".into());
             let caps = if runs { all_runs() } else { NodeCapabilities::default() };
             let _ = run_turn(&url, caps, request).await;
             let calls = log.lock().unwrap();
             assert_eq!(calls.len(), 1);
             assert!(has_header(&calls[0].0, "Idempotency-Key: req_1"));
+            assert_eq!(request_target(&calls[0].0).1, if runs { "/v1/runs" } else { "/v1/responses" });
             assert_eq!(body_json(&calls[0])["model"], "same");
             assert_eq!(body_json(&calls[0])["provider"], provider);
-            assert_eq!(body_json(&calls[0])["model_options"], json!({"reasoning":{"effort":"high"}}));
+            if enabled {
+                assert_eq!(body_json(&calls[0])["model_options"], json!({"reasoning":{"effort":"high"}}));
+            } else {
+                assert!(body_json(&calls[0]).get("model_options").is_none());
+            }
         }
         let mut body = json!({});
         apply_model_options(&mut body, &payload("test", None));

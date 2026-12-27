@@ -60,7 +60,7 @@ test("斜杠命令只认这几个，其余以 / 开头的内容当普通消息",
   assert.deepEqual(parseSlashCommand("/cwd ~/code/my repo"), { kind: "cwd", path: "~/code/my repo" });
   assert.deepEqual(parseSlashCommand("/cwd"), { kind: "clear-cwd" });
   assert.deepEqual(parseSlashCommand("/jobs"), { kind: "jobs" });
-  assert.deepEqual(parseSlashCommand("/model"), { kind: "model" });
+  assert.deepEqual(parseSlashCommand("/model"), { kind: "compute", query: "" });
   assert.deepEqual(parseSlashCommand("/fork"), { kind: "fork" });
   assert.deepEqual(parseSlashCommand("/branch"), { kind: "fork" });
   assert.deepEqual(parseSlashCommand("/"), { kind: "palette" });

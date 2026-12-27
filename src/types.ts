@@ -1,4 +1,6 @@
 export interface ProfilePublic {
+  provider?: string | null;
+  reasoningEffort?: string | null;
   id: string;
   name: string;
   baseUrl: string;
@@ -34,6 +36,8 @@ export interface ConnectionStatus {
  * `default` 是主分身。
  */
 export interface BotSummary {
+  provider?: string | null;
+  reasoningEffort?: string | null;
   id: string;
   name: string;
   description: string;
@@ -54,6 +58,8 @@ export interface BotsWorkspaceState {
 }
 
 export interface CreateBotInput {
+  provider?: string | null;
+  reasoningEffort?: string | null;
   id: string;
   name: string;
   description: string;
@@ -62,10 +68,12 @@ export interface CreateBotInput {
 }
 
 export interface UpdateBotInput {
+  provider?: string | null;
+  reasoningEffort?: string | null;
   id: string;
   name: string;
   description: string;
-  model: string | null;
+  model?: string | null;
   soul: string;
 }
 
@@ -113,6 +121,8 @@ export interface RemoteMessageItem {
 }
 
 export interface WorkspaceCatalog {
+  runtimeModel?: string;
+  runtimeProvider?: string;
   skills: SkillSummary[];
   models: ModelOption[];
   remoteSessions: RemoteSessionSummary[];
@@ -234,6 +244,14 @@ export interface ToolCallItem {
   status: "running" | "done";
 }
 
+export interface Addition {
+  id: string;
+  text: string;
+  status: "pending" | "accepted" | "failed" | "undelivered";
+  error?: string;
+  anchor?: { offset: number; prefixHash: number };
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -245,7 +263,7 @@ export interface ChatMessage {
   attachedFiles?: string[];
   steer?: boolean;
   steeredNotes?: string[];
-  additions?: { id: string; text: string; status: "pending" | "accepted" | "failed" | "undelivered"; error?: string }[];
+  additions?: Addition[];
   queued?: boolean;
   activities?: Activity[];
   reasoning?: string;

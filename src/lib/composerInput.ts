@@ -126,7 +126,8 @@ export type SlashCommand =
   | { kind: "jobs" }
   | { kind: "bots" }
   | { kind: "group" }
-  | { kind: "model" }
+  | { kind: "compute"; query: string }
+  | { kind: "effort"; rawLevel: string }
   | { kind: "fork" }
   | { kind: "new-or-reset" }
   | { kind: "palette" };
@@ -152,7 +153,9 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if ((command === "/new" || command === "/reset") && rest.length === 0) {
     return { kind: "new-or-reset" };
   }
-  if (command === "/model") return { kind: "model" };
+  if (command === "/model" || command === "/m") return { kind: "compute", query: rest.join(" ") };
+  if (command === "/effort" || command === "/e") return rest.length
+    ? { kind: "effort", rawLevel: rest.join(" ") } : { kind: "compute", query: "" };
   if (command === "/fork" || command === "/branch") return { kind: "fork" };
   if (command === "/cwd") {
     const path = rest.join(" ").trim();

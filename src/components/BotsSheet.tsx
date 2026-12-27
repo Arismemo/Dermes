@@ -1,3 +1,5 @@
+import { extractProviders, filterModelsForLens, findCatalogModel, keyOf, modelKeyOf,
+  formatEffortLabel, effortsForModel, uniqueModels } from "../lib/computeLens";
 import React, { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -9,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { BotSummary, ModelOption } from "../types";
+import { BotSummary, ModelOption, ProfilePublic, WorkspaceCatalog } from "../types";
 import { botAccentHex } from "../lib/bots";
 
 /** 分身代号的长度上限，与 Hermes 自己的规则一致 */
@@ -31,6 +33,7 @@ interface BotsSheetProps {
   /** 网关有没有在按 /p/<分身>/ 路由各分身 */
   multiplexEnabled: boolean;
   models: ModelOption[];
+  activeProfile?: ProfilePublic;
   onSelectBot: (botId: string) => void;
   /** 一位分身被删掉了：它的永久主对话留在本地也没有去处 */
   onBotDeleted?: (botId: string) => void;
@@ -56,7 +59,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
   activeBotId,
   isLocalGateway,
   multiplexEnabled,
-  models,
+  models, activeProfile,
   onSelectBot,
   onBotDeleted,
   onRefreshBots,
@@ -68,6 +71,36 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
   const [nameInput, setNameInput] = useState("");
   const [descInput, setDescInput] = useState("");
   const [modelInput, setModelInput] = useState("");
+  const [provider, setProvider] = useState("");
+  const [level, setLevel] = useState("");
+  const [query, setQuery] = useState("");
+  const [edited, setEdited] = useState(false);
+  const [catalog, setCatalog] = useState<WorkspaceCatalog>();
+  useEffect(() => {
+    if (!open || !editingId || editingId === "default") return;
+    let stale = false;
+    setCatalog(undefined);
+    // 新分身以节点为准。编辑时核对目标分身自己的目录，不能借用当前聊天的能力位。
+    const botId = editingId === "NEW" ? "default" : editingId;
+    invoke<WorkspaceCatalog>("fetch_workspace_catalog", { profileId, botId, includeSessions: false })
+      .then(data => { if (!stale) setCatalog(data); })
+      .catch(() => { if (!stale) setCatalog({ models: [], skills: [], remoteSessions: [] }); });
+    return () => { stale = true; };
+  }, [open, profileId, editingId]);
+  const choices = uniqueModels(catalog?.models ?? (editingId === activeBotId ? models : []));
+  const providers = extractProviders(choices);
+  const filtered = filterModelsForLens(choices, query, provider || "all");
+  const nodeId = activeProfile?.model === "hermes-agent" ? catalog?.runtimeModel : activeProfile?.model;
+  const bound = modelInput ? findCatalogModel(choices, provider, modelInput)
+    : findCatalogModel(choices, activeProfile?.provider || (nodeId === catalog?.runtimeModel ? catalog?.runtimeProvider : null), nodeId);
+  const levels = effortsForModel(bound);
+  const binding = {
+    model: modelInput || null, provider: modelInput && provider || null,
+    reasoningEffort: levels.includes(level) ? level : null,
+  };
+  const resetBinding = () => {
+    setModelInput(""); setProvider(""); setLevel(""); setQuery(""); setEdited(true);
+  };
   const [soulInput, setSoulInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,7 +140,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
     setIdInput("");
     setNameInput("");
     setDescInput("");
-    setModelInput("");
+    resetBinding();
     setSoulInput("");
     setError(null);
   };
@@ -128,6 +161,10 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
     setNameInput(bot.name);
     setDescInput(bot.description);
     setModelInput(bot.model || "");
+    setProvider(bot.provider || "");
+    setLevel(bot.reasoningEffort || "");
+    setEdited(false);
+    setQuery("");
     setSoulInput(soul);
   };
 
@@ -143,7 +180,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
             id: idInput.trim().toLowerCase(),
             name: nameInput.trim() || idInput.trim(),
             description: descInput.trim(),
-            model: modelInput.trim() || null,
+            ...binding,
             soul: soulInput,
           },
         });
@@ -159,7 +196,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
             id: editingId,
             name: nameInput.trim() || editingId,
             description: descInput.trim(),
-            model: modelInput.trim() || null,
+            ...(edited && !editingDefault ? binding : {}),
             soul: soulInput,
           },
         });
@@ -312,7 +349,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
             )}
 
             {!editingDefault && (
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-2">
                 <div>
                   <label className={labelClass}>一句话职责简介</label>
                   <input
@@ -323,25 +360,46 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
                     className={inputClass}
                   />
                 </div>
-                <div>
-                  <label className={labelClass}>
-                    专属绑定模型（留空则沿用分身自己的配置）
+                <div className="flex gap-2 items-end">
+                  {providers.length >= 2 && <label className="w-[28%]">
+                    <span className={labelClass}>渠道</span>
+                    <select aria-label="渠道" value={provider} className={inputClass} onChange={e => {
+                      setProvider(e.target.value); setModelInput(""); setLevel(""); setQuery(""); setEdited(true);
+                    }}>
+                      <option value="">自动</option>
+                      {providers.map(name => <option key={name}>{name}</option>)}
+                    </select>
+                  </label>}
+                  <label className="flex-1 min-w-0">
+                    <span className={labelClass}>绑定模型</span>
+                    <select aria-label="绑定模型" value={modelInput ? modelKeyOf(provider, modelInput) : ""}
+                      className={inputClass} onChange={e => {
+                        const model = choices.find(m => keyOf(m) === e.target.value);
+                        if (!model) { resetBinding(); return; }
+                        setProvider(model.provider ?? ""); setModelInput(model.id); setLevel(""); setEdited(true);
+                      }}>
+                      <option value="">沿用节点默认</option>
+                      {modelInput && !filtered.some(m => keyOf(m) === modelKeyOf(provider, modelInput)) &&
+                        <option value={modelKeyOf(provider, modelInput)}>{modelInput}</option>}
+                      {filtered.map(m => <option key={keyOf(m)} value={keyOf(m)}>
+                        {m.provider && !provider ? m.provider + " / " : ""}{m.label}{m.id !== m.label ? " · " + m.id : ""}
+                      </option>)}
+                    </select>
                   </label>
-                  <input
-                    type="text"
-                    list="dermes-bot-models"
-                    value={modelInput}
-                    onChange={(e) => setModelInput(e.target.value)}
-                    placeholder="默认沿用"
-                    className={`${inputClass} font-mono`}
-                  />
-                  <datalist id="dermes-bot-models">
-                    {models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </datalist>
+                  {levels.length > 0 && <label className="w-[24%]">
+                    <span className={labelClass}>默认思考强度</span>
+                    <select aria-label="默认思考强度" className={inputClass} value={level}
+                      onChange={e => { setLevel(e.target.value); setEdited(true); }}>
+                      <option value="">默认</option>
+                      {levels.map(v => <option key={v} value={v}>{formatEffortLabel(v)}</option>)}
+                    </select>
+                  </label>}
+                </div>
+                <div className="flex gap-2">
+                  {choices.length > 60 && <input className={inputClass} value={query}
+                    onChange={e => setQuery(e.target.value)} placeholder="筛选模型"/>}
+                  <button type="button" className="shrink-0 text-xs text-zinc-500 hover:underline"
+                    onClick={resetBinding}>恢复沿用节点默认</button>
                 </div>
               </div>
             )}
@@ -434,7 +492,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
                         </span>
                         {bot.model && (
                           <span className="font-mono text-[10px] px-1.5 rounded bg-black/[0.04] dark:bg-white/[0.07] text-zinc-500 truncate max-w-[130px]">
-                            {bot.model}
+                            {[bot.provider, bot.model].filter(Boolean).join(" / ")}{bot.reasoningEffort && " · " + formatEffortLabel(bot.reasoningEffort)}
                           </span>
                         )}
                       </span>

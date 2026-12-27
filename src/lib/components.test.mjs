@@ -603,3 +603,38 @@ test("挂起恢复条只提供显式解锁，审批仅显示服务端允许的�
   assert.match(prompt,/拒绝/);
   assert.doesNotMatch(prompt,/始终允许|本会话允许/);
 });
+
+test("AC-C01/02/03 silent capsule and exact provider display", async () => {
+  const { ComputeCapsule } = components("ComputeCapsule.tsx");
+  const { resolveEffectiveCompute } = await import("./computeLens.ts");
+  const a = {id:"same",provider:"p",label:"Same"};
+  const b = {...a,provider:"openrouter"};
+  const capsule = (models, model) => render(React.createElement(ComputeCapsule, {
+    compute:resolveEffectiveCompute({models,sessionModelOverride:model,sessionReasoningEffort:null}),
+  }));
+  assert.equal(capsule([a],null),"");
+  assert.match(capsule([a,b],b),/openrouter \/ Same/);
+  assert.doesNotMatch(capsule([b],b),/openrouter|切换思考强度/);
+});
+
+test("insertion preserves GFM containers, emoji, original order and terminal state", async () => {
+  const { MessageItem } = components("MessageItem.tsx");
+  const { makeAnchor } = await import("./additions.ts");
+  const bubble = (content, prefix, status="done", delivery="accepted") => render(React.createElement(MessageItem,{
+    message:{id:"original",role:"assistant",status,content,
+      additions:[{id:"1",text:"今天天气如何",status:delivery,anchor:makeAnchor(prefix)}]},
+    onForkFromHere(){}
+  }));
+  for (const [block,prefix,tag] of [["- x\n- y","- x","</ul>"],["```js\na\n\nb\n```","```js\na","</pre>"],
+    ["|x|y|\n|-|-|\n|a|b|","|x|y|","</table>"],["👩‍💻","👩","👩‍💻"],["原回答","原回答","原回答"]]) {
+    const html = bubble(block+"\n\n天气回复",prefix);
+    assert.ok(html.includes(tag) && html.indexOf(tag)<html.indexOf("今天天气如何") && html.indexOf("今天天气如何")<html.indexOf("天气回复"),html);
+    assert.doesNotMatch(html,/已接收|摘要/);
+    assert.equal(html.split("今天天气如何").length,2);
+    assert.equal(textsOf(html).filter(t=>t==="分支").length,1);
+  }
+  assert.match(bubble("原回答天气回复","原回答"),/原回答[\s\S]+今天天气如何[\s\S]+天气回复/);
+  assert.match(bubble("改过","原文"),/本轮插话摘要/);
+  assert.match(bubble("","","cancelled","pending"),/未确认送达/);
+  assert.match(bubble("","","done","undelivered"),/本轮未处理/);
+});
