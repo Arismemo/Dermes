@@ -31,6 +31,10 @@ pub struct SkillSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supports_reasoning: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
     pub id: String,
     pub label: String,
     pub provider: Option<String>,
@@ -148,7 +152,7 @@ fn parse_skills(value: &Value) -> Vec<SkillSummary> {
 
 /// 模型目录有两种形态：平铺的 `{"data": [{"id": ...}]}`（`/v1/models`），
 /// 和 `/api/model/options` 按提供商分组的 `{"providers": [{"slug": ..., "models": [...]}]}`。
-fn parse_models(value: &Value) -> Vec<ModelOption> {
+pub(crate) fn parse_models(value: &Value) -> Vec<ModelOption> {
     let mut options = Vec::new();
     if let Some(items) = extract_array(value, &["models", "options", "data"]) {
         for item in items {
@@ -161,6 +165,7 @@ fn parse_models(value: &Value) -> Vec<ModelOption> {
                 continue;
             }
             options.push(ModelOption {
+                supports_reasoning: None, reasoning_efforts: None,
                 label: first_str(item, &["name", "label"]).unwrap_or(&id).to_string(),
                 provider: non_empty(&item["provider"]).map(str::to_string),
                 id,
@@ -179,6 +184,7 @@ fn parse_models(value: &Value) -> Vec<ModelOption> {
                     continue;
                 }
                 options.push(ModelOption {
+                supports_reasoning: None, reasoning_efforts: None,
                     label: first_str(model, &["name", "label"]).unwrap_or(&id).to_string(),
                     provider: (!slug.is_empty()).then(|| slug.clone()),
                     id,
@@ -195,7 +201,7 @@ fn parse_models(value: &Value) -> Vec<ModelOption> {
 
 /// 服务端会话列表里混着不是"人在聊"的会话：工具自动起的、一次性的命令行调用、评测跑出来的。
 /// 它们在侧栏里只是噪音。
-fn is_internal_source(source: &str) -> bool {
+pub(crate) fn is_internal_source(source: &str) -> bool {
     matches!(source, "oneshot" | "tool" | "subagent" | "eval" | "eval-factory" | "eval_factory")
 }
 
@@ -219,7 +225,7 @@ fn session_activity(item: &Value) -> u64 {
         .iter().map(|key| to_epoch_ms(&item[*key])).max().unwrap_or(0)
 }
 
-fn parse_session_rows(value: &Value, full: bool) -> Vec<RemoteSessionSummary> {
+pub(crate) fn parse_session_rows(value: &Value, full: bool) -> Vec<RemoteSessionSummary> {
     extract_array(value, &["sessions", "data", "items"])
         .map(|items| {
             items
@@ -269,7 +275,7 @@ fn message_text(value: &Value) -> String {
     }
 }
 
-fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
+pub(crate) fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
     let Some(items) = extract_array(value, &["messages", "data", "items"]) else {
         return Vec::new();
     };
@@ -412,13 +418,13 @@ async fn fetch_models(client: &Client, profile: &ProfileConfig) -> Vec<ModelOpti
 
 #[derive(Serialize, Debug)]
 pub struct EffortOptions {
-    model: String,
-    provider: String,
-    levels: Vec<String>,
+    pub model: String,
+    pub provider: String,
+    pub levels: Vec<String>,
 }
 
 // reasoning=true 只是通用能力，不能由此推断档位。仅接受明确声明，并与 API 词表取交集。
-fn effort_options(value: &Value, model: &str, selected_provider: Option<&str>) -> EffortOptions {
+pub(crate) fn effort_options(value: &Value, model: &str, selected_provider: Option<&str>) -> EffortOptions {
     let provider = value["provider"].as_str().unwrap_or("");
     let mut rows = value["providers"].as_array().into_iter().flatten()
         .filter(|row| row["capabilities"][model].is_object())
@@ -505,6 +511,10 @@ pub struct SessionsPageResult {
     pub sessions: Vec<RemoteSessionSummary>,
     pub has_more: bool,
     pub next_offset: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical_session_id: Option<String>,
     pub error: Option<String>,
 }
 
@@ -512,7 +522,7 @@ pub async fn fetch_sessions_page(
     client: &Client, profile: &ProfileConfig, bot_id: Option<&str>, limit: u32, offset: u32,
 ) -> SessionsPageResult {
     let fail = |status, error: String| SessionsPageResult {
-        status, sessions: vec![], has_more: false, next_offset: offset, error: Some(error),
+        status, sessions: vec![], has_more: false, next_offset: offset, next_cursor: None, canonical_session_id: None, error: Some(error),
     };
     if !(1..=200).contains(&limit) || offset > 1_000_000 {
         return fail("error", "无效的会话分页参数".into());
@@ -546,7 +556,7 @@ pub async fn fetch_sessions_page(
     let mut sessions = parse_session_rows(&value, true);
     sessions.retain(|s| !is_internal_source(&s.source));
     SessionsPageResult {
-        status, sessions, has_more, next_offset: offset + limit, error: None,
+        status, sessions, has_more, next_offset: offset + limit, next_cursor: None, canonical_session_id: None, error: None,
     }
 }
 
@@ -999,10 +1009,10 @@ mod tests {
         assert_eq!(
             parse_models(&real),
             vec![
-                ModelOption { id: "gpt-6.3-astra".into(), label: "GPT 6.3 Astra".into(), provider: Some("openai-codex".into()) },
-                ModelOption { id: "gpt-6.3-astra-900k".into(), label: "gpt-6.3-astra-900k".into(), provider: Some("openai-codex".into()) },
-                ModelOption { id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) },
-                ModelOption { id: "glm-5-turbo".into(), label: "GLM 5 Turbo".into(), provider: Some("zai".into()) },
+                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "gpt-6.3-astra".into(), label: "GPT 6.3 Astra".into(), provider: Some("openai-codex".into()) },
+                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "gpt-6.3-astra-900k".into(), label: "gpt-6.3-astra-900k".into(), provider: Some("openai-codex".into()) },
+                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) },
+                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "glm-5-turbo".into(), label: "GLM 5 Turbo".into(), provider: Some("zai".into()) },
             ]
         );
 
@@ -1014,8 +1024,8 @@ mod tests {
         assert_eq!(
             parse_models(&flat),
             vec![
-                ModelOption { id: "hermes-agent".into(), label: "hermes-agent".into(), provider: None },
-                ModelOption { id: "alias".into(), label: "alias".into(), provider: Some("custom".into()) },
+                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "hermes-agent".into(), label: "hermes-agent".into(), provider: None },
+                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "alias".into(), label: "alias".into(), provider: Some("custom".into()) },
             ]
         );
         // 裸数组里直接是字符串；没有 id 的条目丢掉
@@ -1173,7 +1183,7 @@ mod tests {
     fn serialised_shapes_match_frontend_types() {
         let catalog = WorkspaceCatalog {
             skills: vec![SkillSummary { name: "s".into(), description: "d".into(), category: "general".into() }],
-            models: vec![ModelOption { id: "m".into(), label: "M".into(), provider: None }],
+            models: vec![ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "m".into(), label: "M".into(), provider: None }],
             remote_sessions: vec![RemoteSessionSummary {
                 id: "sess".into(), title: "t".into(), source: "cli".into(), model: Some("gpt".into()),
                 archived: false, message_count: 3, updated_at_ms: 1700000000000,
@@ -1243,7 +1253,7 @@ mod tests {
         .await;
         let catalog = fetch_catalog(&Client::new(), &profile(&base_url), true).await;
         assert_eq!(catalog.skills, vec![SkillSummary { name: "pdf".into(), description: String::new(), category: "general".into() }]);
-        assert_eq!(catalog.models, vec![ModelOption { id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) }]);
+        assert_eq!(catalog.models, vec![ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) }]);
         assert_eq!(catalog.remote_sessions.len(), 1);
         assert_eq!(catalog.remote_sessions[0].updated_at_ms, 1798290000000);
         let mut targets = targets(&log);

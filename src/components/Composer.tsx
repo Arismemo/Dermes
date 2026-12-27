@@ -264,7 +264,6 @@ export const Composer: React.FC<ComposerProps> = ({
         // 铁律 18：分身的永久 Bot Chat 不能换会话。在这里 /new 和 /reset 改发 /compact，
         // 压缩上下文，长期合作记忆保留
         if (isCanonicalBotChat) {
-          onNotify("永久 Bot Chat 使用 /compact，压缩效果取决于网关模式");
           onSend("/compact", [], null, true);
         } else {
           onNewChat?.();
@@ -288,6 +287,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const submit = () => {
     if (readOnly || sendBlocked) return;
     const trimmed = input.trim();
+    if (trimmed.toLowerCase() === "/compact") {
+      onSend("/compact", [], null, true);
+      return;
+    }
     const command = trimmed ? parseSlashCommand(trimmed) : null;
     if (command) {
       runCommand(command);

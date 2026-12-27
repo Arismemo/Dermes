@@ -1,0 +1,590 @@
+use super::*;
+use crate::hermes::{SendMessagePayload, StreamEvent};
+use tauri::ipc::{Channel, InvokeResponseBody};
+
+fn channel() -> (Channel<StreamEvent>, mpsc::UnboundedReceiver<Value>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (
+        Channel::new(move |body| {
+            let InvokeResponseBody::Json(body) = body else {
+                panic!("expected JSON")
+            };
+            tx.send(serde_json::from_str(&body).unwrap()).unwrap();
+            Ok(())
+        }),
+        rx,
+    )
+}
+
+fn payload(session: Option<&str>) -> SendMessagePayload {
+    serde_json::from_value(json!({"requestId":"req_test","prompt":"hello","sessionKey":"key","botId":"coder","sessionId":session})).unwrap()
+}
+
+fn snapshot() -> Value {
+    json!({"session_id":"desk","stored_session_id":"desk","revision":4,"execution_generation":11,
+        "pending":[],"prompts":[],"info":{"source":"desktop","model":"test","provider":"p"}})
+}
+
+fn receipt(profile: &Value, status: &str) -> Value {
+    json!({"ref":{"profile_id":profile,"session_id":"desk"},"admission_id":"a-1","status":status,"execution_generation":12})
+}
+
+fn event(kind: &str, body: Value) -> Value {
+    json!({"jsonrpc":"2.0","method":"event","params":{"type":kind,"session_id":"desk",
+        "execution_generation":12,"admission_id":"a-1","payload":body}})
+}
+
+async fn reply(ws: &mut MockSocket, method: &str, value: Value) -> Value {
+    let request = read(ws).await;
+    assert_eq!(request["method"], method);
+    result(ws, &request, value).await;
+    request["params"].clone()
+}
+
+async fn silent(ws: &mut MockSocket) {
+    assert!(
+        timeout(Duration::from_millis(50), ws.next()).await.is_err(),
+        "unexpected replay or duplicate control"
+    );
+}
+
+async fn next(rx: &mut mpsc::UnboundedReceiver<Value>, kind: &str) -> Value {
+    let ev = timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev["type"], kind, "{ev}");
+    ev
+}
+
+#[tokio::test]
+async fn gate6_authorized_bot_desk_admission_approval_steer_esc_and_explicit_unlock() {
+    let mut f = Fixture::new().await;
+    let profile = f.profile.clone();
+    Arc::get_mut(&mut f.app).unwrap().config_loader = Arc::new(move || {
+        Ok(AppConfig {
+            active_profile: profile.id.clone(),
+            profiles: vec![profile.clone()],
+        })
+    });
+    let (native, mut ws, _) = f.pair("coder").await;
+    let profile = native.connection.runtime_meta.get().unwrap()["profile_id"].clone();
+    let route = BackendTransport::Gateway(native);
+    let (page, params) = tokio::join!(route.sessions(50, 0, None), async {
+        let page = reply(&mut ws, "session.list", json!({
+                "scope":"stored","sessions":[{"id":"internal","source":"subagent"}],"next_cursor":"opaque"
+            })).await;
+        let params = reply(
+            &mut ws,
+            "profiles.list",
+            json!({"profiles":[
+                {"name":"default","canonical_session":{"id":"wrong"}},
+                {"name":"coder","canonical_session":{"id":"hidden-main"}}
+            ]}),
+        )
+        .await;
+        assert_eq!(params, json!({"include_sessions":true}));
+        page
+    });
+    assert_eq!(params, json!({"scope":"stored","limit":50,"picker":true}));
+    let page = page.unwrap();
+    assert!(page.sessions.is_empty() && page.has_more);
+    assert_eq!(page.canonical_session_id.as_deref(), Some("hidden-main"));
+    let (second, params) = tokio::join!(
+        route.sessions(50, page.next_offset, page.next_cursor.as_deref()),
+        reply(
+            &mut ws,
+            "session.list",
+            json!({"scope":"stored","sessions":[{"id":"desk","source":"desktop","message_count":2}],"next_cursor":null})
+        )
+    );
+    assert_eq!(params["cursor"], "opaque");
+    assert_eq!(second.unwrap().sessions[0].source, "desktop");
+    let (detail, ()) = tokio::join!(route.messages("desk"), async {
+        assert_eq!(
+            reply(&mut ws, "session.resume", snapshot()).await,
+            json!({"session_id":"desk","omit_messages":true})
+        );
+        let first=reply(&mut ws,"session.transcript",json!({"session_id":"desk","rows":[{"role":"assistant","text":"two","row_id":2}],"next_cursor":"older","reset":true})).await;
+        assert_eq!(first["order"], "latest");
+        let second=reply(&mut ws,"session.transcript",json!({"session_id":"desk","rows":[{"role":"user","text":"one","row_id":1}],"next_cursor":null,"reset":false})).await;
+        assert_eq!(second["cursor"], "older");
+    });
+    let detail = detail.unwrap();
+    assert_eq!(detail.read_only, Some(false));
+    assert_eq!(
+        detail
+            .messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+
+    let (tx, mut rx) = channel();
+    let task = tokio::spawn(crate::send_turn(
+        f.app.clone(),
+        "local".into(),
+        payload(Some("desk")),
+        tx,
+        Some("gateway".into()),
+    ));
+    assert_eq!(
+        reply(&mut ws, "session.resume", snapshot()).await["session_id"],
+        "desk"
+    );
+    let req = read(&mut ws).await;
+    assert_eq!(req["method"], "prompt.submit");
+    assert_eq!(
+        req["params"],
+        json!({"text":"hello","session_id":"desk","submission_id":"req_test"})
+    );
+    let mut wrong = event("message.complete", json!({"text":"wrong"}));
+    wrong["params"]["admission_id"] = json!("other");
+    send(&mut ws, wrong).await;
+    send(&mut ws, event("message.start", json!({}))).await;
+    send(&mut ws, event("message.delta", json!({"text":"early"}))).await;
+    let mut queued = receipt(&profile, "queued");
+    queued["execution_generation"] = Value::Null;
+    result(&mut ws, &req, queued).await;
+    assert_eq!(next(&mut rx, "started").await["runId"], "a-1");
+    assert_eq!(next(&mut rx, "queue_state").await["queued"], true);
+    assert_eq!(next(&mut rx, "queue_state").await["queued"], false);
+    assert_eq!(next(&mut rx, "text_delta").await["delta"], "early");
+    let (active, run) = crate::active_turn(&f.app, "req_test").await.unwrap();
+    assert_eq!(run, "a-1");
+    send(&mut ws,json!({"jsonrpc":"2.0","method":"approval","id":"srq-7","params":{"session_id":"desk","request_id":"req-7","command":"mock","choices":["once","deny"]}})).await;
+    send(
+        &mut ws,
+        event(
+            "approval.request",
+            json!({"prompt_id":"req-7","execution_generation":12,"choices":["once","deny"]}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        next(&mut rx, "approval_requested").await["approvalId"],
+        "req-7"
+    );
+    assert!(active
+        .approve(&f.app, &run, Some("req-7"), "always")
+        .await
+        .is_err());
+    active
+        .approve(&f.app, &run, Some("req-7"), "once")
+        .await
+        .unwrap();
+    assert_eq!(
+        read(&mut ws).await,
+        json!({"jsonrpc":"2.0","id":"srq-7","result":{"choice":"once"}})
+    );
+    assert!(active
+        .approve(&f.app, &run, Some("req-7"), "once")
+        .await
+        .is_err());
+    send(
+        &mut ws,
+        event(
+            "approval.request",
+            json!({"prompt_id":"q","execution_generation":12,"choices":["once","deny"]}),
+        ),
+    )
+    .await;
+    assert_eq!(next(&mut rx, "approval_requested").await["approvalId"], "q");
+    let (answer, params) = tokio::join!(
+        active.approve(&f.app, &run, Some("q"), "deny"),
+        reply(
+            &mut ws,
+            "approval.respond",
+            json!({"status":"resolved","prompt_id":"q"})
+        )
+    );
+    answer.unwrap();
+    assert_eq!(
+        params,
+        json!({"session_id":"desk","execution_generation":12,"prompt_id":"q","choice":"deny"})
+    );
+    let (steer, params) = tokio::join!(
+        active.steer(&run, "adjust"),
+        reply(
+            &mut ws,
+            "session.steer",
+            json!({"status":"queued","execution_generation":12})
+        )
+    );
+    steer.unwrap();
+    assert_eq!(
+        params,
+        json!({"session_id":"desk","execution_generation":12,"text":"adjust"})
+    );
+    let (esc, params) = tokio::join!(
+        crate::cancel_turn(&f.app, "req_test"),
+        reply(&mut ws, "prompt.cancel", receipt(&profile, "terminal"))
+    );
+    esc.unwrap();
+    assert_eq!(params, json!({"session_id":"desk","admission_id":"a-1"}));
+    task.await.unwrap().unwrap();
+    crate::cancel_turn(&f.app, "req_test").await.unwrap();
+
+    let mut lost = snapshot();
+    lost["pending"] = json!([receipt(&profile, "unknown")]);
+    lost["execution_generation"] = json!(12);
+    let (detail, ()) = tokio::join!(route.messages("desk"), async {
+        reply(&mut ws, "session.resume", lost.clone()).await;
+        reply(
+            &mut ws,
+            "session.transcript",
+            json!({"session_id":"desk","rows":[],"next_cursor":null}),
+        )
+        .await;
+    });
+    let paused = detail.unwrap().paused_unknown.unwrap();
+    assert_eq!(paused.execution_generation, 12);
+    let (tx, mut rx) = channel();
+    let (refused, _) = tokio::join!(
+        route.execute(payload(Some("desk")), Default::default(), tx),
+        reply(&mut ws, "session.resume", lost.clone())
+    );
+    assert_eq!(
+        refused.unwrap_err().code.as_deref(),
+        Some("unknown_execution")
+    );
+    assert_eq!(
+        next(&mut rx, "paused_unknown").await["admission"]["admissionId"],
+        "a-1"
+    );
+    silent(&mut ws).await;
+    let (stale, _) = tokio::join!(
+        route.resolve_unknown("desk", "a-1", 11),
+        reply(&mut ws, "session.resume", lost.clone())
+    );
+    assert!(stale.is_err());
+    let (unlock, ()) = tokio::join!(
+        route.resolve_unknown(
+            &paused.session_id,
+            &paused.admission_id,
+            paused.execution_generation
+        ),
+        async {
+            reply(&mut ws, "session.resume", lost).await;
+            let params = reply(
+                &mut ws,
+                "prompt.resolve_unknown",
+                receipt(&profile, "terminal"),
+            )
+            .await;
+            assert_eq!(
+                params,
+                json!({"session_id":"desk","admission_id":"a-1","execution_generation":12})
+            );
+        }
+    );
+    unlock.unwrap();
+    silent(&mut ws).await;
+    assert_eq!(f.calls(), "-p coder gateway attach --json\n");
+}
+
+#[tokio::test]
+async fn new_image_turn_uses_one_turn_model_metadata_and_projects_only_matching_events() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let profile = native.connection.runtime_meta.get().unwrap()["profile_id"].clone();
+    let route = BackendTransport::Gateway(native);
+    let (tx, mut rx) = channel();
+    let mut p = payload(None);
+    p.working_dir = Some("/tmp".into());
+    p.model_override = Some("m".into());
+    p.provider_override = Some("provider".into());
+    p.reasoning_effort = Some("high".into());
+    p.images = vec![hermes_image()];
+    let (outcome, ()) = tokio::join!(route.execute(p, Default::default(), tx), async {
+        let create = reply(&mut ws, "session.create", snapshot()).await;
+        assert_eq!(
+            create,
+            json!({"source":"tui","client":{"name":"dermes","version":"0.5.0"},"request_id":"req_test","cwd":"/tmp"})
+        );
+        let image = reply(
+            &mut ws,
+            "image.attach_bytes",
+            json!({"attached":true,"path":"server-path","mime":"image/png"}),
+        )
+        .await;
+        assert_eq!(
+            image,
+            json!({"session_id":"desk","filename":"test.png","content_base64":"AQID"})
+        );
+        let prompt = reply(&mut ws, "prompt.submit", receipt(&profile, "started")).await;
+        assert_eq!(
+            prompt["attachments"],
+            json!([{"path":"server-path","mime":"image/png"}])
+        );
+        assert_eq!(
+            prompt["model_override"],
+            json!({"model":"m","provider":"provider","reasoning":"high"})
+        );
+        let mut stale = event("message.complete", json!({"text":"not ours"}));
+        stale["params"]["execution_generation"] = json!(11);
+        send(&mut ws, stale).await;
+        for (kind, body) in [
+            ("reasoning.delta", json!({"text":"thinking"})),
+            ("message.delta", json!({"text":"hello"})),
+            (
+                "tool.start",
+                json!({"tool_id":"one","name":"memory","args":{"operations":[{"action":"add"}]},"preview":"secret"}),
+            ),
+            (
+                "tool.complete",
+                json!({"tool_id":"one","name":"memory","result":{"success":true,"text":"secret"}}),
+            ),
+            (
+                "tool.start",
+                json!({"tool_id":"two","name":"shell","args":{"test":1}}),
+            ),
+            (
+                "tool.complete",
+                json!({"tool_id":"two","name":"shell","result_text":"done"}),
+            ),
+            ("status.update", json!({"kind":"compacting"})),
+            ("status.update", json!({"kind":"compacted"})),
+            (
+                "message.complete",
+                json!({"text":"hello!","status":"complete","usage":{"input_tokens":6,"output_tokens":2}}),
+            ),
+        ] {
+            send(&mut ws, event(kind, body)).await;
+        }
+    });
+    outcome.unwrap();
+    next(&mut rx, "started").await;
+    assert_eq!(next(&mut rx, "reasoning_delta").await["delta"], "thinking");
+    assert_eq!(next(&mut rx, "text_delta").await["delta"], "hello");
+    for running in [true, false] {
+        assert_eq!(
+            next(&mut rx, "activity").await,
+            json!({"type":"activity","running":running,"name":"memory","failed":false})
+        );
+    }
+    assert_eq!(next(&mut rx, "tool_call_started").await["callId"], "two");
+    assert_eq!(next(&mut rx, "tool_call_finished").await["output"], "done");
+    for running in [true, false] {
+        assert_eq!(next(&mut rx, "activity").await["running"], running);
+    }
+    assert_eq!(next(&mut rx, "text_delta").await["delta"], "!");
+    assert_eq!(next(&mut rx, "usage").await["totalTokens"], 8);
+    assert_eq!(next(&mut rx, "completed").await["sessionId"], "desk");
+}
+
+fn hermes_image() -> crate::hermes::ImageAttachmentInput {
+    crate::hermes::ImageAttachmentInput {
+        name: "test.png".into(),
+        data_url: "data:image/png;base64,AQID".into(),
+    }
+}
+
+#[tokio::test]
+async fn roster_main_chat_model_recovery_and_fenced_compression() {
+    let f = Fixture::new().await;
+    let (g, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(g);
+    let (workspace, params) = tokio::join!(
+        route.bots(&[]),
+        reply(
+            &mut ws,
+            "profiles.list",
+            json!({"profiles":[
+        {"name":"coder","display_name":"Coder","ui_meta":{"hermes-bots":{"title":"写手"}},"canonical_session":{"id":"desk"}},{"name":"not_served"}]})
+        )
+    );
+    assert_eq!(params, json!({"include_sessions":true}));
+    let workspace = workspace.unwrap();
+    assert_eq!(workspace.bots[0].name, "写手");
+    assert_eq!(workspace.canonical_sessions["coder"], "desk");
+    assert!(f.open("not_served").await.is_err());
+    let (id, params) = tokio::join!(
+        route.ensure_chat(),
+        reply(
+            &mut ws,
+            "session.list",
+            json!({"sessions":[{"session_id":"desk","title":"Bot Chat"}]})
+        )
+    );
+    assert_eq!(id.unwrap(), "desk");
+    assert_eq!(params, json!({"title":"Bot Chat"}));
+    let options = json!({"providers":[{"slug":"p","models":["m"],"capabilities":{"m":{"reasoning":true,"reasoning_efforts":["high","low"]}}},
+        {"slug":"q","models":["m"],"capabilities":{"m":{"reasoning":false}}}]});
+    let (catalog, _) = tokio::join!(
+        route.catalog(false),
+        reply(&mut ws, "model.options", options)
+    );
+    let models = catalog.unwrap().models;
+    assert_eq!(
+        models[0].reasoning_efforts.as_ref().unwrap(),
+        &["low", "high"]
+    );
+    assert_eq!(models[1].supports_reasoning, Some(false));
+    let mut live = snapshot();
+    live["prompts"] = json!([{"kind":"approval","prompt_id":"pending","execution_generation":11,"command":"mock","choices":["once","deny"]}]);
+    let pending = json!({"approvals":[{"request_id":"pending"}]});
+    let (detail, ()) = tokio::join!(route.messages("desk"), async {
+        reply(&mut ws, "session.resume", live.clone()).await;
+        reply(&mut ws, "approval.pending", pending.clone()).await;
+        reply(
+            &mut ws,
+            "session.transcript",
+            json!({"session_id":"desk","rows":[],"next_cursor":null}),
+        )
+        .await;
+    });
+    assert_eq!(detail.unwrap().approvals.len(), 1);
+    let (answer, ()) = tokio::join!(
+        route.recover_approval("desk", "pending", 11, "once"),
+        async {
+            reply(&mut ws, "session.resume", live).await;
+            reply(&mut ws, "approval.pending", pending).await;
+            let p = reply(
+                &mut ws,
+                "approval.respond",
+                json!({"status":"resolved","prompt_id":"pending"}),
+            )
+            .await;
+            assert_eq!(
+                p,
+                json!({"session_id":"desk","prompt_id":"pending","execution_generation":11,"choice":"once"})
+            );
+        }
+    );
+    answer.unwrap();
+    for (response, success) in [
+        (
+            json!({"operation":"compress","session_id":"desk","revision":5,"target_session_id":"tip"}),
+            true,
+        ),
+        (
+            json!({"operation":"compress","session_id":"desk","status":"failed"}),
+            false,
+        ),
+    ] {
+        let (outcome, ()) = tokio::join!(route.compact("desk", "compact-test"), async {
+            reply(&mut ws, "session.resume", snapshot()).await;
+            let p = reply(&mut ws, "session.mutate", response).await;
+            assert_eq!(
+                p,
+                json!({"session_id":"desk","operation":"compress","payload":{},"expected_generation":11,"expected_revision":4,"request_id":"compact-test"})
+            );
+        });
+        assert_eq!(outcome.is_ok(), success);
+    }
+    silent(&mut ws).await;
+}
+
+#[tokio::test]
+async fn refusal_or_lost_submit_is_not_replayed_after_reconnect() {
+    let f = Fixture::new().await;
+    let (g, mut ws, ticket) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(g);
+    for denied in [true, false] {
+        let (tx, _rx) = channel();
+        let (outcome, ()) = tokio::join!(
+            route.execute(payload(Some("desk")), Default::default(), tx),
+            async {
+                reply(&mut ws, "session.resume", snapshot()).await;
+                let request = read(&mut ws).await;
+                assert_eq!(request["method"], "prompt.submit");
+                if denied {
+                    send(&mut ws,json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":4001,"message":"Denied","data":{"reason":"session_read_only"}}})).await;
+                } else {
+                    ws.close(None).await.unwrap();
+                }
+            }
+        );
+        let failure = outcome.unwrap_err();
+        if denied {
+            assert_eq!(failure.code.as_deref(), Some("session_read_only"));
+            silent(&mut ws).await;
+        } else {
+            assert!(failure.message.contains("未自动重发"));
+        }
+    }
+    let (_new, mut ws, new_ticket) = f.pair("coder").await;
+    assert_ne!(ticket, new_ticket);
+    silent(&mut ws).await;
+    assert_eq!(f.calls().lines().count(), 2);
+}
+
+#[tokio::test]
+async fn history_only_mount_does_not_admit_upload_submit_or_mutation() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(native);
+    assert!(route.require_engine(Some("api")).is_err());
+    let mut history = snapshot();
+    history["info"] = json!({"desktop_protocol":"hermes-gateway-v1"});
+    let (detail, ()) = tokio::join!(route.messages("desk"), async {
+        reply(&mut ws, "session.resume", history.clone()).await;
+        reply(
+            &mut ws,
+            "session.transcript",
+            json!({"session_id":"desk","rows":[],"next_cursor":null}),
+        )
+        .await;
+    });
+    assert_eq!(detail.unwrap().read_only, Some(true));
+    let (tx, _rx) = channel();
+    let mut draft = payload(Some("desk"));
+    draft.images = vec![hermes_image()];
+    let (sent, _) = tokio::join!(
+        route.execute(draft, Default::default(), tx),
+        reply(&mut ws, "session.resume", history.clone())
+    );
+    assert_eq!(sent.unwrap_err().code.as_deref(), Some("session_read_only"));
+    let (compact, _) = tokio::join!(
+        route.compact("desk", "compact-test"),
+        reply(&mut ws, "session.resume", history)
+    );
+    assert!(compact.is_err());
+    silent(&mut ws).await;
+}
+
+#[tokio::test]
+async fn queued_admission_never_steers_the_preceding_generation() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let profile = native.connection.runtime_meta.get().unwrap()["profile_id"].clone();
+    let route = BackendTransport::Gateway(native);
+    let (tx, mut rx) = channel();
+    let mut queued = receipt(&profile, "queued");
+    queued["execution_generation"] = Value::Null;
+    let (result, ()) = tokio::join!(
+        route.execute(payload(Some("desk")), Default::default(), tx),
+        async {
+            reply(&mut ws, "session.resume", snapshot()).await;
+            reply(&mut ws, "prompt.submit", queued).await;
+            next(&mut rx, "started").await;
+            next(&mut rx, "queue_state").await;
+            assert!(route.steer("a-1", "note").await.is_err());
+            silent(&mut ws).await;
+            send(&mut ws, event("message.start", json!({}))).await;
+            next(&mut rx, "queue_state").await;
+            let (steer, params) = tokio::join!(
+                route.steer("a-1", "note"),
+                reply(
+                    &mut ws,
+                    "session.steer",
+                    json!({"execution_generation":13,"status":"queued"})
+                )
+            );
+            assert_eq!(params["execution_generation"], 12);
+            assert!(steer.is_err());
+            send(
+                &mut ws,
+                event(
+                    "message.complete",
+                    json!({"status":"complete","text":"done"}),
+                ),
+            )
+            .await;
+        }
+    );
+    result.unwrap();
+    silent(&mut ws).await;
+}

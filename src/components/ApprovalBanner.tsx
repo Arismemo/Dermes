@@ -27,8 +27,9 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
     return null;
   }
 
+  const allowed = (choice: string) => !approval.choices || approval.choices.includes(choice);
   const choose = (choice: "once" | "session" | "always" | "deny") => {
-    if (submitting) return;
+    if (submitting || !allowed(choice)) return;
     setSubmitting(true);
     onDecide(approval, choice);
   };
@@ -73,7 +74,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
       )}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        <button
+        {allowed("once") && <button
           type="button"
           disabled={submitting}
           onClick={() => choose("once")}
@@ -81,16 +82,16 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
         >
           <Check className="w-3 h-3" />
           <span>允许一次</span>
-        </button>
-        <button
+        </button>}
+        {allowed("session") && <button
           type="button"
           disabled={submitting}
           onClick={() => choose("session")}
           className="px-2.5 py-1 rounded-lg bg-black/[0.06] dark:bg-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-black/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-40 transition-colors"
         >
           本会话允许
-        </button>
-        <button
+        </button>}
+        {allowed("always") && <button
           type="button"
           disabled={submitting}
           onClick={() => choose("always")}
@@ -98,8 +99,8 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
           className="px-2.5 py-1 rounded-lg text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40 transition-colors"
         >
           始终允许
-        </button>
-        <button
+        </button>}
+        {allowed("deny") && <button
           type="button"
           disabled={submitting}
           onClick={() => choose("deny")}
@@ -107,7 +108,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
         >
           <X className="w-3 h-3" />
           <span>拒绝</span>
-        </button>
+        </button>}
       </div>
     </div>
   );

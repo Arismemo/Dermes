@@ -61,3 +61,23 @@ test("主对话只追加新消息，旧快照与重复拉取不覆盖已读内�
   assert.equal(refreshedMessages(merged,remote,true),merged);
   assert.equal(refreshedMessages(merged,remote.slice(0,2),true),merged);
 });
+
+test("不透明游标与历史归属按分身传递，原生挂载解除来源限制但保留服务端只读和未决状态", async () => {
+  const { applySessionDetail } = await import("./sessionHistory.ts");
+  const first = mergePage(emptyDirectory,{status:"ok",hasMore:true,nextOffset:50,nextCursor:"opaque",canonicalSessionId:"hidden",sessions:[]},0,"coder");
+  assert.equal(first.nextCursor,"opaque");
+  const page = mergePage(first,{status:"ok",hasMore:false,nextOffset:100,sessions:[{id:"d",source:"desktop"}]},50,"coder");
+  assert.equal(page.nextCursor,undefined);
+  assert.equal(page.canonicalSessionId,"hidden");
+  const [desk] = historyRows("node","coder",page.rows,[],[]);
+  assert.equal(desk.readOnly,true);
+  const pausedUnknown={sessionId:"owner",admissionId:"turn",executionGeneration:82};
+  const native = applySessionDetail(desk,{messages:[],sessionId:"owner",readOnly:false,pausedUnknown});
+  assert.equal(native.readOnly,false);
+  assert.equal(native.remoteSessionId,"owner");
+  assert.equal(native.botId,"coder");
+  assert.deepEqual(native.pausedUnknown,pausedUnknown);
+  assert.equal(applySessionDetail(native,{messages:[],sessionId:"owner",readOnly:true}).readOnly,true);
+  assert.equal(applySessionDetail(native,{messages:[]}).readOnly,true);
+  assert.equal(desk.remoteSessionId,"d");
+});

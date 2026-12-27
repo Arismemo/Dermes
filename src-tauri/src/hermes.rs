@@ -97,7 +97,7 @@ pub struct SendMessagePayload {
 }
 
 /// 取出要随请求发送的历史。已经能靠响应链或会话续接时不带，免得覆盖服务端自己的记录。
-fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
+pub(crate) fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
     let chained = payload
         .previous_response_id
         .as_deref()
@@ -128,6 +128,7 @@ fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    PausedUnknown { admission: crate::native_gateway::PausedUnknown },
     Activity { name: String, running: bool, failed: bool },
     QueueState { queued: bool },
     PendingSteer { text: String },
@@ -163,6 +164,8 @@ pub enum StreamEvent {
     },
     #[serde(rename_all = "camelCase")]
     ApprovalRequested {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        choices: Option<Vec<String>>,
         run_id: String,
         approval_id: String,
         tool_name: String,
@@ -504,7 +507,7 @@ fn responses_input(payload: &SendMessagePayload) -> Value {
 }
 
 /// 附加给这一轮的 instructions。Hermes 会把它叠加到系统提示词之上，不破坏原有工具与记忆。
-fn build_extra_instructions(working_dir: Option<&str>, skill_hint: Option<&str>) -> Option<String> {
+pub(crate) fn build_extra_instructions(working_dir: Option<&str>, skill_hint: Option<&str>) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(dir) = working_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
         let dir = expand_tilde(dir);
@@ -1344,6 +1347,7 @@ impl ResponseTracker {
             remember_approval_generation(&run_id, &approval_id, generation);
         }
         vec![StreamEvent::ApprovalRequested {
+            choices: None,
             run_id,
             approval_id,
             tool_name: first_str(parsed, &["tool_name", "tool"])
@@ -1426,7 +1430,7 @@ fn is_incomplete(event_type: &str, parsed: &Value) -> bool {
 }
 
 /// 终态事件里的用量。字段名在 Responses 与 Runs 两套里各有一种写法。
-fn usage_event(parsed: &Value) -> Option<StreamEvent> {
+pub(crate) fn usage_event(parsed: &Value) -> Option<StreamEvent> {
     let usage = parsed
         .get("usage")
         .filter(|usage| usage.is_object())
@@ -2159,6 +2163,7 @@ mod tests {
             ),
             (
                 StreamEvent::ApprovalRequested {
+                    choices: None,
                     run_id: "run_abc".into(),
                     approval_id: "ap_1".into(),
                     tool_name: "terminal".into(),
@@ -2772,6 +2777,7 @@ mod tests {
         assert_eq!(
             continuing(&mut tracker, "run.waiting_for_approval", &json!({"tool":"terminal","command":"rm -rf build","approval_id":"ap_1"})),
             vec![StreamEvent::ApprovalRequested {
+                choices: None,
                 run_id: "run_1".into(),
                 approval_id: "ap_1".into(),
                 tool_name: "terminal".into(),
@@ -2858,6 +2864,7 @@ mod tests {
         assert_eq!(
             events,
             vec![StreamEvent::ApprovalRequested {
+                choices: None,
                 run_id: "run_abc".into(),
                 approval_id: "ap_1".into(),
                 tool_name: "terminal".into(),
@@ -2885,6 +2892,7 @@ mod tests {
         assert_eq!(
             events[0],
             StreamEvent::ApprovalRequested {
+                choices: None,
                 run_id: "run_abc".into(),
                 approval_id: "req_77".into(),
                 tool_name: "terminal".into(),
@@ -3541,6 +3549,7 @@ mod tests {
                 StreamEvent::ToolCallStarted { call_id: "call_1".into(), name: "terminal".into(), arguments: "ls -la".into() },
                 StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "a.txt".into() },
                 StreamEvent::ApprovalRequested {
+                    choices: None,
                     run_id: "run_abc".into(),
                     approval_id: "ap_1".into(),
                     tool_name: "terminal".into(),

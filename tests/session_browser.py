@@ -768,6 +768,73 @@ def api_regression(page):
     print("structured failures, no replay, continuation caps, same-name providers, scoped late steer passed")
 
 
+def gateway_regression(page):
+    page.add_init_script(MOCK + r"""
+health.activeTransport="gateway";
+const base=window.__TAURI_INTERNALS__.invoke;
+let paused=true, approval=true;
+window.controls=[];
+window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>{
+  const {sessionId,botId}=args;
+  if(cmd==="fetch_sessions_page"&&botId==="coder")return {...await base(cmd,args),canonicalSessionId:"main-coder"};
+  if(cmd==="load_remote_session")return {sessionId,readOnly:false,messages:await base(cmd,args),
+    pausedUnknown:sessionId==="old"&&paused?{sessionId,admissionId:"a",executionGeneration:9}:null,
+    approvals:sessionId==="old"&&!paused&&approval?[{approvalId:"prompt",choices:["deny"],executionGeneration:10,
+      commandPreview:"test command",toolName:"terminal",detail:""}]:[]};
+  if(["compact_bot_session","respond_pending_approval","resolve_unknown_session_turn"].includes(cmd)){
+    controls.push({cmd,...args});
+    if(botId!=="coder"||args.profileId!=="node")throw Error("wrong target");
+    if(cmd==="compact_bot_session")return "压缩完成";
+    if(cmd==="resolve_unknown_session_turn")paused=false;
+    if(cmd==="respond_pending_approval")approval=false;
+    return;
+  }
+  return base(cmd,args);
+};
+""")
+    errors=[]
+    page.on("pageerror",lambda e:errors.append(str(e)))
+    page.set_default_timeout(4500)
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    page.get_by_title("历史对话侧栏 (⌘B)").click()
+    text=page.locator("textarea")
+    main=page.locator("main")
+    side=page.locator("aside[aria-label]")
+    page.evaluate("window.original=document.querySelector('textarea')")
+    page.locator('aside:not([aria-label]) button[title*="(@coder)"]').click()
+    side.get_by_title("Desktop sample",exact=True).click()
+    unlock=main.get_by_text("丢弃未决状态并解锁队列",exact=True)
+    expect(unlock).to_be_visible()
+    expect(main).not_to_contain_text("在新会话继续")
+    text.fill("retained")
+    text.press("Enter")
+    assert not page.evaluate("controls.length || calls.some(c=>c.cmd==='send_message')")
+    unlock.click()
+    expect(main).to_contain_text("test command")
+    expect(main).not_to_contain_text("始终允许")
+    main.get_by_text("拒绝",exact=True).click()
+    expect(main).not_to_contain_text("test command")
+    expect(text).to_have_value("retained")
+    assert not page.evaluate("calls.some(c=>c.cmd==='send_message')")
+    assert page.evaluate("controls[0]")==dict(cmd="resolve_unknown_session_turn",profileId="node",botId="coder",sessionId="old",admissionId="a",executionGeneration=9)
+    assert page.evaluate("controls[1].approvalId==='prompt' && controls[1].choice==='deny' && controls[1].executionGeneration===10")
+    text.press("Enter")
+    expect(main).to_contain_text("answer retained")
+    assert page.evaluate("calls.find(c=>c.cmd==='send_message').payload.sessionId")== "old"
+    side.get_by_text("主对话 · Bot Chat",exact=True).click()
+    expect(text).to_have_value("")
+    attach(text)
+    for cmd in ["/new","/reset","/compact"]:
+        text.fill(cmd)
+        text.press("Enter")
+        expect(text).to_have_value("")
+        expect(main.get_by_title("移除",exact=True)).to_have_count(2)
+    assert page.evaluate("controls.length===5 && controls.slice(2).every(c=>c.cmd==='compact_bot_session'&&c.sessionId==='main-coder')")
+    assert page.evaluate("original===document.querySelector('textarea') && calls.filter(c=>c.cmd==='send_message').length===1")
+    assert not errors, errors
+    print("Gateway DESK, explicit unlock, recovered approval and native compact with retained attachments passed")
+
+
 if __name__ == "__main__":
     handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
@@ -775,6 +842,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(channel="chrome", headless=True)
         try:
             page = browser.new_page(viewport={"width":1180,"height":740})
+            gateway_regression(browser.new_page(viewport={"width":1180,"height":740}))
             navigation(page)
             page.close()
             api_regression(browser.new_page(viewport={"width":1180,"height":740}))
