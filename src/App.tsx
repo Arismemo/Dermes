@@ -1720,7 +1720,9 @@ export const App: React.FC = () => {
       });
       // 走到这里请求已经登记上了，之后按 Esc 停的就是它
       sendPendingRef.current = false;
-      await stream;
+      const outcome = await stream;
+      // 这一轮出错：多半是这位分身这会儿路由不过去。顺手刷新分身表，面板里的提示条才是最新的
+      if (outcome.error !== null) void refreshBots();
     } finally {
       sendPendingRef.current = false;
     }
