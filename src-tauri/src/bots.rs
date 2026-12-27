@@ -355,12 +355,17 @@ fn quote_yaml(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// 把 `path` 指向的键写成 `value`：已有就原地替换，没有就在它该在的那一段末尾补上（缺的中间层一起补）。
-/// 其余每一行原样保留。
+/// 把 `path` 指向的键写成字符串 `value`（一律加双引号）。
+fn upsert_yaml_scalar(raw: &str, path: &[&str], value: &str) -> String {
+    upsert_yaml_line(raw, path, &quote_yaml(value))
+}
+
+/// 把 `path` 指向的键写成 `scalar`：已有就原地替换，没有就在它该在的那一段末尾补上（缺的中间层一起补）。
+/// 其余每一行原样保留。`scalar` 是写进文件的原样文本，布尔、数字由调用方自己写成 YAML 认得的写法。
 ///
 /// 遇到插不进去的写法（中间层写着 `title: 已经是个值` 这种行内标量）时原样返回，调用方对比前后发现
 /// 没变化再作处理，绝不硬改。
-fn upsert_yaml_scalar(raw: &str, path: &[&str], value: &str) -> String {
+fn upsert_yaml_line(raw: &str, path: &[&str], scalar: &str) -> String {
     let original: Vec<&str> = raw.lines().collect();
     let mut lines: Vec<String> = original.iter().map(|line| line.to_string()).collect();
     let mut start = 0;
@@ -375,7 +380,7 @@ fn upsert_yaml_scalar(raw: &str, path: &[&str], value: &str) -> String {
                 let end = scalar_end(&lines, index);
                 lines.splice(
                     index..end,
-                    [format!("{}{key}: {}", " ".repeat(indent), quote_yaml(value))],
+                    [format!("{}{key}: {scalar}", " ".repeat(indent))],
                 );
                 break 'walk;
             }
@@ -411,7 +416,7 @@ fn upsert_yaml_scalar(raw: &str, path: &[&str], value: &str) -> String {
                     }
                 };
                 let written = match leaf {
-                    true => format!("{key}: {}", quote_yaml(value)),
+                    true => format!("{key}: {scalar}"),
                     false => format!("{key}:"),
                 };
                 lines.insert(at, format!("{}{written}", " ".repeat(indent)));
@@ -504,7 +509,8 @@ pub fn enable_local_multiplex_in(hermes_home: &Path) -> Result<bool, String> {
         return Ok(false);
     }
 
-    let updated = upsert_yaml_scalar(&raw, &["gateway", "multiplex_profiles"], "true");
+    // 写布尔的 true。带引号的 "true" 在 YAML 里是字符串，Hermes 每次启动都会当成没写对再改一遍
+    let updated = upsert_yaml_line(&raw, &["gateway", "multiplex_profiles"], "true");
     if updated == raw {
         return Err(
             "没能改写 config.yaml：gateway 段不是普通的键值写法，请手动在 gateway: 下加上 multiplex_profiles: true"
@@ -513,7 +519,7 @@ pub fn enable_local_multiplex_in(hermes_home: &Path) -> Result<bool, String> {
     }
     let updated = match yaml_scalar(&updated, &["agent", "bot_mode_protocol"]) {
         Some(value) if !is_truthy(Some(&value)) => {
-            upsert_yaml_scalar(&updated, &["agent", "bot_mode_protocol"], "true")
+            upsert_yaml_line(&updated, &["agent", "bot_mode_protocol"], "true")
         }
         _ => updated,
     };
@@ -1437,7 +1443,10 @@ mod tests {
         assert!(!check_local_multiplex_in(&home));
         assert_eq!(enable_local_multiplex_in(&home).unwrap(), true);
         let after = fs::read_to_string(home.join("config.yaml")).unwrap();
-        assert!(after.contains("gateway:\n  host: 127.0.0.1\n  multiplex_profiles: \"true\"\nagent_bot: 1\n"), "{after}");
+        assert!(after.contains("gateway:\n  host: 127.0.0.1\n  multiplex_profiles: true\nagent_bot: 1\n"), "{after}");
+        // 写进去的是布尔的 true，不是字符串 "true"
+        assert!(after.lines().any(|line| line == "  multiplex_profiles: true"), "{after}");
+        assert!(!after.contains("\"true\""), "{after}");
         // 前面那些带 "gateway" 字样的注释和别的键都没被动过
         assert!(after.starts_with(REAL_CONFIG_YAML));
         // bot_mode_protocol 没明确关过，就不往 agent 段里写
@@ -1454,7 +1463,11 @@ mod tests {
         );
         assert_eq!(enable_local_multiplex_in(&home).unwrap(), true);
         let after = fs::read_to_string(home.join("config.yaml")).unwrap();
-        assert_eq!(after, "agent:\n  max_turns: 40\n  bot_mode_protocol: \"true\"\ngateway:\n  multiplex_profiles: \"true\"\n");
+        assert_eq!(after, "agent:\n  max_turns: 40\n  bot_mode_protocol: true\ngateway:\n  multiplex_profiles: true\n");
+        // 以前写成带引号字符串的也按开着算，不会再动文件
+        write(&home.join("config.yaml"), "gateway:\n  multiplex_profiles: \"true\"\n");
+        assert!(check_local_multiplex_in(&home));
+        assert_eq!(enable_local_multiplex_in(&home).unwrap(), false);
 
         // 顶层的同名别名也算开启过
         write(&home.join("config.yaml"), "multiplex_profiles: yes\n");
