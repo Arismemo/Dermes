@@ -1,3 +1,4 @@
+mod context;
 mod subagents;
 use super::*;
 use crate::hermes::{SendMessagePayload, StreamEvent};
@@ -22,7 +23,7 @@ fn payload(session: Option<&str>) -> SendMessagePayload {
 }
 
 fn snapshot() -> Value {
-    json!({"session_id":"desk","stored_session_id":"desk","revision":4,"execution_generation":11,
+    json!({"session_id":"desk","stored_session_id":"desk","revision":4,"execution_generation":11,"running":false,
         "pending":[],"prompts":[],"info":{"source":"desktop","model":"test","provider":"p"}})
 }
 
@@ -302,7 +303,7 @@ async fn new_image_turn_uses_one_turn_model_metadata_and_projects_only_matching_
         let create = reply(&mut ws, "session.create", snapshot()).await;
         assert_eq!(
             create,
-            json!({"source":"tui","client":{"name":"dermes","version":"0.5.0"},"request_id":"req_test","cwd":"/tmp"})
+            json!({"source":"tui","client":{"name":"dermes","version":env!("CARGO_PKG_VERSION")},"request_id":"req_test","cwd":"/tmp"})
         );
         let image = reply(
             &mut ws,
@@ -462,9 +463,12 @@ async fn roster_main_chat_model_recovery_and_fenced_compression() {
         }
     );
     answer.unwrap();
+    let mut idle = snapshot();
+    idle["authority_epoch"] = json!(4);
+    idle["info"]["profile_id"] = json!(f.home.join("profiles/coder"));
     for (response, success) in [
         (
-            json!({"operation":"compress","session_id":"desk","revision":5,"target_session_id":"tip"}),
+            json!({"operation":"compress","session_id":"desk","revision":5,"execution_generation":12,"target_session_id":"tip"}),
             true,
         ),
         (
@@ -472,8 +476,8 @@ async fn roster_main_chat_model_recovery_and_fenced_compression() {
             false,
         ),
     ] {
-        let (outcome, ()) = tokio::join!(route.compact("desk", "compact-test"), async {
-            reply(&mut ws, "session.resume", snapshot()).await;
+        let (outcome, ()) = tokio::join!(route.compact("desk", "compact-test", || true), async {
+            reply(&mut ws, "session.resume", idle.clone()).await;
             let p = reply(&mut ws, "session.mutate", response).await;
             assert_eq!(
                 p,
@@ -546,7 +550,7 @@ async fn history_only_mount_does_not_admit_upload_submit_or_mutation() {
     );
     assert_eq!(sent.unwrap_err().code.as_deref(), Some("session_read_only"));
     let (compact, _) = tokio::join!(
-        route.compact("desk", "compact-test"),
+        route.compact("desk", "compact-test", || true),
         reply(&mut ws, "session.resume", history)
     );
     assert!(compact.is_err());

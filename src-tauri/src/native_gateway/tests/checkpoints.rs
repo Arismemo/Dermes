@@ -155,7 +155,7 @@ async fn rollback_total_revokes_permit_and_cannot_retarget_other_node_bot_or_ses
     let mut api = f.profile.clone();
     api.transport = Some("api".into());
     assert!(TransportRouter(&f.app)
-        .checkpoint_gateway(&api, "coder")
+        .bound_gateway(&api, "coder")
         .await
         .is_err());
 }

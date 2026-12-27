@@ -1,4 +1,6 @@
 import { mergeChild, type ChildScope } from "./lib/subagents";
+import { ContextBreakdownModal } from "./components/ContextBreakdownModal";
+import { archiveTitle, serializeThreadToMarkdown } from "./lib/exportMarkdown";
 import { RollbackSheet } from "./components/RollbackSheet";
 import { describeRestore, invalidateHistory, type CheckpointList, type RestoreOutcome, type ReviewScope } from "./lib/rollback";
 import { extractWorkspaceRefTokens, type ExpandedRefsBlock, type WorkspaceScope } from "./lib/contextRefs";
@@ -240,6 +242,8 @@ export const App: React.FC = () => {
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const [sidebarPeekOpen, setSidebarPeekOpen] = useState(false);
   const [rollbackNotes, setRollbackNotes] = useState(loadAudit);
+  const [contextOpen, setContextOpen] = useState(false);
+  const exporting = useRef(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
   const restoring = useRef(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -302,6 +306,7 @@ export const App: React.FC = () => {
       action.type === "SELECT_SPACE" || action.type === "SWITCH_PROFILE" ||
       action.type === "BOT_DELETED" || action.type === "ACTIVE_THREAD_DELETED");
     selection.current++;
+    setContextOpen(false);
     setRollbackOpen(false);
     setConfirmCopy(null);
     setPreview(null);
@@ -339,7 +344,7 @@ export const App: React.FC = () => {
     setWidths(prev => ({ ...prev, [key]: next[key] }));
   };
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; path?: string } | null>(null);
 
   // 技能、模型、服务端会话三份目录。拉不到就是空的，不影响连接状态
   const [catalogResult, setCatalog] = useState<{ key: string; data: WorkspaceCatalog } | null>(null);
@@ -406,12 +411,12 @@ export const App: React.FC = () => {
     }
   }, [hiddenRemoteIds]);
 
-  const showToast = useCallback((text: string) => {
-    setToast(text);
+  const showToast = useCallback((text: string, path?: string) => {
+    setToast({ text, path });
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
-    toastTimerRef.current = window.setTimeout(() => setToast(null), TOAST_MS);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), path ? 6500 : TOAST_MS);
   }, []);
 
   // 发送、拿到会话 id、插话状态变化时保存一次，不随逐字增量写盘。
@@ -1067,16 +1072,17 @@ export const App: React.FC = () => {
     toggleSidebar,
     openConfig: () => void handleOpenConfig(),
     openPalette,
+    exportChat: () => void exportChat(),
     decide: (approval: PendingApproval, choice: ApprovalChoice) =>
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({
-    inspector, confirmCopy, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
+    inspector, confirmCopy, contextOpen, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
   });
 
   useEffect(() => {
     const togglePalette = (mode: "compute" | "root") => {
-      if (overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
+      if (overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
       if (overlaysRef.current.paletteOpen && overlaysRef.current.paletteMode === mode) {
         setPaletteOpen(false);
       } else {
@@ -1088,7 +1094,7 @@ export const App: React.FC = () => {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (overlaysRef.current.rollbackOpen || overlaysRef.current.inspector) return;
+      if (overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.inspector) return;
       if (overlaysRef.current.roundtableOpen) {
         if (e.key === "Escape") setRoundtableOpen(false);
         return;
@@ -1096,7 +1102,10 @@ export const App: React.FC = () => {
       if (overlaysRef.current.confirmCopy) { if (e.key === "Escape") setConfirmCopy(null); return; }
       if (e.metaKey || e.ctrlKey) {
         const key = e.key.toLowerCase();
-        if (e.metaKey && !e.altKey && !e.shiftKey && (key === "k" || key === "m")) {
+        if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && key === "e") {
+          e.preventDefault();
+          if (!e.repeat && !overlaysRef.current.paletteOpen && !document.activeElement?.closest("[data-subagents]")) keysRef.current.exportChat();
+        } else if (e.metaKey && !e.altKey && !e.shiftKey && (key === "k" || key === "m")) {
           e.preventDefault();
           togglePalette(key === "m" ? "compute" : "root");
         } else if (e.metaKey && !e.altKey && (key === "n" || !e.shiftKey && /^[bi1-9]$/.test(key))) {
@@ -1777,10 +1786,14 @@ export const App: React.FC = () => {
             profileId: existing.profileId, botId: existing.botId ?? "default",
             sessionId: existing.remoteSessionId, requestId: newRequestId(),
           });
+          if (origin !== selection.current || latestScope.current !== viewKey) return;
           consume(draftKey);
-          showToast(result);
-          if (origin === selection.current) readThread(existing);
-        } catch (err) { showToast(errorText(err)); }
+          if (!contextOpen) showToast(result);
+          readThread(existing);
+          return result;
+        } catch (err) {
+          if (origin === selection.current && latestScope.current === viewKey && !contextOpen) showToast(errorText(err));
+        }
         return;
       }
 
@@ -2038,7 +2051,7 @@ export const App: React.FC = () => {
   const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
     parent.profileId === activeProfileId && liveThread?.id === activeThreadId && liveMessage?.runId === parent.runId &&
     currentThread?.profileId === parent.profileId && showChat && !reading && !denied && !missingSpace &&
-    !rollbackOpen && !paletteOpen && !inspector && !roundtableOpen && !confirmCopy &&
+    !contextOpen && !rollbackOpen && !paletteOpen && !inspector && !roundtableOpen && !confirmCopy &&
     (round ? liveMessage.authorBotId === parent.botId :
       parent.botId === activeBotId && sessionId === parent.sessionId && !currentThread.readOnly)
     ? parent : undefined;
@@ -2101,6 +2114,40 @@ export const App: React.FC = () => {
 
   const showStageZero = !audit.length && !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
   const activeProfile = profiles.find(p => p.id === activeProfileId);
+  const viewKey = JSON.stringify([activeProfileId, activeBotId, activeThreadId, sessionId, native, denied, missingSpace, connection?.ok]);
+  const latestScope = useRef(viewKey);
+  React.useLayoutEffect(() => {
+    latestScope.current = viewKey;
+    setContextOpen(false);
+    setToast(prev => prev?.path ? null : prev);
+  }, [viewKey]);
+  const contextTarget = React.useMemo(() => auditKey && native && connection?.ok && sessionId &&
+    currentThread?.profileId === activeProfileId && (currentThread.botId ?? "default") === activeBotId
+    ? {profileId: activeProfileId, botId: activeBotId, sessionId} : null,
+    [auditKey, native, connection?.ok, sessionId, activeProfileId, activeBotId, currentThread?.profileId, currentThread?.botId]);
+  const openContext = () => {
+    if (denied || missingSpace || reading || readError) return showToast("当前会话暂不可读");
+    setContextOpen(true);
+  };
+  const exportChat = async () => {
+    if (exporting.current) return;
+    if (!currentThread || !currentMessages.length || denied || missingSpace || reading || readError ||
+        currentThread.profileId !== activeProfileId || (!round && (currentThread.botId ?? "default") !== activeBotId)) {
+      showToast("暂无可导出的会话内容");
+      return;
+    }
+    exporting.current = true;
+    const origin = selection.current;
+    try {
+      const path = await invoke<string>("export_thread_markdown", {
+        title: archiveTitle(currentThread.title),
+        content: serializeThreadToMarkdown(currentThread, new Date(), activeProfile?.name),
+      });
+      if (origin === selection.current && latestScope.current === viewKey) showToast("已导出到下载目录", path);
+    } catch {
+      if (origin === selection.current && latestScope.current === viewKey) showToast("导出失败，请检查下载目录权限和可用空间");
+    } finally { exporting.current = false; }
+  };
   const sshTarget = native && activeProfile?.hasSshTunnel ? activeProfile.workspaceSshTarget : undefined;
   const workspace: WorkspaceScope | undefined = activeWorkingDir && (botsWorkspace?.isLocalGateway || sshTarget) &&
       !round && !currentThread?.participantBotIds && connection?.ok && !denied ? {
@@ -2176,8 +2223,8 @@ export const App: React.FC = () => {
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
     focusVersion, onOpenSkills: openSkills,
-    onRollback: openRollback,
-    visible: showChat && !rollbackOpen && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
+    onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
+    visible: showChat && !contextOpen && !rollbackOpen && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
     sendBlocked: missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
@@ -2304,6 +2351,7 @@ export const App: React.FC = () => {
               messages={currentMessages}
               childScope={native ? childTarget : null}
               audit={audit}
+              onOpenContext={openContext}
               onRollback={target && available === target ? openRollback : undefined}
               onDecideApproval={handleDecideApproval}
               onLearnFromMessage={() => insertSkill(composeLearnDraft())}
@@ -2363,7 +2411,15 @@ export const App: React.FC = () => {
         key={JSON.stringify([target, activeThreadId, activeWorkingDir, activeRequestId])}
         target={target} streaming={!!activeRequestId} workingDir={activeWorkingDir}
         onClose={() => setRollbackOpen(false)} onRestore={restoreCheckpoint} />}
+      {contextOpen && <ContextBreakdownModal key={viewKey} target={contextTarget} messages={currentMessages}
+        onClose={() => setContextOpen(false)}
+        onCompact={target && !activeRequestId && !checkingCompute ? async () => {
+          const result = await handleSend("/compact");
+          if (!result) throw Error();
+          return result;
+        } : undefined} />}
       <CommandPalette
+        onOpenContext={openContext} onExport={exportChat}
         onRollback={target && available === target ? openRollback : undefined}
         onOpenSkills={openSkills}
         initialMode={paletteMode}
@@ -2427,7 +2483,11 @@ export const App: React.FC = () => {
       {/* 轻提示：插话送达、分支派生、请求没送达之类的一句话 */}
       {toast && (
         <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-32px)] px-3.5 py-1.5 rounded-full bg-zinc-900/90 dark:bg-zinc-100/95 text-white dark:text-zinc-900 text-xs text-center leading-relaxed shadow-lg select-none pointer-events-none">
-          {toast}
+          {toast.text}
+          {toast.path && <button className="pointer-events-auto ml-2 underline"
+            onClick={() => void invoke("reveal_thread_markdown", {path: toast.path}).catch(() => showToast("请在下载目录中查看导出文件"))}>
+            在 Finder 中显示
+          </button>}
         </div>
       )}
     </div>

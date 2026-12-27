@@ -17,7 +17,7 @@ async fn route(
         return Err("节点或分身已变化".into());
     }
     let gateway = TransportRouter(app)
-        .checkpoint_gateway(&profile, bot_id)
+        .bound_gateway(&profile, bot_id)
         .await?;
     Ok((profile, gateway))
 }

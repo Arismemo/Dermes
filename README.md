@@ -31,8 +31,11 @@ The screenshots were taken against a mock API server; all content in them is syn
 
 ## Features
 
+- **Workspace references.** Bind a folder with `/cwd`, then use `@src/`, `@src/App.tsx` or `@diff` to include a bounded listing, file or tracked changes against HEAD. Local API and local or SSH Gateway support this on eligible workspaces. Remote HTTP has no file access. Review source for embedded secrets before sending.
+- **Context and archives.** Click the token row in an expanded trace or search `⌘K` for context or export. Gateway categories are estimates. Local estimates cover visible messages and tools, with the latest input usage shown separately. Markdown archives include visible exchanges, references and a folded trace. Raw tool payloads, attachments, child logs and approvals stay out. Review the resulting text for secrets before sharing.
+
 - **One window, three stages.** Stage 0 is a centered input box and nothing else. Stage 1 begins with the first message: the input docks to the bottom, tool activity runs as a single live line, and once there is a conversation or another bot the sidebar entry appears (hover the left edge to peek, press `⌘B` to pin). Stage 2 keeps the rest out of sight until it is asked for: the command palette (`⌘K` or `/`) holds sessions, nodes, model, working directory, fork, and scheduled jobs, and the title bar shows a node switcher only with two or more profiles.
-- **Two engines in v0.5.0.** Use the native Gateway locally or over SSH, or connect to an HTTP API server. Check the active engine at the bottom of `⌘K`.
+- **Two engines in v0.6.0.** Use the native Gateway locally or over SSH, or connect to an HTTP API server. Check the active engine at the bottom of `⌘K`.
 - **Inline approvals.** When Hermes wants to run a protected operation, an approval card slides in under the running answer, naming the tool and the command. Allow once, allow for this session, or deny, with the mouse or with `Y`, `S`, `N`.
 - **Steer and real stop.** While a task runs, the input box stays available: text you enter is sent as a steer message and injected at the next tool boundary. `Esc` asks the server to stop the run instead of only closing the stream.
 - **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer counts, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
@@ -201,6 +204,8 @@ Commands typed into the composer
 | `/memory` | Long-term memory |
 | `/group` | Start a roundtable with 2 to 4 bots |
 | `/fork` | Branch the current conversation from its latest answer |
+| `/ctx`, `/context` | Inspect context composition. A writable, idle Gateway session can request compression and refresh the breakdown. |
+| `/export`, `⌘⇧E` | Save the visible conversation to a unique dated Markdown file in Downloads. Use the toast to reveal it in Finder. |
 | `/rollback` | Preview checkpoints shared by the Gateway session’s working directory. A two-step restore can overwrite or delete files and remove the latest chat turn. Truncated previews and the cumulative view are read-only. |
 | `/new`, `/reset`, `/compact` | The first two start a new chat outside Bot Chat. In Bot Chat all three request Gateway compression via `session.mutate` (`compress`). API reports it unavailable and sends no command text. |
 
