@@ -1,3 +1,5 @@
+import { validAnchor } from "../lib/additions";
+import type { Addition } from "../types";
 import React, { useState } from "react";
 import {
   Check,
@@ -71,6 +73,27 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
       );
     }
 
+    const notes: Addition[] = message.additions ?? message.steeredNotes?.map((text, i) =>
+      ({ id: "legacy-" + i, text, status: "accepted" as const })) ?? [];
+    const inline: Addition[] = [], summary: Addition[] = [];
+    for (const note of notes) (validAnchor(message.content, note) ? inline : summary).push(note);
+    const renderNote = (note: Addition) => {
+      const live = message.status === "streaming";
+      const state = {
+        pending: live ? "正在追加…" : "追加指令未确认送达",
+        accepted: live ? "追加指令已接收" : "",
+        failed: "追加指令未确认送达",
+        undelivered: "本轮未处理此插话",
+      }[note.status];
+      return (
+        <div key={note.id} data-addition={note.id} className="my-2 ml-auto max-w-[85%] w-fit rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3 py-2 selectable-text">
+          <p className="text-sm whitespace-pre-wrap break-words">{note.text}</p>
+          {state && <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300 mt-1 break-words">
+            {state}{note.error && " · " + note.error}
+          </p>}
+        </div>
+      );
+    };
     const hasTrace =
       Boolean(message.reasoning) ||
       Boolean(message.toolCalls && message.toolCalls.length > 0);
@@ -95,7 +118,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         <ExecutionTrace
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}
-          steeredNotes={message.additions?.filter(a => a.status === "accepted").map(a => a.text) ?? message.steeredNotes}
+          steeredNotes={notes.filter(n => n.status === "accepted").map(n => n.text)}
           usage={message.usage}
           approval={message.pendingApproval}
           approvalHistory={message.approvalHistory}
@@ -109,8 +132,8 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           />
         )}
 
-        {message.content ? (
-          <MarkdownRenderer content={message.content} />
+        {message.content || inline.length ? (
+          <MarkdownRenderer content={message.content} notes={inline} renderNote={renderNote} />
         ) : message.status === "streaming" &&
           !hasTrace &&
           !message.pendingApproval ? (
@@ -134,15 +157,10 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
             {message.queued ? "已排队，等待运行" : message.runId || message.responseId ? "正在生成…" : "正在发送…"}
           </p>
         )}
-        {message.additions?.map(note => (
-          <div key={note.id} className="mt-2 ml-auto max-w-[85%] w-fit rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3 py-2 selectable-text">
-            <p className="text-sm whitespace-pre-wrap break-words">{note.text}</p>
-            <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300 mt-1 break-words">
-              {{ pending: "正在追加…", accepted: "追加指令已接收", failed: "追加失败", undelivered: "本轮未处理此插话" }[note.status]}
-              {note.error && " · " + note.error}
-            </p>
-          </div>
-        ))}
+        {summary.length > 0 && <section className="my-3 border-t border-black/10 dark:border-white/10 pt-2">
+          <p className="text-xs text-right text-zinc-500">本轮插话摘要</p>
+          {summary.map(renderNote)}
+        </section>}
 
         {message.status === "cancelled" && <p className="text-xs text-zinc-600 dark:text-zinc-300">本轮已中断</p>}
         {message.status === "incomplete" && onContinueIncomplete && (

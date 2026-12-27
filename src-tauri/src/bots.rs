@@ -42,6 +42,10 @@ pub struct BotSummary {
     pub name: String,
     pub description: String,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub is_default: bool,
     pub has_soul: bool,
     pub busy: bool,
@@ -54,6 +58,9 @@ pub struct CreateBotInput {
     pub name: String,
     pub description: String,
     pub model: Option<String>,
+    #[serde(default, deserialize_with = "binding_patch")]
+    pub provider: Option<Option<String>>,
+    pub reasoning_effort: Option<String>,
     pub soul: String,
 }
 
@@ -63,7 +70,12 @@ pub struct UpdateBotInput {
     pub id: String,
     pub name: String,
     pub description: String,
-    pub model: Option<String>,
+    #[serde(default, deserialize_with = "binding_patch")]
+    pub model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "binding_patch")]
+    pub provider: Option<Option<String>>,
+    #[serde(default, deserialize_with = "binding_patch")]
+    pub reasoning_effort: Option<Option<String>>,
     pub soul: String,
 }
 
@@ -190,6 +202,8 @@ fn yaml_line(line: &str) -> Option<YamlLine<'_>> {
     }
     let (key, value) = trimmed.split_once(':')?;
     let key = key.trim();
+    let key = key.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        .or_else(|| key.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))).unwrap_or(key);
     if key.is_empty() || key.contains(char::is_whitespace) {
         return None;
     }
@@ -198,6 +212,12 @@ fn yaml_line(line: &str) -> Option<YamlLine<'_>> {
         key,
         value: value.trim(),
     })
+}
+
+fn bot_field(config: &str, profile: &str, key: &str) -> Option<String> {
+    yaml_scalar(config, &["model", key])
+        .or_else(|| yaml_scalar(profile, &["model", key]))
+        .or_else(|| yaml_scalar(profile, &[key]))
 }
 
 fn is_block_indicator(value: &str) -> bool {
@@ -209,7 +229,7 @@ fn section_end(lines: &[String], start: usize, parent_indent: usize) -> usize {
     (start..lines.len())
         .find(|&index| {
             let line = &lines[index];
-            !line.trim().is_empty() && indent_of(line) <= parent_indent
+            !line.trim().is_empty() && !line.trim_start().starts_with('#') && indent_of(line) <= parent_indent
         })
         .unwrap_or(lines.len())
 }
@@ -219,7 +239,7 @@ fn child_indent_of(lines: &[String], parent_index: usize, parent_indent: usize) 
     (parent_index + 1..lines.len())
         .find_map(|index| {
             let line = &lines[index];
-            match line.trim().is_empty() {
+            match line.trim().is_empty() || line.trim_start().starts_with('#') {
                 true => None,
                 false if indent_of(line) <= parent_indent => Some(parent_indent + 2),
                 false => Some(indent_of(line)),
@@ -236,7 +256,7 @@ fn scalar_end(lines: &[String], start: usize) -> usize {
     };
     let block = is_block_indicator(line.value);
     let quoted = line.value.starts_with('"') || line.value.starts_with('\'');
-    if !block && (quoted || line.value.is_empty()) {
+    if !block && (quoted || line.value.is_empty() || line.value.starts_with('#')) {
         return start + 1;
     }
     let mut end = start + 1;
@@ -258,7 +278,7 @@ fn scalar_end(lines: &[String], start: usize) -> usize {
 /// 把冒号后的原文读成一个字符串。空值、`null`、`~` 都算没有。
 fn parse_scalar(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    if raw.is_empty() || raw == "null" || raw == "~" || is_block_indicator(raw) {
+    if raw.is_empty() || raw.starts_with('#') || raw == "null" || raw == "~" || is_block_indicator(raw) {
         return None;
     }
     if let Some(inner) = raw.strip_prefix('"') {
@@ -348,6 +368,75 @@ fn yaml_scalar(raw: &str, path: &[&str]) -> Option<String> {
     read_scalar(&lines, index?)
 }
 
+// 引号内的 # 是值的一部分。删除带注释的键时保留注释行。
+fn inline_comment(line: &str) -> &str {
+    let Some(value) = yaml_line(line).map(|l| l.value) else { return ""; };
+    let mut quote = None;
+    let mut escaped = false;
+    let mut space = true;
+    for (i, ch) in value.char_indices() {
+        if escaped { escaped = false; continue; }
+        if quote == Some('"') && ch == '\\' { escaped = true; continue; }
+        if quote == Some(ch) { quote = None; }
+        else if quote.is_none() && i == 0 && matches!(ch, '"' | '\'') { quote = Some(ch); }
+        else if quote.is_none() && ch == '#' && space { return &value[i..]; }
+        space = ch.is_whitespace();
+    }
+    ""
+}
+
+// 行编辑器只修改普通映射中的标量。行内非空对象、引用和锚点不能安全地展开。
+fn check_model_section(raw: &str, legacy_scalar: bool) -> Result<(), String> {
+    for line in raw.lines().filter_map(yaml_line).filter(|l| l.indent == 0 && l.key == "model") {
+        let value = line.value;
+        if value.is_empty() || value.starts_with('#') || value == "{}" || value.starts_with("{} #") {
+            continue;
+        }
+        if !legacy_scalar || value.starts_with(['{', '[', '&', '*', '!', '|', '>']) {
+            return Err("分身 model 配置不是普通键值写法，未修改文件".into());
+        }
+    }
+    Ok(())
+}
+
+fn remove_yaml_leaf(raw: &str, path: &[&str]) -> String {
+    let mut lines: Vec<String> = raw.lines().map(str::to_owned).collect();
+    let mut parent = None;
+    for (depth, key) in path.iter().enumerate() {
+        let start = parent.map_or(0, |i| i + 1);
+        let Some(i) = find_child(&lines, start, parent.map(|i: usize| indent_of(&lines[i])), key) else {
+            return raw.into();
+        };
+        if depth + 1 == path.len() {
+            let value = yaml_line(&lines[i]).unwrap().value;
+            if value.is_empty() || value.starts_with(['#', '{', '[', '&', '*', '!']) { return raw.into(); }
+            let comment = inline_comment(&lines[i]);
+            let keep = (!comment.is_empty()).then(|| format!("{}{comment}", " ".repeat(indent_of(&lines[i]))));
+            let end = scalar_end(&lines, i);
+            lines.splice(i..end, keep);
+            if let Some(p) = parent {
+                let end = section_end(&lines, p + 1, indent_of(&lines[p]));
+                if lines[p+1..end].iter().all(|s| s.trim().is_empty() || s.trim_start().starts_with('#')) {
+                    lines[p] = lines[p].replacen(':', ": {}", 1);
+                }
+            }
+            break;
+        }
+        parent = Some(i);
+    }
+    let mut out = lines.join("\n");
+    if raw.ends_with('\n') && !lines.is_empty() { out.push('\n'); }
+    out
+}
+
+fn yaml_for_edit(path: &Path) -> Result<String, String> {
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("无法读取分身配置: {e}")),
+    }
+}
+
 /// 写进 YAML 的字符串：一律双引号，转义反斜杠、双引号和换行。
 fn quote_yaml(value: &str) -> String {
     let escaped = value
@@ -382,10 +471,9 @@ fn upsert_yaml_line(raw: &str, path: &[&str], scalar: &str) -> String {
             Some(index) if leaf => {
                 let indent = indent_of(&lines[index]);
                 let end = scalar_end(&lines, index);
-                lines.splice(
-                    index..end,
-                    [format!("{}{key}: {scalar}", " ".repeat(indent))],
-                );
+                let comment = inline_comment(&lines[index]);
+                let suffix = if comment.is_empty() { String::new() } else { format!(" {comment}") };
+                lines.splice(index..end, [format!("{}{key}: {scalar}{suffix}", " ".repeat(indent))]);
                 break 'walk;
             }
             Some(index) => {
@@ -393,11 +481,11 @@ fn upsert_yaml_line(raw: &str, path: &[&str], scalar: &str) -> String {
                 // 空的行内对象 `{}` 展开成块写法，不丢任何内容
                 let line = yaml_line(&lines[index]);
                 let open = match line {
-                    Some(line) if line.value == "{}" => {
-                        lines[index] = format!("{}{key}:", " ".repeat(line.indent));
+                    Some(line) if line.value == "{}" || line.value.starts_with("{} #") => {
+                        lines[index] = lines[index].replacen(" {}", "", 1);
                         true
                     }
-                    Some(line) => line.value.is_empty(),
+                    Some(line) => line.value.is_empty() || line.value.starts_with('#'),
                     None => false,
                 };
                 if !open {
@@ -413,7 +501,8 @@ fn upsert_yaml_line(raw: &str, path: &[&str], scalar: &str) -> String {
                         let parent_indent = indent_of(&lines[index]);
                         // 段尾的空行是它和下一段之间的间隔，新键加在空行前面
                         let mut end = section_end(&lines, index + 1, parent_indent);
-                        while end > index + 1 && lines[end - 1].trim().is_empty() {
+                        while end > index + 1 && (lines[end - 1].trim().is_empty()
+                            || (lines[end - 1].trim_start().starts_with('#') && indent_of(&lines[end - 1]) <= parent_indent)) {
                             end -= 1;
                         }
                         (end, child_indent_of(&lines, index, parent_indent))
@@ -559,7 +648,8 @@ fn bot_name_in(profile_yaml: &str, id: &str) -> String {
 /// 模型在 `config.yaml` 的 `model` 段下面（`model:` 换行后缩进两格的 `default:`），不是顶层的 `model:`。
 fn bot_model_in(config_yaml: &str, profile_yaml: &str) -> Option<String> {
     yaml_scalar(config_yaml, &["model", "default"])
-        .or_else(|| yaml_scalar(profile_yaml, &["model"]))
+        .or_else(|| yaml_scalar(profile_yaml, &["model", "default"]))
+        .or_else(|| yaml_scalar(profile_yaml, &["model"]).filter(|s| !s.starts_with(['{', '[', '#', '&', '*', '!'])))
         .filter(|model| !model.trim().is_empty())
 }
 
@@ -594,7 +684,7 @@ pub(crate) fn description_in(profile_yaml: &str, soul: &str) -> String {
         .unwrap_or_else(|| prose_line_in(soul))
 }
 
-fn named_bot(dir: &Path, id: &str) -> BotSummary {
+pub(crate) fn named_bot(dir: &Path, id: &str) -> BotSummary {
     let profile_yaml = read_text(&dir.join("profile.yaml")).unwrap_or_default();
     let config_yaml = read_text(&dir.join("config.yaml")).unwrap_or_default();
     let soul = read_text(&dir.join("SOUL.md")).unwrap_or_default();
@@ -603,6 +693,8 @@ fn named_bot(dir: &Path, id: &str) -> BotSummary {
         name: bot_name_in(&profile_yaml, id),
         description: description_in(&profile_yaml, &soul),
         model: bot_model_in(&config_yaml, &profile_yaml),
+        provider: bot_field(&config_yaml, &profile_yaml, "provider"),
+        reasoning_effort: bot_field(&config_yaml, &profile_yaml, "reasoning_effort"),
         is_default: false,
         has_soul: !soul.trim().is_empty(),
         busy: false,
@@ -622,6 +714,7 @@ fn default_bot(hermes_home: &Path, fallback_model: &str) -> BotSummary {
         name: "Hermes".to_string(),
         description: "默认主控 Agent".to_string(),
         model: default_model_in(hermes_home, fallback_model),
+        provider: None, reasoning_effort: None,
         is_default: true,
         has_soul: read_text(&hermes_home.join("SOUL.md"))
             .is_some_and(|soul| !soul.trim().is_empty()),
@@ -774,6 +867,8 @@ pub async fn fetch_gateway_bots(
             name,
             description: item["description"].as_str().unwrap_or("").to_string(),
             model,
+            provider: json_str_at(item, &["model", "provider"]).or_else(|| json_str_at(item, &["provider"])).map(str::to_owned),
+            reasoning_effort: json_str_at(item, &["model", "reasoning_effort"]).or_else(|| json_str_at(item, &["reasoning_effort"])).map(str::to_owned),
             is_default,
             has_soul: true,
             busy,
@@ -803,9 +898,7 @@ pub async fn list_bots_workspace_in(
                 match local_list.iter_mut().find(|bot| bot.id == gw.id) {
                     Some(existing) => {
                         existing.busy = gw.busy;
-                        if existing.model.is_none() {
-                            existing.model = gw.model.clone();
-                        }
+                        // 本地文件是分身绑定的来源。清空后不能把运行时默认重新当作绑定。
                     }
                     None => local_list.push(gw.clone()),
                 }
@@ -819,6 +912,7 @@ pub async fn list_bots_workspace_in(
                 name: profile.name.clone(),
                 description: "默认主控 Agent".to_string(),
                 model: Some(profile.model.clone()),
+                provider: profile.provider.clone(), reasoning_effort: profile.reasoning_effort.clone(),
                 is_default: true,
                 has_soul: true,
                 busy: false,
@@ -957,12 +1051,18 @@ fn default_soul_template(id: &str, name: &str, description: &str) -> String {
     )
 }
 
+// 缺字段表示不编辑，显式 null 才表示删除。
+fn binding_patch<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(de).map(Some)
+}
+
+#[cfg(test)]
 fn update_input(id: &str, name: &str, description: &str, model: Option<&str>, soul: &str) -> UpdateBotInput {
     UpdateBotInput {
         id: id.to_string(),
         name: name.to_string(),
         description: description.to_string(),
-        model: model.map(str::to_string),
+        model: model.map(|s| Some(s.to_string())), provider: None, reasoning_effort: None,
         soul: soul.to_string(),
     }
 }
@@ -997,15 +1097,8 @@ pub fn write_bot_files_in(hermes_home: &Path, input: &UpdateBotInput) -> Result<
         name => name.to_string(),
     };
     let clean_desc = input.description.trim().to_string();
-    let clean_model = input
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string);
-
     let profile_path = target_dir.join("profile.yaml");
-    let existing = read_text(&profile_path).unwrap_or_default();
+    let existing = yaml_for_edit(&profile_path)?;
     let mut updated = upsert_yaml_scalar(&existing, &["display_name"], &clean_name);
     // 官方 Bot Mode 读的是 ui_meta.hermes-bots.title，两处写成一样，两边的花名册才显示同一个名字
     updated = upsert_yaml_scalar(&updated, &["ui_meta", "hermes-bots", "title"], &clean_name);
@@ -1014,18 +1107,33 @@ pub fn write_bot_files_in(hermes_home: &Path, input: &UpdateBotInput) -> Result<
     if yaml_scalar(&updated, &["description_auto"]).is_some() {
         updated = upsert_yaml_scalar(&updated, &["description_auto"], "false");
     }
-    if updated != existing {
-        write_file_atomically(&profile_path, &updated)?;
-    }
-
-    if let Some(model) = &clean_model {
-        let cfg_path = target_dir.join("config.yaml");
-        let existing = read_text(&cfg_path).unwrap_or_default();
-        let updated = upsert_yaml_scalar(&existing, &["model", "default"], model);
-        if updated != existing {
-            write_file_atomically(&cfg_path, &updated)?;
+    let cfg_path = target_dir.join("config.yaml");
+    let original = yaml_for_edit(&cfg_path)?;
+    let mut config = original.clone();
+    for (key, field) in [("default", &input.model), ("provider", &input.provider), ("reasoning_effort", &input.reasoning_effort)] {
+        let Some(value) = field else { continue; };
+        // 旧客户端在只编辑人格时也可能发 model: null。
+        if key == "default" && value.as_deref().unwrap_or_default().trim().is_empty()
+            && input.provider.is_none() && input.reasoning_effort.is_none() {
+            continue;
+        }
+        check_model_section(&original, false)?;
+        check_model_section(&existing, true)?;
+        let path = ["model", key];
+        let target = value.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(value) = target {
+            config = upsert_yaml_scalar(&config, &path, value);
+        } else {
+            config = remove_yaml_leaf(&config, &path);
+            updated = remove_yaml_leaf(&updated, &path);
+            updated = remove_yaml_leaf(&updated, &[if key == "default" { "model" } else { key }]);
+        }
+        if yaml_scalar(&config, &path).as_deref() != target {
+            return Err("分身 model 配置不是普通键值写法，未修改文件".into());
         }
     }
+    if config != original { write_file_atomically(&cfg_path, &config)?; }
+    if updated != existing { write_file_atomically(&profile_path, &updated)?; }
 
     let soul_body = match soul.is_empty() {
         true => default_soul_template(&id, &clean_name, &clean_desc),
@@ -1034,15 +1142,7 @@ pub fn write_bot_files_in(hermes_home: &Path, input: &UpdateBotInput) -> Result<
     fs::write(target_dir.join("SOUL.md"), &soul_body)
         .map_err(|e| format!("写入 SOUL.md 失败: {e}"))?;
 
-    Ok(BotSummary {
-        id,
-        name: clean_name,
-        description: clean_desc,
-        model: clean_model.or_else(|| bot_model_in(&read_text(&target_dir.join("config.yaml")).unwrap_or_default(), "")),
-        is_default: false,
-        has_soul: true,
-        busy: false,
-    })
+    Ok(named_bot(&target_dir, &id))
 }
 
 /// 新建专家分身。
@@ -1081,7 +1181,10 @@ pub async fn create_local_bot_in(
         fs::create_dir_all(&target_dir).map_err(|e| format!("创建分身目录失败: {e}"))?;
     }
 
-    write_bot_files_in(hermes_home, &update_input(&id, &input.name, &input.description, input.model.as_deref(), &input.soul))
+    write_bot_files_in(hermes_home, &UpdateBotInput {
+        id, name: input.name, description: input.description, soul: input.soul,
+        model: Some(input.model), provider: input.provider, reasoning_effort: Some(input.reasoning_effort),
+    })
 }
 
 pub async fn create_local_bot(
@@ -1168,6 +1271,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "node-gateway-key".to_string(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: ssh_tunnel.map(str::to_string),
@@ -1180,7 +1284,7 @@ mod tests {
             id: id.to_string(),
             name: name.to_string(),
             description: description.to_string(),
-            model: model.map(str::to_string),
+            model: model.map(str::to_string), provider: None, reasoning_effort: None,
             soul: soul.to_string(),
         }
     }
@@ -1511,6 +1615,58 @@ mod tests {
     }
 
     #[test]
+    fn ac_c08_clear_binding_preserves_neighbors_comments_and_legacy_edits() {
+        let dir = TempDir::new("binding");
+        let home = dir.home();
+        let bot = home.join("profiles/coder");
+        let cfg = bot.join("config.yaml");
+        let profile = bot.join("profile.yaml");
+        write(&profile, "model: old # profile note\nprovider: legacy\nreasoning_effort: low\nother: keep\n");
+        write(&cfg, "model: # model notes\n  default: old # inline\n  provider: old\n  reasoning_effort: low\n  base_url: keep\n  # keep\nagent:\n  reasoning_effort: high\n");
+        let save = |fields: serde_json::Value| {
+            let mut payload = serde_json::json!({"id":"coder", "name":"Coder","description":"desc","soul":"body"});
+            payload.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            write_bot_files_in(&home, &serde_json::from_value(payload).unwrap()).unwrap()
+        };
+        let bound = save(serde_json::json!({"model":"same","provider":"b","reasoningEffort":"medium"}));
+        assert_eq!(bound.provider.as_deref(), Some("b"));
+        assert_eq!(bound.reasoning_effort.as_deref(), Some("medium"));
+        assert_eq!(save(serde_json::json!({})), bound);
+        assert_eq!(save(serde_json::json!({"model":null})), bound);
+        assert_eq!(save(serde_json::json!({"model":""})), bound);
+        let cleared = save(serde_json::json!({"model":null,"provider":null,"reasoningEffort":null}));
+        assert_eq!(scan_local_bots_in(&home, "base")[1], cleared);
+        assert_eq!((cleared.model, cleared.provider, cleared.reasoning_effort), (None,None,None));
+        assert_eq!(fs::read_to_string(cfg).unwrap(),
+            "model: # model notes\n  # inline\n  base_url: keep\n  # keep\nagent:\n  reasoning_effort: high\n");
+        assert!(fs::read_to_string(profile).unwrap().starts_with("# profile note\nother: keep\n"));
+        let folded = "model:\n  default: >-\n    long\n    old\n  timeout: 1\n";
+        assert_eq!(remove_yaml_leaf(folded, &["model","default"]), "model:\n  timeout: 1\n");
+    }
+
+    #[test]
+    fn clear_nested_profile_preserves_siblings_and_refuses_opaque_maps() {
+        let dir = TempDir::new("nested-binding");
+        let home = dir.home();
+        let bot = home.join("profiles/coder");
+        let cfg = bot.join("config.yaml");
+        let profile = bot.join("profile.yaml");
+        let clear = serde_json::from_value(serde_json::json!({
+            "id":"coder","name":"Coder","description":"desc","soul":"body",
+            "model":null,"provider":null,"reasoningEffort":null
+        })).unwrap();
+        write(&profile, "model: # defaults\n  'default': old\n  provider: b\n  timeout: 25\n");
+        write(&cfg, "model: {default: a, timeout: 5}\n");
+        assert!(write_bot_files_in(&home, &clear).is_err());
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "model: {default: a, timeout: 5}\n");
+        assert!(!bot.join("SOUL.md").exists());
+        write(&cfg, "model: {}\n");
+        let bot = write_bot_files_in(&home, &clear).unwrap();
+        assert_eq!((bot.model, bot.provider, bot.reasoning_effort), (None, None, None));
+        assert!(fs::read_to_string(profile).unwrap().starts_with("model: # defaults\n  timeout: 25\n"));
+    }
+
+    #[test]
     fn writing_a_bot_preserves_official_metadata_and_sets_model() {
         let dir = TempDir::new("write");
         let home = dir.home();
@@ -1548,7 +1704,7 @@ mod tests {
             serde_json::to_value(&summary).unwrap(),
             serde_json::json!({
                 "id": "coder", "name": "Rust 架构师", "description": "负责并发安全审计",
-                "model": "gpt-6.3-astra", "isDefault": false, "hasSoul": true, "busy": false,
+                "model": "gpt-6.3-astra", "provider": "custom:zhipu-id", "isDefault": false, "hasSoul": true, "busy": false,
             })
         );
         // 扫描读回来的就是刚写进去的

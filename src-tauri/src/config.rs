@@ -20,6 +20,12 @@ pub struct ProfileConfig {
     pub bot_keys: BTreeMap<String, String>,
     #[serde(default = "default_model")]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_models: Vec<String>,
     #[serde(default)]
     pub ssh_tunnel: Option<String>,
     /// 引擎策略：auto、gateway、api，或锁定 HTTP 端点的 runs、responses。
@@ -51,6 +57,10 @@ pub struct ProfilePublic {
     pub name: String,
     pub base_url: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub has_ssh_tunnel: bool,
 }
 
@@ -81,6 +91,8 @@ impl ProfileConfig {
             name: self.name.clone(),
             base_url: self.base_url.clone(),
             model: self.model.clone(),
+            provider: self.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+            reasoning_effort: self.reasoning_effort.as_ref().map(|s| s.trim().to_ascii_lowercase()),
             has_ssh_tunnel: self
                 .ssh_tunnel
                 .as_ref()
@@ -120,6 +132,7 @@ fn default_config() -> AppConfig {
             name: "Local Hermes".to_string(),
             base_url: "http://127.0.0.1:8642".to_string(),
             api_key: "change-me-local-dev".to_string(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
             model: default_model(),
             ssh_tunnel: None,
@@ -348,6 +361,7 @@ mod tests {
                     name: "Local Hermes".to_string(),
                     base_url: "http://127.0.0.1:8642".to_string(),
                     api_key: "sk-local-secret".to_string(),
+                    provider: None, reasoning_effort: None, reasoning_models: vec![],
                     bot_keys: Default::default(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: None,
@@ -358,6 +372,7 @@ mod tests {
                     name: "Remote Workstation".to_string(),
                     base_url: "http://127.0.0.1:18642".to_string(),
                     api_key: "sk-remote-secret".to_string(),
+                    provider: None, reasoning_effort: None, reasoning_models: vec![],
                     bot_keys: Default::default(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: Some("ssh -N -L 18642:127.0.0.1:8642 user@remote-host".to_string()),
@@ -608,6 +623,20 @@ mod tests {
     }
 
     #[test]
+    fn compute_defaults_survive_toml_roundtrip_and_whitelist_stays_local() {
+        let mut node = sample_config().profiles.remove(0);
+        node.provider = Some("a".into());
+        node.reasoning_effort = Some("high".into());
+        node.reasoning_models = vec!["custom*".into()];
+        let restored: ProfileConfig = toml::from_str(&toml::to_string(&node).unwrap()).unwrap();
+        assert_eq!(restored, node);
+        let public = serde_json::to_value(restored.to_public()).unwrap();
+        assert_eq!(public["provider"], "a");
+        assert_eq!(public["reasoningEffort"], "high");
+        assert!(public.get("reasoningModels").is_none());
+    }
+
+    #[test]
     fn public_profile_and_bootstrap_state_match_frontend_types() {
         let cfg = sample_config();
         let public: Vec<ProfilePublic> = cfg.profiles.iter().map(|p| p.to_public()).collect();
@@ -681,6 +710,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "sk-test".to_string(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,

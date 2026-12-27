@@ -65,6 +65,71 @@ export function historyRows(
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+// 限定到同一条普通提问和下一条普通提问之间。Hermes 可能把一轮写成
+// assistant / steer / assistant，也可能写为一条完整回复和若干独立插话。
+function mergeSplitTurn(local: ChatMessage[], remote: ChatMessage[], index: number) {
+  const answer = local[index];
+  const question = local[index - 1];
+  if (!answer?.additions?.length) return;
+  let start = 0;
+  if (question?.role === "user" && !question.steer) {
+    const sameQuestion = (m: ChatMessage) => m.role === "user" && !m.steer && m.content.trim() === question.content.trim();
+    const candidates = remote.flatMap((m, i) => sameQuestion(m) ? [i] : []);
+    const ordinal = local.slice(0, index).filter(sameQuestion).length;
+    if (ordinal > candidates.length) return;
+    start = candidates[ordinal - 1] + 1;
+  } else if (index !== 0 || remote[0]?.role !== "assistant") return;
+  const remaining = answer.additions.filter(a => a.status !== "undelivered");
+  const parts: string[] = [];
+  let end = start;
+  let afterSteer = -1;
+  for (; end < remote.length; end++) {
+    const row = remote[end];
+    if (row.role === "assistant") {
+      parts.push(row.content);
+      continue;
+    }
+    if (!row.steer) break;
+    const match = remaining.findIndex(a => a.text.trim() === row.content.trim());
+    // 来自别处的独立插话及其回复仍是独立行，交给尾部逐条合并。
+    if (match < 0) break;
+    remaining.splice(match, 1);
+    if (afterSteer < 0) afterSteer = end + 1;
+  }
+  if (!parts.length) return;
+  const body = answer.content;
+  // 部分历史在插话后给出包含首段的完整快照，不能再次拼接首段。
+  const last = parts[parts.length - 1];
+  const cumulative = parts.length > 1 && parts[0] && last.length > parts[0].length &&
+    parts.slice(0, -1).every(part => last.startsWith(part)) && (last.startsWith(body) || body.startsWith(last));
+  const variants = cumulative ? [last] : ["", "\n", "\n\n"].map(separator => parts.join(separator));
+  const complete = variants.find(s => s.startsWith(body));
+  const covered = variants.some(s => body.startsWith(s) || body.trim() === s.trim());
+  // 远端快照较旧时不截短本地回复。不同版本的正文不能套用旧位置。
+  let merged = answer;
+  const partsAfterMismatch: ChatMessage[] = [];
+  if (complete && complete.length > body.length) merged = { ...answer, content: complete };
+  else if (!covered) {
+    merged = { ...answer, additions: answer.additions.map(a => ({ ...a, anchor: undefined })) };
+    // 首段已经失配，仍保留服务端明确标在插话后的独立回复。
+    if (afterSteer >= 0 && afterSteer < end && !body.endsWith(last)) {
+      for (let i = afterSteer; i < end; i++) {
+        if (!remote[i].steer) partsAfterMismatch.push(remote[i]);
+      }
+    }
+  }
+  const localTail = local.slice(index + 1);
+  const tail = [...partsAfterMismatch, ...remote.slice(end)];
+  let matched = 0;
+  while (matched < localTail.length && matched < tail.length) {
+    const a = localTail[matched], b = tail[matched];
+    if (a.role !== b.role || Boolean(a.steer) !== Boolean(b.steer) || a.content !== b.content) break;
+    matched++;
+  }
+  if (merged === answer && matched === tail.length) return local;
+  return [...local.slice(0, index), merged, ...localTail, ...tail.slice(matched)];
+}
+
 /** 只在本地已确认的对话尾部找到对应位置时补入远端增量。保留本地附件、轨迹及失败记录。 */
 export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem[], appendOnly = false): ChatMessage[] {
   const seenSteers = new Set<string>();
@@ -81,11 +146,14 @@ export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem
   if (local.some(m => m.status === "streaming")) return local;
   const matches = (a: ChatMessage, b: ChatMessage) =>
     a.role === b.role && Boolean(a.steer) === Boolean(b.steer) && a.content.trim() === b.content.trim();
-  if (local.every(m => m.id.startsWith("rm_"))) {
+  if (local.every(m => m.id.startsWith("rm_") && !m.additions?.length)) {
     if (!appendOnly) return remote;
     if (remote.length <= local.length || !local.every((m, i) => matches(m, remote[i]))) return local;
     return [...local, ...remote.slice(local.length)];
   }
+  const lastAssistant = local.reduce((i, m, idx) => m.role === "assistant" && (m.content || m.additions?.length) ? idx : i, -1);
+  const split = mergeSplitTurn(local, remote, lastAssistant);
+  if (split) return split;
   let anchor = local.length - 1;
   while (anchor >= 0 && !(local[anchor].role === "assistant" && local[anchor].status === "done" && local[anchor].content.trim())) anchor--;
   if (anchor < 0) return local.length ? local : remote;
@@ -144,6 +212,6 @@ export function applySessionDetail(thread: ChatThread, result: LoadedSessionDeta
     recoveredApprovals: detail.approvals ?? [],
     readOnly: native ? Boolean(detail.readOnly || thread.archived)
       : thread.readOnly || knownReadOnly(thread.source, thread.archived),
-    lastResponseId: native || messages.length > thread.messages.length ? null : thread.lastResponseId,
+    lastResponseId: native || messages !== thread.messages ? null : thread.lastResponseId,
   };
 }

@@ -3,7 +3,7 @@ use crate::bots::{self, BotsWorkspaceState};
 use crate::config::ProfileConfig;
 use crate::hermes::{self, ApiFailure, NodeCapabilities, SendMessagePayload, StreamEvent};
 use crate::management::{
-    self, CronJobItem, EffortOptions, SessionPage, SessionsPageResult, WorkspaceCatalog,
+    self, CronJobItem, SessionPage, SessionsPageResult, WorkspaceCatalog,
 };
 use crate::native_gateway::{
     ConnectError, GatewayPool, LoadedSessionDetail, NativeGatewayTransport,
@@ -333,17 +333,6 @@ impl BackendTransport {
         }
     }
 
-    pub async fn efforts(
-        &self,
-        model: Option<&str>,
-        provider: Option<&str>,
-    ) -> Result<EffortOptions, String> {
-        match self {
-            Self::Gateway(g) => g.efforts(model, provider).await,
-            Self::Api(a) => management::fetch_efforts(&a.client, &a.profile, model, provider).await,
-        }
-    }
-
     pub async fn sessions(
         &self,
         limit: u32,
@@ -516,6 +505,7 @@ mod tests {
             name: "One".into(),
             base_url: "http://127.0.0.1:8642".into(),
             api_key: "node-test".into(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: [("coder".into(), "bot-test".into())].into(),
             model: "test".into(),
             ssh_tunnel: None,

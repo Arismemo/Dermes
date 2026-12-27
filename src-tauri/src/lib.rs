@@ -109,18 +109,6 @@ async fn fetch_workspace_catalog(
 }
 
 #[tauri::command]
-async fn reasoning_options(
-    profile_id: String,
-    bot_id: String,
-    model: Option<String>,
-    provider: Option<String>,
-    state: State<'_, Arc<AppState>>,
-) -> Result<management::EffortOptions, String> {
-    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
-    route.efforts(model.as_deref(), provider.as_deref()).await
-}
-
-#[tauri::command]
 async fn fetch_sessions_page(
     profile_id: String,
     bot_id: Option<String>,
@@ -733,6 +721,7 @@ mod tests {
                 name: "Remote Workstation".to_string(),
                 base_url: base_url.to_string(),
                 api_key: "test-key".to_string(),
+                provider: None, reasoning_effort: None, reasoning_models: vec![],
                 bot_keys: Default::default(),
                 model: "hermes-agent".to_string(),
                 ssh_tunnel,
@@ -862,6 +851,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: "http://127.0.0.1:8642".to_string(),
             api_key: "test-key".to_string(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
@@ -914,7 +904,31 @@ fn new_http_client() -> reqwest::Client {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Tauri 的 Window 菜单首项是 muda 的 Cmd+M Minimize，会在 WebView 之前消费事件。
+    // 只替换本应用的该菜单项，保留鼠标最小化以及系统其它菜单和快捷键。
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(|app| {
+        use tauri::menu::{Menu, MenuItem, WINDOW_SUBMENU_ID};
+        let menu = Menu::default(app)?;
+        if let Some(item) = menu.get(WINDOW_SUBMENU_ID) {
+            if let Some(window) = item.as_submenu() {
+                window.remove_at(0)?;
+                window.insert(&MenuItem::with_id(app, "dermes-compute", "算力透镜", true, Some("Cmd+M"))?, 0)?;
+                window.insert(&MenuItem::with_id(app, "dermes-minimize", "Minimize", true, None::<&str>)?, 1)?;
+            }
+        }
+        Ok(menu)
+    }).on_menu_event(|app, event| {
+        if let Some(window) = app.get_webview_window("main") {
+            if event.id() == "dermes-minimize" {
+                let _ = window.minimize();
+            } else if event.id() == "dermes-compute" {
+                let _ = window.eval("window.dispatchEvent(new Event('dermes-compute'))");
+            }
+        }
+    });
+    builder
         .manage(Arc::new(AppState {
             // 启动时留空，首次用到配置时再从磁盘读
             config: Mutex::new(AppConfig {
@@ -937,7 +951,6 @@ pub fn run() {
             steer_stream,
             respond_approval,
             fetch_workspace_catalog,
-            reasoning_options,
             list_bot_sessions,
             fetch_sessions_page,
             create_bot_session,

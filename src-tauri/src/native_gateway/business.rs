@@ -4,7 +4,7 @@ use super::{turn::Approval, NativeGatewayTransport, RpcError, CLOSED, IDENTITY};
 use crate::bots::{self, BotSummary, BotsWorkspaceState};
 use crate::hermes::{ApiFailure, SendMessagePayload};
 use crate::management::{
-    self, EffortOptions, RemoteMessageItem, SessionsPageResult, WorkspaceCatalog,
+    self, RemoteMessageItem, SessionsPageResult, WorkspaceCatalog,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -322,6 +322,11 @@ impl NativeGatewayTransport {
             if let Ok(sid) = required(&row["canonical_session"], "id") {
                 canonical_sessions.insert(id.clone(), sid.into());
             }
+            let local = self.local_home.as_ref().filter(|_| !is_default).and_then(|home| {
+                let (_, dir) = super::local_target(home, &id).ok()?;
+                Some(bots::named_bot(std::path::Path::new(&dir), &id))
+            });
+            let binding = |key: &str| required(row, key).ok().map(str::to_owned);
             bots.push(BotSummary {
                 name: if is_default {
                     "Hermes".into()
@@ -334,7 +339,9 @@ impl NativeGatewayTransport {
                 description: required(row, "description")
                     .map(str::to_string)
                     .unwrap_or_else(|_| bots::description_in("", &soul)),
-                model: required(row, "model").ok().map(str::to_string),
+                model: local.as_ref().map_or_else(|| binding("model"), |b| b.model.clone()),
+                provider: local.as_ref().map_or_else(|| binding("provider"), |b| b.provider.clone()),
+                reasoning_effort: local.as_ref().map_or_else(|| binding("reasoning_effort"), |b| b.reasoning_effort.clone()),
                 is_default,
                 has_soul: !soul.trim().is_empty(),
                 busy: row["busy"] == true
@@ -355,40 +362,11 @@ impl NativeGatewayTransport {
 
     pub(crate) async fn catalog(&self, include_sessions: bool) -> Result<WorkspaceCatalog, String> {
         let options = self.rpc("model.options", json!({})).await?;
-        let mut models = management::parse_models(&options);
-        for model in &mut models {
-            let effort = management::effort_options(&options, &model.id, model.provider.as_deref());
-            model.supports_reasoning = options["providers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|p| p["slug"] == effort.provider)
-                .and_then(|p| p["capabilities"][&model.id]["reasoning"].as_bool());
-            model.reasoning_efforts = Some(effort.levels);
+        let mut catalog = management::model_catalog(&options, &self.reasoning_models);
+        if include_sessions {
+            catalog.remote_sessions = self.sessions(50, 0, None).await?.sessions;
         }
-        let remote_sessions = if include_sessions {
-            self.sessions(50, 0, None).await?.sessions
-        } else {
-            vec![]
-        };
-        Ok(WorkspaceCatalog {
-            models,
-            remote_sessions,
-            ..Default::default()
-        })
-    }
-
-    pub(crate) async fn efforts(
-        &self,
-        model: Option<&str>,
-        provider: Option<&str>,
-    ) -> Result<EffortOptions, String> {
-        let options = self.rpc("model.options", json!({})).await?;
-        let selected = model
-            .filter(|s| *s != "hermes-agent")
-            .or(options["model"].as_str())
-            .ok_or("无法识别当前模型")?;
-        Ok(management::effort_options(&options, selected, provider))
+        Ok(catalog)
     }
 
     async fn transcript(&self, session: &str) -> Result<Vec<RemoteMessageItem>, String> {

@@ -17,8 +17,8 @@ const MANAGEMENT_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSIONS_LIMIT: u32 = 30;
 /// 没有标题的会话用首条消息预览代替，最多取这么多字
 const TITLE_PREVIEW_CHARS: usize = 36;
-/// 模型目录最多返回这么多项，命令面板本来也只展示前 25 个
-const MAX_MODEL_OPTIONS: usize = 60;
+/// 目录在复合键去重后限量，展示上限由前端在过滤后执行
+const MAX_MODEL_OPTIONS: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +69,10 @@ pub struct RemoteMessageItem {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceCatalog {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_provider: Option<String>,
     pub skills: Vec<SkillSummary>,
     pub models: Vec<ModelOption>,
     pub remote_sessions: Vec<RemoteSessionSummary>,
@@ -150,53 +154,95 @@ fn parse_skills(value: &Value) -> Vec<SkillSummary> {
         .unwrap_or_default()
 }
 
-/// 模型目录有两种形态：平铺的 `{"data": [{"id": ...}]}`（`/v1/models`），
-/// 和 `/api/model/options` 按提供商分组的 `{"providers": [{"slug": ..., "models": [...]}]}`。
-pub(crate) fn parse_models(value: &Value) -> Vec<ModelOption> {
-    let mut options = Vec::new();
-    if let Some(items) = extract_array(value, &["models", "options", "data"]) {
-        for item in items {
-            let id = match item {
-                Value::String(text) => text.clone(),
-                Value::Object(_) => first_str(item, &["id", "model"]).unwrap_or_default().to_string(),
-                _ => String::new(),
-            };
-            if id.is_empty() {
-                continue;
+fn matches_reasoning_whitelist(id: &str, patterns: &[String]) -> bool {
+    let id = id.to_ascii_lowercase();
+    patterns.iter().any(|pattern| {
+        let pattern = pattern.trim().to_ascii_lowercase();
+        pattern.strip_suffix('*').map_or(id == pattern, |prefix| id.starts_with(prefix))
+    })
+}
+
+// Hermes 的能力表按提供商分组。OpenAI 兼容目录则把元数据放在条目上。
+// 明确否定优先于白名单，显式档位只取两种协议可接受的词表。
+fn reasoning(item: &Value, caps: &Value, id: &str, whitelist: &[String]) -> Vec<String> {
+    let mut supported = false;
+    let mut declared = std::collections::HashSet::new();
+    let mut can_disable = None;
+    let mut persistent = false;
+    for meta in [caps, item, &item["capabilities"]] {
+        for flag in [&meta["reasoning"], &meta["supports_reasoning"], &meta["supportsReasoning"],
+            &meta["reasoning"]["supported"], &meta["reasoning"]["enabled"]] {
+            match flag.as_bool() {
+                Some(false) => return vec![],
+                Some(true) => supported = true,
+                _ => (),
             }
-            options.push(ModelOption {
-                supports_reasoning: None, reasoning_efforts: None,
-                label: first_str(item, &["name", "label"]).unwrap_or(&id).to_string(),
-                provider: non_empty(&item["provider"]).map(str::to_string),
-                id,
-            });
         }
-    } else if let Some(providers) = extract_array(value, &["providers"]) {
-        for provider in providers {
-            let slug = first_str(provider, &["slug", "id", "name"]).unwrap_or_default().to_string();
-            for model in provider["models"].as_array().map(Vec::as_slice).unwrap_or_default() {
-                let id = match model {
-                    Value::String(text) => text.clone(),
-                    Value::Object(_) => first_str(model, &["id", "model"]).unwrap_or_default().to_string(),
-                    _ => String::new(),
-                };
-                if id.is_empty() {
-                    continue;
-                }
-                options.push(ModelOption {
-                supports_reasoning: None, reasoning_efforts: None,
-                    label: first_str(model, &["name", "label"]).unwrap_or(&id).to_string(),
-                    provider: (!slug.is_empty()).then(|| slug.clone()),
-                    id,
-                });
+        if let Some(params) = meta["supported_parameters"].as_array() {
+            if !params.iter().any(|p| matches!(p.as_str(), Some("reasoning" | "reasoning_effort" | "include_reasoning"))) {
+                return vec![];
             }
+            supported = true;
+        }
+        for levels in [&meta["reasoning_efforts"], &meta["reasoningEfforts"], &meta["efforts"],
+            &meta["reasoning"]["efforts"], &meta["reasoning"]["levels"]] {
+            for value in levels.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                declared.insert(value.trim().to_ascii_lowercase());
+            }
+        }
+        can_disable = meta["can_disable_reasoning"].as_bool().or(can_disable);
+        persistent |= meta["persistent_reasoning"] == true;
+    }
+    if declared.is_empty() && (supported || matches_reasoning_whitelist(id, whitelist)) {
+        declared.extend(["low", "medium", "high"].map(str::to_string));
+    }
+    if persistent { declared.insert("persistent".into()); }
+    if let Some(can) = can_disable {
+        if can && !declared.is_empty() { declared.insert("none".into()); } else { declared.remove("none"); }
+    }
+    ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+        .into_iter().filter(|s| declared.contains(*s)).map(str::to_owned).collect()
+}
+
+pub(crate) fn model_catalog(value: &Value, whitelist: &[String]) -> WorkspaceCatalog {
+    let mut models = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |item: &Value, provider: Option<&str>, caps: &Value| {
+        let Some(id) = non_empty(item).or_else(|| first_str(item, &["id", "model"]))
+            .map(str::trim).filter(|s| !s.is_empty()) else { return; };
+        let provider = provider.or_else(|| non_empty(&item["provider"])).map(str::trim).filter(|s| !s.is_empty());
+        if models.len() >= MAX_MODEL_OPTIONS || !seen.insert((provider.unwrap_or("").to_ascii_lowercase(), id.to_owned())) {
+            return;
+        }
+        let levels = reasoning(item, &caps[id], id, whitelist);
+        models.push(ModelOption {
+            id: id.into(),
+            label: first_str(item, &["name", "label"]).unwrap_or(id).into(),
+            provider: provider.map(str::to_owned),
+            supports_reasoning: Some(!levels.is_empty()),
+            reasoning_efforts: (!levels.is_empty()).then_some(levels),
+        });
+    };
+    for row in value["providers"].as_array().into_iter().flatten() {
+        let provider = first_str(row, &["slug", "id", "name"]);
+        for item in row["models"].as_array().into_iter().flatten() {
+            add(item, provider, &row["capabilities"]);
         }
     }
-    // 先去重再截断，避免同一提供商的重复条目挤掉后面的真实别名。
-    let mut seen = std::collections::HashSet::new();
-    options.retain(|m| seen.insert((m.provider.clone(), m.id.clone())));
-    options.truncate(MAX_MODEL_OPTIONS);
-    options
+    if let Some(items) = extract_array(value, &["models", "options", "data"]) {
+        for item in items { add(item, None, &Value::Null); }
+    }
+    WorkspaceCatalog {
+        models,
+        runtime_model: non_empty(&value["model"]).map(str::to_owned),
+        runtime_provider: non_empty(&value["provider"]).map(str::to_owned),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+fn parse_models(value: &Value) -> Vec<ModelOption> {
+    model_catalog(value, &[]).models
 }
 
 /// 服务端会话列表里混着不是"人在聊"的会话：工具自动起的、一次性的命令行调用、评测跑出来的。
@@ -405,66 +451,15 @@ async fn fetch_skills(client: &Client, profile: &ProfileConfig) -> Vec<SkillSumm
         .unwrap_or_default()
 }
 
-async fn fetch_models(client: &Client, profile: &ProfileConfig) -> Vec<ModelOption> {
-    // 模型选择器的完整目录；老版本没有这个端点，退回 /v1/models
-    match get_json(client, profile, "/api/model/options").await {
-        Some(value) => parse_models(&value),
-        None => get_json(client, profile, "/v1/models")
-            .await
-            .map(|value| parse_models(&value))
-            .unwrap_or_default(),
-    }
-}
-
-#[derive(Serialize, Debug)]
-pub struct EffortOptions {
-    pub model: String,
-    pub provider: String,
-    pub levels: Vec<String>,
-}
-
-// reasoning=true 只是通用能力，不能由此推断档位。仅接受明确声明，并与 API 词表取交集。
-pub(crate) fn effort_options(value: &Value, model: &str, selected_provider: Option<&str>) -> EffortOptions {
-    let provider = value["provider"].as_str().unwrap_or("");
-    let mut rows = value["providers"].as_array().into_iter().flatten()
-        .filter(|row| row["capabilities"][model].is_object())
-        .filter(|row| match selected_provider {
-            Some(p) => row["slug"] == p,
-            None => value["model"] != model || provider.is_empty() || row["slug"] == provider,
-        });
-    let row = rows.next().unwrap_or(&Value::Null);
-    let caps = &row["capabilities"][model];
-    let mut levels = vec![];
-    // Hermes 1.1.1 agent/reasoning_effort.py 的 Codex 路由约束。
-    // 只能排除不适用档位，不能按型号猜测目录未声明的档位。
-    let codex = row["slug"] == "openai-codex" && caps["reasoning"] == true;
-    let no_disable = matches!(model, "gpt-6-astra" | "gpt-6-astra-900k" | "gpt-6.2-astra" |
-        "gpt-6.2-sol" | "gpt-6.3-astra" | "gpt-6.1-sol");
-    if rows.next().is_none() && caps["reasoning"] != false {
-        for level in ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] {
-            let declared = caps["reasoning_efforts"].as_array().is_some_and(|items| items.iter().any(|v| v == level));
-            if (declared || (level == "persistent" && caps["persistent_reasoning"] == true)
-                || (level == "none" && caps["can_disable_reasoning"] == true))
-                && !(level == "none" && (caps["can_disable_reasoning"] == false || (codex && no_disable)))
-                && !(codex && level == "minimal") {
-                levels.push(level.to_owned());
-            }
+async fn fetch_models(client: &Client, profile: &ProfileConfig) -> WorkspaceCatalog {
+    let value = get_json(client, profile, "/api/model/options").await.unwrap_or_default();
+    let mut catalog = model_catalog(&value, &profile.reasoning_models);
+    if catalog.models.is_empty() {
+        if let Some(flat) = get_json(client, profile, "/v1/models").await {
+            catalog.models = model_catalog(&flat, &profile.reasoning_models).models;
         }
     }
-    EffortOptions { model: model.into(), provider: row["slug"].as_str().unwrap_or("").into(), levels }
-}
-
-pub async fn fetch_efforts(client: &Client, profile: &ProfileConfig, model: Option<&str>, provider: Option<&str>) -> Result<EffortOptions, String> {
-    let capabilities = session_json(profile, request(client, profile, Method::GET, "/v1/capabilities", None).await?).await?;
-    if capabilities["features"]["model_options"] != true {
-        return Err("节点未声明思考强度设置能力".into());
-    }
-    let options = session_json(profile, request(client, profile, Method::GET, "/api/model/options", None).await?).await?;
-    let selected = model.unwrap_or(&profile.model);
-    let actual = if provider.is_none() && (selected == "hermes-agent" || capabilities["model"] == selected) {
-        non_empty(&options["model"]).ok_or("无法识别当前模型")?
-    } else { selected };
-    Ok(effort_options(&options, actual, provider))
+    catalog
 }
 
 async fn fetch_sessions(client: &Client, profile: &ProfileConfig) -> Vec<RemoteSessionSummary> {
@@ -483,8 +478,8 @@ pub async fn fetch_catalog(client: &Client, profile: &ProfileConfig, include_ses
     );
     WorkspaceCatalog {
         skills,
-        models,
         remote_sessions,
+        ..models
     }
 }
 
@@ -839,6 +834,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "test-key".to_string(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
@@ -978,20 +974,25 @@ mod tests {
     }
 
     #[test]
-    fn only_declared_reasoning_efforts_are_offered() {
-        let options = json!({"model":"m","provider":"a","providers":[
-            {"slug":"a","capabilities":{"m":{"reasoning_efforts":["none","low","high","other"],"can_disable_reasoning":false},
-            "n":{"reasoning":true},"x":{"reasoning":false,"reasoning_efforts":["high"]}}},
-            {"slug":"b","capabilities":{"m":{"reasoning_efforts":["max"]}}}]});
-        let codex = json!({"providers":[{"slug":"openai-codex","capabilities":{
-            "gpt-6-luna":{"reasoning":true},
-            "gpt-6.3-astra":{"reasoning":true,"reasoning_efforts":["none","minimal","high"]}}}]});
-        assert!(effort_options(&codex,"gpt-6-luna", None).levels.is_empty());
-        assert_eq!(effort_options(&codex,"gpt-6.3-astra", None).levels, ["high"]);
-        assert_eq!(effort_options(&options,"m", None).levels, ["low", "high"]);
-        assert_eq!(effort_options(&options,"m", Some("b")).levels, ["max"]);
-        assert!(effort_options(&options,"m", Some("missing")).levels.is_empty());
-        for name in ["n","x","missing"] { assert!(effort_options(&options,name, None).levels.is_empty()); }
+    fn catalog_uses_provider_metadata_and_explicit_whitelist_only() {
+        let value = json!({"model":"same","provider":"a","providers":[
+            {"slug":"a","models":["same","other","gpt-6.3-astra"],"capabilities":{
+                "same":{"reasoning":true,"reasoning_efforts":["high","low","other","none"],"can_disable_reasoning":false},
+                "other":{"reasoning":true}}},
+            {"slug":"b","models":["same"],"capabilities":{"same":{"reasoning":false}}}]});
+        let catalog = model_catalog(&value, &["same".into()]);
+        assert_eq!(catalog.models.len(), 4);
+        assert_eq!(catalog.models[0].reasoning_efforts.as_ref().unwrap(), &["low", "high"]);
+        assert_eq!(catalog.models[1].reasoning_efforts.as_ref().unwrap(), &["low", "medium", "high"]);
+        assert_eq!(catalog.models[2].supports_reasoning, Some(false));
+        assert_eq!(catalog.models[3].supports_reasoning, Some(false));
+        let flat = json!({"data":["gpt-6.3-astra",{"id":"m","supported_parameters":["reasoning"]},
+            {"id":"x","reasoning":{"levels":["xhigh"]}},{"id":"M","supports_reasoning":false}]});
+        let rows = model_catalog(&flat, &["GPT-6*".into(),"M".into()]).models;
+        assert_eq!(rows[0].reasoning_efforts.as_ref().unwrap(), &["low","medium","high"]);
+        assert_eq!(rows[1].supports_reasoning, Some(true));
+        assert_eq!(rows[2].reasoning_efforts.as_ref().unwrap(), &["xhigh"]);
+        assert_eq!(rows[3].supports_reasoning, Some(false));
     }
 
     #[test]
@@ -1009,10 +1010,10 @@ mod tests {
         assert_eq!(
             parse_models(&real),
             vec![
-                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "gpt-6.3-astra".into(), label: "GPT 6.3 Astra".into(), provider: Some("openai-codex".into()) },
-                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "gpt-6.3-astra-900k".into(), label: "gpt-6.3-astra-900k".into(), provider: Some("openai-codex".into()) },
-                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) },
-                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "glm-5-turbo".into(), label: "GLM 5 Turbo".into(), provider: Some("zai".into()) },
+                ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "gpt-6.3-astra".into(), label: "GPT 6.3 Astra".into(), provider: Some("openai-codex".into()) },
+                ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "gpt-6.3-astra-900k".into(), label: "gpt-6.3-astra-900k".into(), provider: Some("openai-codex".into()) },
+                ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) },
+                ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "glm-5-turbo".into(), label: "GLM 5 Turbo".into(), provider: Some("zai".into()) },
             ]
         );
 
@@ -1024,8 +1025,8 @@ mod tests {
         assert_eq!(
             parse_models(&flat),
             vec![
-                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "hermes-agent".into(), label: "hermes-agent".into(), provider: None },
-                ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "alias".into(), label: "alias".into(), provider: Some("custom".into()) },
+                ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "hermes-agent".into(), label: "hermes-agent".into(), provider: None },
+                ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "alias".into(), label: "alias".into(), provider: Some("custom".into()) },
             ]
         );
         // 裸数组里直接是字符串；没有 id 的条目丢掉
@@ -1036,7 +1037,10 @@ mod tests {
             {"slug":"q","models":["m"]}]});
         assert_eq!(parse_models(&variants).len(), 3);
         // 数量有上限
-        let many = json!({ "data": (0..200).map(|i| json!({ "id": format!("m{i}") })).collect::<Vec<_>>() });
+        let big = json!({"providers": (["A", "a", "B"].map(|slug| json!({"slug":slug,
+            "models":(0..200).map(|i| format!("m{i}")).collect::<Vec<_>>()})))});
+        assert_eq!(parse_models(&big).len(), 400);
+        let many = json!({ "data": (0..2100).map(|i| json!({ "id": format!("m{i}") })).collect::<Vec<_>>() });
         assert_eq!(parse_models(&many).len(), MAX_MODEL_OPTIONS);
         assert!(parse_models(&json!({ "providers": [] })).is_empty());
         assert!(parse_models(&Value::Null).is_empty());
@@ -1182,8 +1186,9 @@ mod tests {
     #[test]
     fn serialised_shapes_match_frontend_types() {
         let catalog = WorkspaceCatalog {
+            runtime_model: None, runtime_provider: None,
             skills: vec![SkillSummary { name: "s".into(), description: "d".into(), category: "general".into() }],
-            models: vec![ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "m".into(), label: "M".into(), provider: None }],
+            models: vec![ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "m".into(), label: "M".into(), provider: None }],
             remote_sessions: vec![RemoteSessionSummary {
                 id: "sess".into(), title: "t".into(), source: "cli".into(), model: Some("gpt".into()),
                 archived: false, message_count: 3, updated_at_ms: 1700000000000,
@@ -1193,7 +1198,7 @@ mod tests {
             serde_json::to_value(&catalog).unwrap(),
             json!({
                 "skills": [{ "name": "s", "description": "d", "category": "general" }],
-                "models": [{ "id": "m", "label": "M", "provider": null }],
+                "models": [{ "id": "m", "label": "M", "provider": null, "supportsReasoning": false }],
                 "remoteSessions": [{ "id": "sess", "title": "t", "source": "cli", "model": "gpt", "messageCount": 3, "updatedAtMs": 1700000000000u64 }]
             })
         );
@@ -1253,7 +1258,7 @@ mod tests {
         .await;
         let catalog = fetch_catalog(&Client::new(), &profile(&base_url), true).await;
         assert_eq!(catalog.skills, vec![SkillSummary { name: "pdf".into(), description: String::new(), category: "general".into() }]);
-        assert_eq!(catalog.models, vec![ModelOption { supports_reasoning: None, reasoning_efforts: None, id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) }]);
+        assert_eq!(catalog.models, vec![ModelOption { supports_reasoning: Some(false), reasoning_efforts: None, id: "glm-5.2".into(), label: "glm-5.2".into(), provider: Some("zai".into()) }]);
         assert_eq!(catalog.remote_sessions.len(), 1);
         assert_eq!(catalog.remote_sessions[0].updated_at_ms, 1798290000000);
         let mut targets = targets(&log);

@@ -35,7 +35,7 @@ The screenshots were taken against a mock API server; all content in them is syn
 - **Two engines in v0.5.0.** Use the native Gateway locally or over SSH, or connect to an HTTP API server. Check the active engine at the bottom of `⌘K`.
 - **Inline approvals.** When Hermes wants to run a protected operation, an approval card slides in under the running answer, naming the tool and the command. Allow once, allow for this session, or deny, with the mouse or with `Y`, `S`, `N`.
 - **Steer and real stop.** While a task runs, the input box stays available: text you enter is sent as a steer message and injected at the next tool boundary. `Esc` asks the server to stop the run instead of only closing the stream.
-- **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer notes, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
+- **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer counts, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
 - **Attachments without buttons.** Paste a screenshot (`⌘V`) or drop images and text or code files onto the window. Thumbnails and file chips appear only while something is attached. Images go in as image data (up to 8 MB, downscaled when large) and text files up to 200 KB are inlined as context. Files that look like credentials (`.env`, `*.pem`, `*.key`) are skipped.
 - **Skills, working directory, and model per conversation.** `@` opens a completion list of the skills installed on the server. `/cwd <path>` binds the conversation to a working directory and `/model` overrides the model for that conversation only; each shows as a chip under the input that clears with one click.
 - **Expert bots (Bot Mode).** The Hermes profiles of a node appear as bots, each with its own `SOUL.md`, model, and memory. On a node with the default profile alone, nothing changes. From the second bot on, a compact roster sits at the top of the sidebar and the title bar shows which bot the conversation goes to.
@@ -153,6 +153,16 @@ The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single 
 
 > Upgrading from HermesLite (v0.2): if `~/.config/dermes/config.toml` does not exist yet, Dermes copies `~/.config/hermes-lite/config.toml` on first launch and leaves the old file in place. Conversation history is not carried over.
 
+## Compute Lens and steering
+
+Press `⌘M` or enter `/m provider/keyword` in the composer. Tab and Shift+Tab cycle providers. Use ↑↓ to select a model and ←→ to adjust effort. With a query, use Option or Control plus ←→. Confirm with Enter or click a level. Search models directly in `⌘K`. In Dermes, use Window → Minimize to minimize the window.
+
+Your draft choice moves to the conversation on first send. The conversation overrides the expert bot, then the node, then the runtime default. Click the chip to change models, its middle segment to cycle effort, or × to restore inheritance. Manage local bot bindings with `/bots`. Recent choices and preferences are local to each node and bot.
+
+Optional fields inside a `[[profiles]]` entry, before `[profiles.bot_keys]`, include `provider = "openai"`, `reasoning_effort = "high"` and `reasoning_models = ["example-model", "lab-*"]`. Set `model` to a model served by that provider. The allowlist enables effort for IDs with missing metadata and supports a trailing prefix wildcard. Explicit negative capability flags take precedence.
+
+Steers appear on the right at the point reached when you submitted them, after any list, code block or table in progress. Unprocessed and unconfirmed instructions stay labeled. Older notes with no reliable position appear in a turn summary. Copy and fork still operate on the full reply.
+
 ## Keyboard shortcuts
 
 | Keys | Action |
@@ -160,21 +170,22 @@ The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single 
 | `Enter` | Send the message |
 | `Shift`+`Enter` | Insert a new line |
 | `Esc` | Close the top overlay; otherwise stop the running task |
-| `⌘K`, or `/` in an empty input box | Open the command palette |
+| `⌘K`, or `/` followed by Enter | Open the command palette |
 | `↑` `↓`, `Enter` | Move through the palette and run the selected action |
 | `⌘N` | New conversation |
-| `⌘B` | Pin or unpin the sidebar |
+| `⌘B` | Show or hide the sidebar |
 | `⌘,` | Open `config.toml` in the default editor |
 | `@` | Pick a bot or a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
 | `Enter` while a task is running | Send the text as a steer message |
 | `Y`, `S`, `N` | On an approval card: allow once, allow for this session, deny |
 
-Commands typed into the palette:
+Commands typed into the composer
 
 | Command | Action |
 | --- | --- |
 | `/cwd <path>` | Bind the current conversation to a working directory |
-| `/model` | Override the model for the current conversation |
+| `⌘M`, `/m`, `/model` | Open Compute Lens with an optional search query |
+| `/e`, `/effort` | Focus the current model or pass a level, `min/l/m/h/xh`, or `default/off/reset` |
 | `/jobs` | Open the cron jobs panel |
 | `/bots` | Open the bots panel |
 | `/group` | Start a roundtable with 2 to 4 bots |

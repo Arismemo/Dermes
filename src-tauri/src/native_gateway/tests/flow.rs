@@ -322,6 +322,9 @@ async fn new_image_turn_uses_one_turn_model_metadata_and_projects_only_matching_
             prompt["model_override"],
             json!({"model":"m","provider":"provider","reasoning":"high"})
         );
+        for field in ["model", "provider", "reasoning_effort", "model_options"] {
+            assert!(prompt.get(field).is_none());
+        }
         let mut stale = event("message.complete", json!({"text":"not ours"}));
         stale["params"]["execution_generation"] = json!(11);
         send(&mut ws, stale).await;
@@ -410,13 +413,17 @@ async fn roster_main_chat_model_recovery_and_fenced_compression() {
     );
     assert_eq!(id.unwrap(), "desk");
     assert_eq!(params, json!({"title":"Bot Chat"}));
-    let options = json!({"providers":[{"slug":"p","models":["m"],"capabilities":{"m":{"reasoning":true,"reasoning_efforts":["high","low"]}}},
+    let options = json!({"model":"m","provider":"p","providers":[{"slug":"p","models":["m"],"capabilities":{"m":{"reasoning":true,"reasoning_efforts":["high","low"]}}},
         {"slug":"q","models":["m"],"capabilities":{"m":{"reasoning":false}}}]});
-    let (catalog, _) = tokio::join!(
+    let (catalog, params) = tokio::join!(
         route.catalog(false),
         reply(&mut ws, "model.options", options)
     );
-    let models = catalog.unwrap().models;
+    assert_eq!(params, json!({}));
+    let catalog = catalog.unwrap();
+    assert_eq!(catalog.runtime_provider.as_deref(), Some("p"));
+    assert_eq!(catalog.runtime_model.as_deref(), Some("m"));
+    let models = catalog.models;
     assert_eq!(
         models[0].reasoning_efforts.as_ref().unwrap(),
         &["low", "high"]
