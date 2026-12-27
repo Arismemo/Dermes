@@ -123,6 +123,8 @@ export function skillHintOf(
 export type SlashCommand =
   | { kind: "cwd"; path: string }
   | { kind: "clear-cwd" }
+  | { kind: "skills"; installTarget?: string }
+  | { kind: "learn-sheet" }
   | { kind: "jobs" }
   | { kind: "bots" }
   | { kind: "group" }
@@ -145,6 +147,12 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (trimmed === "/") return { kind: "palette" };
   const [head, ...rest] = trimmed.split(/\s+/);
   const command = head.toLowerCase();
+  if (command === "/learn" && !rest.length) return { kind: "learn-sheet" };
+  if (command === "/skills") {
+    if (!rest.length || (rest.length === 1 && rest[0] === "manage")) return { kind: "skills" };
+    if (rest[0] === "install" && rest[1]) return { kind: "skills", installTarget: rest.slice(1).join(" ") };
+    return null;
+  }
   if (command === "/jobs") return { kind: "jobs" };
   if (command === "/bots" || command === "/agents" || command === "/bot") {
     return { kind: "bots" };

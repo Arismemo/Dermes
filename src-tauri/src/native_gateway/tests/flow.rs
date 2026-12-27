@@ -626,3 +626,135 @@ async fn storage_and_legacy_refusals_stay_on_the_original_bot_without_replay() {
     }
     assert_eq!(f.calls(), "-p coder gateway attach --json\n");
 }
+
+#[tokio::test]
+async fn skills_profile_scoped_catalog_and_one_reload_after_each_durable_change() {
+    use crate::skills::tests::gateway;
+    let mut f = Fixture::new().await;
+    let profile = f.profile.clone();
+    Arc::get_mut(&mut f.app).unwrap().config_loader = Arc::new(move || {
+        Ok(AppConfig {
+            active_profile: profile.id.clone(),
+            profiles: vec![profile.clone()],
+        })
+    });
+    let (_native, mut ws, _) = f.pair("coder").await;
+    let home = f.home.join("profiles/coder");
+    fs::write(home.join("profile.yaml"), "name: mock").unwrap();
+    script(
+        &f.home.join("hermes"),
+        r#"
+[ "$*" = "-p coder skills install owner/repo/demo --yes" ] || exit 1
+touch "$HERMES_HOME/profiles/coder/installed"
+"#,
+    );
+    for action in ["save", "install", "disable", "enable"] {
+        let start = Instant::now();
+        let (change, ()) = tokio::join!(gateway(&f.app, action), async {
+            let frame = read(&mut ws).await;
+            assert_eq!(frame["method"], "skills.reload");
+            assert_eq!(
+                frame["params"],
+                json!({"profile":"coder","session_id":"desk"})
+            );
+            assert!(home.join("skills/vehicle/sample/SKILL.md").is_file());
+            if action == "install" {
+                assert!(home.join("installed").is_file());
+            }
+            if matches!(action, "disable" | "enable") {
+                let raw = fs::read_to_string(home.join("config.yaml")).unwrap();
+                assert_eq!(raw.contains("sample"), action == "disable");
+            }
+            if action == "enable" {
+                send(&mut ws,json!({"id":frame["id"],"jsonrpc":"2.0","error":{"code":5025,"message":"private"}})).await;
+            } else {
+                result(&mut ws, &frame, json!({"result":{"total":1}})).await;
+            }
+        });
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(change["warning"].is_string(), action == "enable");
+        assert!(!change.to_string().contains("private"));
+        let (workspace, params) = tokio::join!(
+            gateway(&f.app, "list"),
+            reply(
+                &mut ws,
+                "skills.manage",
+                json!({"skills":{"tools":["sample"]}})
+            )
+        );
+        assert_eq!(params, json!({"profile":"coder","action":"list"}));
+        assert_eq!(workspace["skills"][0]["enabled"], action != "disable");
+        assert_eq!(workspace["canEditFiles"], true);
+    }
+    silent(&mut ws).await;
+    assert!(!f.home.join("config.yaml").exists());
+}
+
+#[tokio::test]
+async fn skills_ssh_gateway_disabled_rows_and_cli_never_use_local_disk() {
+    use crate::skills::tests::gateway;
+    let mut f = Fixture::new().await;
+    f.profile.ssh_tunnel = Some("ssh user@mock".into());
+    let profile = f.profile.clone();
+    let app = Arc::get_mut(&mut f.app).unwrap();
+    app.gateway.mock_cli = None;
+    app.config_loader = Arc::new(move || {
+        Ok(AppConfig {
+            active_profile: profile.id.clone(),
+            profiles: vec![profile.clone()],
+        })
+    });
+    let addr = f.listener.local_addr().unwrap();
+    script(
+        &f.home.join("mock-ssh"),
+        &format!(
+            r#"
+export HERMES_HOME='{}'
+export PATH="$HERMES_HOME:/usr/bin:/bin"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -W ]; then
+    [ "$2" = "{addr}" ] || exit 1
+    exec /usr/bin/nc 127.0.0.1 {}
+  fi
+  if [ "$1" = user@mock ]; then
+    case "$2" in
+      *'gateway attach'*) exec /bin/sh -c "$2";;
+      *'python3'*) request=$(cat)
+        case "$request" in *'"bot":"coder"'*) ;; *) exit 1;; esac
+        case "$request" in
+          *'"install":"owner/repo/demo"'*) touch "$HERMES_HOME/mock-install";;
+          *'"toggle":"sample"'*) touch "$HERMES_HOME/mock-toggle"; echo '{{}}';;
+          *) echo '{{"items":[{{"name":"sample"}}],"disabled":["sample"],"platform":[]}}';;
+        esac
+        exit 0;;
+    esac
+  fi
+  shift
+done
+exit 1"#,
+            f.home.display(),
+            addr.port()
+        ),
+    );
+    let (_native, mut ws, _) = f.pair("coder").await;
+    let (workspace, params) = tokio::join!(
+        gateway(&f.app, "list"),
+        reply(&mut ws, "skills.manage", json!({"skills":{"dev":["live"]}}))
+    );
+    assert_eq!(params["profile"], "coder");
+    assert_eq!(workspace["canToggle"], true);
+    assert_eq!(workspace["canCliInstall"], true);
+    assert_eq!(workspace["canEditFiles"], false);
+    assert_eq!(workspace["canRevealInFinder"], false);
+    assert_eq!(workspace["skills"][1]["enabled"], false);
+    for (action, marker) in [("enable", "mock-toggle"), ("install", "mock-install")] {
+        let (change, params) = tokio::join!(
+            gateway(&f.app, action),
+            reply(&mut ws, "skills.reload", json!({"result":{}}))
+        );
+        assert_eq!(params["profile"], "coder");
+        assert!(change["warning"].is_null());
+        assert!(f.home.join(marker).is_file());
+    }
+    assert!(!f.home.join("profiles/coder/config.yaml").exists());
+}

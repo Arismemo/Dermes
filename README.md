@@ -47,6 +47,12 @@ The screenshots were taken against a mock API server; all content in them is syn
 - **Scheduled jobs (API only).** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs. With two or more bots, the panel gets a filter chip for each bot, and a job created under a bot is stored with that bot.
 - **Multiple nodes and SSH tunnels.** Profiles live in one TOML file, and a profile can open an SSH port forward before connecting. The node switcher appears only with two or more profiles; a status capsule appears only when the connection fails.
 
+## Manage skills
+
+Open the library from `⌘K`, `/skills`, the bottom of the `@` menu or a bot's **管理技能** action. The bot shortcut locks the target. Only enabled skills appear in completion. `/skills install <identifier>` prefills a confirmation, and the official Hermes installer runs its security scan. Use a full GitHub path, `official/…`, an HTTPS SKILL.md URL without credentials or a Hermes install link.
+
+Local connections support editing, creating, Finder, opt-out from future bundled sync and explicit Git project trust for both `.hermes/skills` and `.agents/skills`. Only verified Hub and Dermes-created skills can be deleted. SSH Gateway supports installation and toggling with remote Python and PyYAML. Remote HTTP lists enabled skills only. Use `/learn` or hover over a completed reply to append an unsent draft. `/learn <material>`, `/plan` and chained skills go to Hermes. See [protocol and safety notes](docs/13-V05-INTEGRATION.md).
+
 ## How it works
 
 Dermes is a Tauri 2 app: a React interface rendered by the system WebKit view, with a Rust backend. The interface never calls Hermes itself. Every request and event stream goes through a Rust command, which keeps the API key out of the web view and needs no CORS configuration. The server stays the source of truth for the conversation context; Dermes only keeps a local copy of what was said.

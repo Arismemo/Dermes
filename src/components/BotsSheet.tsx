@@ -34,6 +34,7 @@ interface BotsSheetProps {
   multiplexEnabled: boolean;
   models: ModelOption[];
   activeProfile?: ProfilePublic;
+  onManageBotSkills?: (botId: string) => void;
   onSelectBot: (botId: string) => void;
   /** 一位分身被删掉了：它的永久主对话留在本地也没有去处 */
   onBotDeleted?: (botId: string) => void;
@@ -60,7 +61,7 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
   isLocalGateway,
   multiplexEnabled,
   models, activeProfile,
-  onSelectBot,
+  onManageBotSkills, onSelectBot,
   onBotDeleted,
   onRefreshBots,
   onNotify,
@@ -505,6 +506,8 @@ export const BotsSheet: React.FC<BotsSheetProps> = ({
                   </button>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    {onManageBotSkills && <button type="button" onClick={() => onManageBotSkills(bot.id)}
+                      title={`管理 @${bot.id} 的技能`} className="text-[11px] text-zinc-500 hover:underline">管理技能</button>}
                     {isLocalGateway && (
                       <button
                         type="button"

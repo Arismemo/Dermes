@@ -4,7 +4,7 @@ import {
 } from "../lib/computeLens";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
-  Search,
+  Sparkles, Search,
   Plus,
   PanelLeft,
   Bot,
@@ -58,6 +58,7 @@ interface CommandPaletteProps {
   /** 当前节点上的专家分身。至少两个时才有圆桌和按分身跳转 */
   bots?: BotSummary[];
   onNewChat: () => void;
+  onOpenSkillsSheet?: (entry: import("../lib/skills").SkillEntry) => void;
   onOpenJobsSheet: () => void;
   onOpenBotsSheet?: () => void;
   onOpenRoundtable?: () => void;
@@ -103,7 +104,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   currentWorkingDir,
   bots = [],
   onNewChat,
-  onOpenJobsSheet,
+  onOpenSkillsSheet, onOpenJobsSheet,
   onOpenBotsSheet,
   onOpenRoundtable,
   onSelectBot,
@@ -222,6 +223,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     }));
 
+    const skillsAction: PaletteAction = {
+      id: "skills", label: "技能库管理 (Hermes Skills)...", hint: "/skills", icon: <Sparkles size={16}/>,
+      run: () => {
+        onClose();
+        onOpenSkillsSheet?.({learn: slash?.kind === "learn-sheet",
+          installTarget: slash?.kind === "skills" ? slash.installTarget : undefined});
+      },
+    };
     const jobsAction: PaletteAction = {
       id: "open-jobs",
       label: "定时自动化任务 (Cron Jobs)",
@@ -302,6 +311,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
 
     // 搜索框里敲的是斜杠命令：只列这条命令要的东西
+    if (slashKind === "skills" || slashKind === "learn-sheet") return [skillsAction];
     if (slashKind === "jobs") return [jobsAction];
     if (slashKind === "bots") return [botsAction];
     // 只有一位分身时开不了圆桌：先去建分身
@@ -345,7 +355,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       computeAction,
       newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
-      botsAction,
+      botsAction, skillsAction,
       ...(hasRoster ? [roundtableAction] : []),
       cwdAction,
       {
@@ -415,7 +425,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     threads,
     bots,
     onNewChat,
-    onOpenJobsSheet,
+    onOpenSkillsSheet, onOpenJobsSheet,
     onOpenBotsSheet,
     onOpenRoundtable,
     onSelectBot,

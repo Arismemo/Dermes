@@ -239,6 +239,19 @@ pub struct ApiServerTransport {
     _lease: crate::tunnel::TunnelLease,
 }
 
+impl ApiServerTransport {
+    pub(crate) async fn published_skills(&self) -> Result<Vec<management::SkillSummary>, String> {
+        let response = self.client.get(format!("{}/v1/skills", self.profile.base_url))
+            .bearer_auth(&self.profile.api_key).timeout(std::time::Duration::from_secs(5))
+            .send().await.map_err(|_| "无法连接技能目录")?;
+        if !response.status().is_success() {
+            return Err(format!("技能目录不可用 · HTTP {}", response.status().as_u16()));
+        }
+        let body = response.json().await.map_err(|_| "技能目录格式错误")?;
+        Ok(management::parse_skills(&body))
+    }
+}
+
 /// 活动轮次始终持有原来的传输句柄。
 #[derive(Clone)]
 pub enum BackendTransport {

@@ -138,11 +138,12 @@ fn is_unsupported(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 404 | 405 | 501)
 }
 
-fn parse_skills(value: &Value) -> Vec<SkillSummary> {
+pub(crate) fn parse_skills(value: &Value) -> Vec<SkillSummary> {
     extract_array(value, &["skills", "data", "items"])
         .map(|items| {
             items
                 .iter()
+                .filter(|item| item["enabled"] != false && item["disabled"] != true)
                 .map(|item| SkillSummary {
                     name: first_str(item, &["name", "id"]).unwrap_or_default().to_string(),
                     description: non_empty(&item["description"]).unwrap_or_default().to_string(),
