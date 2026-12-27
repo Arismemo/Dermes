@@ -207,6 +207,7 @@ reasoning_models = ["example-model", "lab-*"]
 | `/memory` | 长期记忆 |
 | `/group` | 选 2 到 4 位分身发起圆桌讨论 |
 | `/fork` | 从当前对话的最后一条回答派生分支 |
+| `/rollback` | 预览 Gateway 会话工作目录下的共享检查点。两次确认后可能覆盖或删除磁盘文件，并移除最近一轮聊天。截断预览和总览只读。 |
 | `/new`、`/reset`、`/compact` | 普通会话中前两项新建对话。在永久主对话中三者都请求 Gateway 的 `session.mutate`（`compress`），API 会提示不可用，不发送命令文本。 |
 
 ## 从源码构建

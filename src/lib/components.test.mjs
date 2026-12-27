@@ -546,3 +546,16 @@ test("insertion preserves GFM containers, emoji, original order and terminal sta
   assert.match(bubble("","","cancelled","pending"),/未确认送达/);
   assert.match(bubble("","","done","undelivered"),/本轮未处理/);
 });
+
+test("检查点入口仅在有权限、完成文件工具调用的回答悬停区出现", () => {
+  const { MessageItem } = components("MessageItem.tsx");
+  const message = {id:"m", role:"assistant", content:"完成", status:"done", createdAt:1,
+    toolCalls:[{callId:"fixture", name:"write_file", arguments:"{}", status:"done"}]};
+  const bubble = (extra, enabled=true) => render(React.createElement(MessageItem,
+    {message:{...message,...extra},onRollback:enabled ? ()=>{} : undefined}));
+  assert.match(bubble({}),/group-hover:opacity-100.*回滚变更/s);
+  assert.match(bubble({content:""}),/回滚变更/);
+  assert.doesNotMatch(bubble({},false),/回滚变更/);
+  for(const variant of [{status:"streaming"},{role:"user"},{toolCalls:[]},{status:"error"}])
+    assert.doesNotMatch(bubble(variant),/回滚变更/);
+});

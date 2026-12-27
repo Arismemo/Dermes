@@ -194,6 +194,34 @@ impl TransportRouter<'_> {
         self.connect(&node, &bot, false).await
     }
 
+    pub(crate) async fn dismiss_review(
+        &self,
+        profile: &str,
+        bot: &str,
+        scope: &crate::native_gateway::rollback::Scope,
+    ) {
+        let node = self.0.capabilities.lock().await.get(profile).cloned();
+        if let Some(node) = node {
+            node.gateway.dismiss(bot, scope).await;
+        }
+    }
+
+    pub(crate) async fn checkpoint_gateway(
+        &self,
+        profile: &ProfileConfig,
+        bot: &str,
+    ) -> Result<NativeGatewayTransport, String> {
+        let bot = bots::validate_bot_id(bot)?;
+        if !self.known_gateway(profile).await {
+            return Err("文件检查点回滚需要启用 Native Gateway 连接".into());
+        }
+        let node = self.node(profile).await;
+        node.gateway
+            .get(self.0, profile, &bot)
+            .await
+            .map_err(ConnectError::message)
+    }
+
     pub async fn health(&self, profile: &ProfileConfig) -> ConnectionStatus {
         let node = self.node(profile).await;
         let start = std::time::Instant::now();

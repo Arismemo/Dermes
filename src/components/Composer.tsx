@@ -68,6 +68,7 @@ export interface ComposerProps {
   onOpenRoundtable?: () => void;
   /** 普通对话里的 /new：开一段新对话 */
   onNewChat?: () => void;
+  onRollback: () => void;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
   onOpenCompute: (query: string) => void;
@@ -106,7 +107,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onOpenIdentity,
   onOpenRoundtable,
   onNewChat,
-  onForkCurrentThread,
+  onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onOpenCompute, onChangeEffort, onClearCompute,
 }) => {
@@ -325,6 +326,9 @@ export const Composer: React.FC<ComposerProps> = ({
         break;
       case "clear-cwd":
         onSetWorkingDir(null);
+        break;
+      case "rollback":
+        onRollback();
         break;
       case "fork":
         onForkCurrentThread();

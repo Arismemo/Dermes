@@ -200,6 +200,7 @@ Commands typed into the composer
 | `/memory` | Long-term memory |
 | `/group` | Start a roundtable with 2 to 4 bots |
 | `/fork` | Branch the current conversation from its latest answer |
+| `/rollback` | Preview checkpoints shared by the Gateway session’s working directory. A two-step restore can overwrite or delete files and remove the latest chat turn. Truncated previews and the cumulative view are read-only. |
 | `/new`, `/reset`, `/compact` | The first two start a new chat outside Bot Chat. In Bot Chat all three request Gateway compression via `session.mutate` (`compress`). API reports it unavailable and sends no command text. |
 
 ## Build from source
