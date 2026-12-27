@@ -588,3 +588,34 @@ async fn queued_admission_never_steers_the_preceding_generation() {
     result.unwrap();
     silent(&mut ws).await;
 }
+
+#[tokio::test]
+async fn storage_and_legacy_refusals_stay_on_the_original_bot_without_replay() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(native);
+    for (method, reason, label) in [
+        ("session.transcript", "storage_unavailable", "会话存储"),
+        ("session.resume", "not_found", "未找到可访问"),
+    ] {
+        let (detail, ()) = tokio::join!(route.messages("desk"), async {
+            if method == "session.transcript" {
+                reply(&mut ws, "session.resume", snapshot()).await;
+            }
+            let req = read(&mut ws).await;
+            assert_eq!(req["method"], method);
+            assert_eq!(req["params"]["session_id"], "desk");
+            send(&mut ws, json!({"jsonrpc":"2.0","id":req["id"],"error":{
+                "code":5001,"message":"private detail","data":{"reason":reason,"detail":"private path"}
+            }})).await;
+        });
+        let error = detail
+            .err()
+            .expect("must not return empty history")
+            .to_string();
+        assert!(error.contains(reason) && error.contains(label), "{error}");
+        assert!(!error.contains("private"));
+        silent(&mut ws).await;
+    }
+    assert_eq!(f.calls(), "-p coder gateway attach --json\n");
+}

@@ -19,12 +19,12 @@ const delay = ms => new Promise(r=>setTimeout(r,ms));
 window.calls = [];
 let node = "node";
 const profiles = [{id:"node",name:"Mock"}, {id:"two",name:"Second"}];
-const health = {ok:true, capabilities:{supportsSessionsApi:true,supportsRuns:true,supportsSteer:true}};
+const health = window.health = {ok:true, capabilities:{supportsSessionsApi:true,supportsRuns:true,supportsSteer:true}};
 window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1,
   invoke: async (cmd, args={}) => {
     const {botId,offset,sessionId,profileId,payload,onEvent} = args;
-    calls.push({cmd,botId,offset,sessionId,profileId,payload,requestId:args.requestId});
+    calls.push({cmd,transport:args.expectedTransport,botId,offset,sessionId,profileId,payload,requestId:args.requestId});
     if (cmd==='get_bootstrap_state') return {activeProfileId:node,profiles};
     if (cmd==='check_health') return health;
     if (cmd==='switch_profile') { node=profileId; return health; }
@@ -79,6 +79,11 @@ window.__TAURI_INTERNALS__ = {
         throw {status:409,code:'steer_not_accepted',message:'opaque'};
       }
       if (window.rejectSteer) throw Error('409 run_not_accepting_steer');
+      return;
+    }
+    if (cmd==='respond_approval') {
+      window.decisions.push([args.approvalId,args.choice]);
+      if (window.decisions.length===1) throw Error('mock offline');
       return;
     }
     if (cmd==='cancel_stream') return;
@@ -271,6 +276,7 @@ def navigation(page):
     bot("writer").click()
     expect(secondary).to_contain_text("Writer history")
     secondary.get_by_title("返回分身列表").click()
+    page.wait_for_timeout(2000)
     page.evaluate("resumeList();window.dispatchEvent(new Event('focus'))")
     expect(secondary).to_have_count(0)
     run("private draft")
@@ -662,6 +668,11 @@ def api_regression(page):
         page.locator("input[type=text]").fill(query)
         return page.locator("div.overscroll-contain")
     bot("coder").click()
+    for cmd in ["/new","/reset","/compact"]:
+        send(cmd)
+        expect(page.get_by_text("当前会话无法使用原生压缩，未发送消息")).to_be_visible()
+        expect(text).to_have_value(cmd)
+    assert not sent() and not page.evaluate("calls.some(c=>c.cmd==='compact_bot_session')")
     side.get_by_title("Coder history",exact=True).click()
     expect(main).to_contain_text("line 79")
     attach(text)
@@ -748,6 +759,23 @@ def api_regression(page):
     page.evaluate("window.hold=true")
     send("cancel me")
     expect(main).to_contain_text("已排队")
+    page.evaluate("window.decisions=[]")
+    allow=main.get_by_role("button",name="允许一次")
+    for approval in ["a1","a2"]:
+        page.evaluate("""id=>emit('approval_requested',{runId:'r',approvalId:id,choices:['once','deny'],
+          toolName:'terminal',commandPreview:'mock-'+id,detail:''})""",approval)
+        if approval=="a1":
+            allow.click()
+            expect(page.get_by_text("审批没有送达",exact=False)).to_be_visible()
+        expect(allow).to_be_enabled()
+        allow.click()
+        expect(allow).to_have_count(0)
+    assert page.evaluate("decisions")==[["a1","once"],["a1","once"],["a2","once"]]
+    # 生成中切换引擎，下一轮使用新通道，取消仍指向原请求。
+    page.evaluate("health.activeTransport='gateway';window.dispatchEvent(new Event('focus'))")
+    page.keyboard.press("Meta+k")
+    expect(page.get_by_text("已连接 · Gateway",exact=False)).to_be_visible()
+    page.keyboard.press("Escape")
     page.evaluate("emit('started',{responseId:'partial'});emit('activity',{name:'compact',running:true,failed:false})")
     expect(main).to_contain_text("正在压缩上下文")
     page.keyboard.press("Escape")
@@ -758,6 +786,7 @@ def api_regression(page):
     send("after stop")
     expect(main).to_contain_text("answer after stop")
     assert sent()[-1]["previousResponseId"] is None
+    assert page.evaluate("calls.filter(c=>c.cmd==='send_message').at(-1).transport")== "gateway"
     bot("coder").click()
     side.get_by_title("Desktop sample · 继续",exact=True).click()
     page.evaluate("window.apiError={status:403,code:'gateway_auth_failed',message:'opaque'}")
