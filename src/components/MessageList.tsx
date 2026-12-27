@@ -9,6 +9,8 @@ interface MessageListProps {
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
   ) => void;
+  audit?: { note: string; at: number }[];
+  onRollback?: () => void;
   onLearnFromMessage?: () => void;
   onForkFromHere: (messageId: string) => void;
   onContinueIncomplete?: () => void;
@@ -17,7 +19,7 @@ interface MessageListProps {
 export const MessageList: React.FC<MessageListProps> = ({
   messages,
   onDecideApproval,
-  onLearnFromMessage, onForkFromHere,
+  audit, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -92,6 +94,19 @@ export const MessageList: React.FC<MessageListProps> = ({
     scrollToBottom,
   ]);
 
+  // These local annotations are never ChatMessages, including when forking or seeding.
+  let cursor = 0;
+  const notesUntil = (at: number) => {
+    const rows = [];
+    while (audit && cursor < audit.length && audit[cursor].at <= at) {
+      const note = audit[cursor++];
+      rows.push(<p key={"audit-" + cursor} className="my-3 text-center text-xs text-zinc-500 dark:text-zinc-400 selectable-text">
+        {note.note}
+      </p>);
+    }
+    return rows;
+  };
+
   return (
     <div className="relative flex-1 min-h-0">
       <div
@@ -100,16 +115,19 @@ export const MessageList: React.FC<MessageListProps> = ({
         className="h-full overflow-y-auto px-6 py-3"
       >
         <div className="max-w-2xl mx-auto pb-4">
-          {messages.map((msg) => (
+          {messages.flatMap((msg) => [
+            ...notesUntil(msg.createdAt),
             <MessageItem
               key={msg.id}
               message={msg}
               onDecideApproval={onDecideApproval}
+              onRollback={onRollback}
               onLearnFromMessage={onLearnFromMessage}
               onForkFromHere={onForkFromHere}
               onContinueIncomplete={onContinueIncomplete}
             />
-          ))}
+          ])}
+          {notesUntil(Infinity)}
         </div>
       </div>
 

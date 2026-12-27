@@ -1,6 +1,7 @@
 //! Hermes 1.1.1 原生网关。连接只能由该分身的一次性 attach 签发。
 //! 票据和 CLI 输出只在拨号期间存在，不参与日志、错误、池键或重连。
 mod business;
+pub(crate) mod rollback;
 mod routines;
 mod turn;
 
@@ -56,6 +57,7 @@ use ConnectError::{Absent, Refused};
 /// 所有节点共享退出信号，包含已被配置替换、但仍有活动轮次持有的旧连接。
 pub(crate) struct GatewayRuntime {
     exit: watch::Sender<bool>,
+    pub(crate) turns: tokio::sync::RwLock<()>,
     #[cfg(test)]
     pub(crate) mock_cli: Option<(PathBuf, PathBuf)>,
 }
@@ -64,6 +66,7 @@ impl Default for GatewayRuntime {
     fn default() -> Self {
         Self {
             exit: watch::channel(false).0,
+            turns: Default::default(),
             #[cfg(test)]
             mock_cli: None,
         }
@@ -384,6 +387,7 @@ pub(crate) struct GatewayConnection {
     outbound: mpsc::Sender<(u64, Message)>,
     urgent: mpsc::Sender<Message>,
     dispatch: Mutex<Dispatch>,
+    review: Mutex<rollback::Review>,
     stop: watch::Sender<bool>,
     pub(crate) runtime_meta: OnceLock<Value>,
     pub(crate) capabilities: OnceLock<Value>,
@@ -407,6 +411,7 @@ impl GatewayConnection {
     fn disconnect(&self) {
         let mut state = self.dispatch.lock().unwrap();
         state.closed = true;
+        *self.review.lock().unwrap() = Default::default();
         state.calls.clear();
         state.sessions.clear();
         state.approvals.clear();
@@ -575,6 +580,7 @@ impl GatewayConnection {
             urgent,
             stop,
             dispatch: Mutex::new(Dispatch::default()),
+            review: Default::default(),
             runtime_meta: OnceLock::new(),
             capabilities: OnceLock::new(),
             last_used: Mutex::new(Instant::now()),
@@ -867,6 +873,7 @@ impl GatewayPool {
 
 #[cfg(test)]
 mod tests {
+    mod checkpoints;
     mod flow;
     mod routines;
     use super::*;

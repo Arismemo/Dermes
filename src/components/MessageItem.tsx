@@ -1,3 +1,4 @@
+import { fileTurn } from "../lib/rollback";
 import { validAnchor } from "../lib/additions";
 import type { Addition } from "../types";
 import React, { useState } from "react";
@@ -21,13 +22,15 @@ interface MessageItemProps {
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
   ) => void;
+  onRollback?: () => void;
   onLearnFromMessage?: () => void;
   onForkFromHere?: (messageId: string) => void;
   onContinueIncomplete?: () => void;
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+    const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
     const handleCopy = async () => {
@@ -189,9 +192,9 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </div>
         )}
 
-        {message.content && message.status !== "streaming" && (
+        {(message.content || rollback) && message.status !== "streaming" && (
           <div className="mt-1 h-5 flex items-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity select-none">
-            <button
+            {message.content && <button
               type="button"
               onClick={handleCopy}
               className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
@@ -207,9 +210,9 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
                   <span>复制</span>
                 </>
               )}
-            </button>
+            </button>}
 
-            {onForkFromHere && (
+            {message.content && onForkFromHere && (
               <button
                 type="button"
                 onClick={() => onForkFromHere(message.id)}
@@ -220,12 +223,16 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
                 <span>分支</span>
               </button>
             )}
-            {message.status === "done" && onLearnFromMessage && (
+            {message.content && message.status === "done" && onLearnFromMessage && (
               <button type="button" onClick={onLearnFromMessage} title="填入 /learn 草稿"
                 className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">
                 <Sparkles size={12}/>沉淀为技能
               </button>
             )}
+            {rollback && <button type="button" onClick={onRollback} title="查看工作区检查点，不限定为本轮"
+              className="text-[11px] text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200">
+              ↺ 回滚变更
+            </button>}
           </div>
         )}
       </div>

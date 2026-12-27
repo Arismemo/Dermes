@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Added Gateway checkpoint review with `/rollback`, a directory timeline, bounded unified diffs, two-step restore and local audit notes. Restoring can affect disk files and the latest chat turn.
+
 - Unified identity spaces and conversation history, including roundtables, responsive navigation, scoped drafts, and a clean default title bar. `⌘N` now stays in the current space. `⌘⇧N` starts a default conversation.
 - Added one agent inspector (`⌘I`) for identity and compute, the skill library, local memory and routines. Local memory writes use a lock, snapshot checks and private atomic replacement. Native Gateway routines support scoped management except immediate execution.
 

@@ -4,6 +4,7 @@ pub mod config;
 pub mod hermes;
 pub mod management;
 mod native_gateway;
+mod rollback;
 mod skills;
 mod memories;
 mod transport;
@@ -180,6 +181,7 @@ async fn compact_bot_session(
     request_id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
+    let _turn = state.gateway.turns.try_read().map_err(|_| "正在恢复，不能压缩")?;
     backend(&state, Some(&profile_id), bot_id.as_deref())
         .await?
         .compact(&session_id, &request_id)
@@ -570,6 +572,7 @@ async fn send_turn(
     on_event: Channel<StreamEvent>,
     expected_transport: Option<String>,
 ) -> Result<(), ApiFailure> {
+    let _turn = app.gateway.turns.try_read().map_err(|_| "正在恢复，未发送消息".to_string())?;
     let profile = active_profile(&app).await?;
     if profile.id != profile_id {
         return Err("节点已切换，消息没有发出".to_string().into());
@@ -641,6 +644,7 @@ async fn cancel_stream(request_id: String, state: State<'_, Arc<AppState>>) -> R
 }
 
 async fn cancel_turn(state: &AppState, request_id: &str) -> Result<(), String> {
+    let _turn = state.gateway.turns.try_read().map_err(|_| "正在恢复，不能中止")?;
     // 从表内只领取一次停止权。提交中的原生轮次先等回执，再按 admission_id 精确停止。
     let Some(entry) = state.active_streams.lock().await.remove(request_id) else {
         return Ok(());
@@ -1134,6 +1138,11 @@ pub fn run() {
             config_loader: Arc::new(config::load_or_init_config),
         }))
         .invoke_handler(tauri::generate_handler![
+            rollback::list_session_checkpoints,
+            rollback::fetch_checkpoint_diff,
+            rollback::fetch_session_total_diff,
+            rollback::restore_session_checkpoint,
+            rollback::dismiss_checkpoint_review,
             complete_workspace_path,
             expand_local_context_refs,
             prepare_ssh_workspace,

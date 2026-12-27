@@ -1,3 +1,5 @@
+import { RollbackSheet } from "./components/RollbackSheet";
+import { describeRestore, invalidateHistory, type CheckpointList, type RestoreOutcome, type ReviewScope } from "./lib/rollback";
 import { extractWorkspaceRefTokens, type ExpandedRefsBlock, type WorkspaceScope } from "./lib/contextRefs";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
@@ -83,6 +85,13 @@ const LEGACY_STORAGE_KEYS = ["hermes_lite_threads_v2", "hermes_lite_threads_v1"]
 const HIDDEN_SESSIONS_KEY = "dermes_hidden_sessions_v1";
 // 空闲时写盘的防抖时间
 const PERSIST_DEBOUNCE_MS = 400;
+const AUDIT_KEY = "dermes_rollback_audit_v1";
+function loadAudit(): { key: string; note: string; at: number }[] {
+  try {
+    const notes = JSON.parse(localStorage.getItem(AUDIT_KEY) ?? "[]");
+    return notes.filter((n: any) => typeof n?.key === "string" && typeof n.note === "string" && Number.isFinite(n.at));
+  } catch { return []; }
+}
 const TOAST_MS = 2400;
 function storedWidths() {
   try {
@@ -229,6 +238,9 @@ export const App: React.FC = () => {
   // 默认不展开常驻侧边栏，保证首屏极致纯净
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const [sidebarPeekOpen, setSidebarPeekOpen] = useState(false);
+  const [rollbackNotes, setRollbackNotes] = useState(loadAudit);
+  const [rollbackOpen, setRollbackOpen] = useState(false);
+  const restoring = useRef(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<"root" | "compute">("root");
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -289,6 +301,7 @@ export const App: React.FC = () => {
       action.type === "SELECT_SPACE" || action.type === "SWITCH_PROFILE" ||
       action.type === "BOT_DELETED" || action.type === "ACTIVE_THREAD_DELETED");
     selection.current++;
+    setRollbackOpen(false);
     setConfirmCopy(null);
     setPreview(null);
     setReading(false);
@@ -519,6 +532,7 @@ export const App: React.FC = () => {
     if (profileId !== navRef.current.activeProfileId || navRef.current.activeThreadId !== thread.id ||
         streamingThreadIdRef.current === thread.id) return;
     const seq = ++selection.current;
+    setRollbackOpen(false);
     if (!sessionId && !thread.isCanonicalBotChat) return;
     if (sessionId && !thread.isCanonicalBotChat) {
       remembered.current.set(scopeKey(profileId, botId, ""), { ...thread, messages: [] });
@@ -1054,12 +1068,12 @@ export const App: React.FC = () => {
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({
-    inspector, confirmCopy, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
+    inspector, confirmCopy, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
   });
 
   useEffect(() => {
     const togglePalette = (mode: "compute" | "root") => {
-      if (overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
+      if (overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
       if (overlaysRef.current.paletteOpen && overlaysRef.current.paletteMode === mode) {
         setPaletteOpen(false);
       } else {
@@ -1069,7 +1083,7 @@ export const App: React.FC = () => {
     const nativeCompute = () => togglePalette("compute");
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (overlaysRef.current.inspector) return;
+      if (overlaysRef.current.rollbackOpen || overlaysRef.current.inspector) return;
       if (overlaysRef.current.roundtableOpen) {
         if (e.key === "Escape") setRoundtableOpen(false);
         return;
@@ -1689,7 +1703,7 @@ export const App: React.FC = () => {
     fromDraft = false
   ) => {
     // 发送前的准备（给永久 Bot Chat 绑会话）期间也算在生成：连按回车不会发出两条
-    if (activeRequestIdRef.current || sendPendingRef.current) {
+    if (activeRequestIdRef.current || sendPendingRef.current || restoring.current) {
       showToast("上一条消息正在处理，草稿已保留");
       return;
     }
@@ -1960,7 +1974,7 @@ export const App: React.FC = () => {
   const lastSync = useRef(new Map<string, number>());
   useEffect(() => {
     const syncMirror = () => {
-      if (inspectorRef.current || denied || !currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
+      if (inspectorRef.current || restoring.current || denied || !currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
       if (currentThread.messages.every(m => m.id.startsWith("rm_"))) readThread(currentThread);
     };
     window.addEventListener("focus", syncMirror);
@@ -1972,7 +1986,7 @@ export const App: React.FC = () => {
     remoteTime > Math.max(currentThread.updatedAt, lastSync.current.get(currentThread.id) ?? 0) + 1000;
   const blockedByRecovery = Boolean(currentThread?.pausedUnknown || currentThread?.recoveredApprovals?.length);
   const isReadingRemoteThread = reading;
-  const showStageZero = !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
+
   const activeBot =
     activeBotId === "default"
       ? botById(bots, "default")
@@ -1992,6 +2006,75 @@ export const App: React.FC = () => {
     setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(prev[draftKey] ?? fallback) }));
   };
   const activeWorkingDir = draft.workingDir;
+  const sessionId = currentThread?.remoteSessionId;
+  const auditKey = sessionId && !round && !denied && !missingSpace
+    ? scopeKey(activeProfileId, activeBotId, sessionId) : null;
+  const audit = auditKey ? rollbackNotes.filter(n => n.key === auditKey) : [];
+  const canReview = !!(auditKey && native && connection?.ok && currentThread && !currentThread.readOnly &&
+    !currentThread.archived && !currentThread.participantBotIds && currentThread.profileId === activeProfileId &&
+    (currentThread.botId ?? "default") === activeBotId && !blockedByRecovery && !reading && !readError &&
+    !draft.hold && listing?.status === "ok");
+  const target = React.useMemo(() => canReview && sessionId
+    ? { profileId: activeProfileId, botId: activeBotId, sessionId } : null,
+    [canReview, activeProfileId, activeBotId, sessionId]);
+  const [available, setAvailable] = useState<typeof target>(null);
+  useEffect(() => {
+    setAvailable(null);
+    if (!target || activeRequestId || rollbackOpen) return;
+    let live = true;
+    invoke<CheckpointList>("list_session_checkpoints", { ...target, onDisconnect: null })
+      .then(list => { if (live && list.enabled && list.checkpoints.length) setAvailable(target); })
+      .catch(() => { /* A missing RPC or permission never enables an entry. /rollback reports details. */ });
+    return () => { live = false; };
+  }, [target, activeRequestId, rollbackOpen, connection]);
+  useEffect(() => { if (!target) setRollbackOpen(false); }, [target]);
+
+  const openRollback = () => {
+    if (!native) {
+      showToast(botsWorkspace?.isLocalGateway ? "文件检查点回滚需要启用本机 Native Gateway 连接"
+        : "远端 API 通道不支持文件系统回滚，请使用 Native Gateway");
+    } else if (!target) showToast("请先打开有权限的可写 Gateway 会话");
+    else setRollbackOpen(true);
+  };
+  const restoreCheckpoint = async (review: ReviewScope, hash: string, permit: number) => {
+    const thread = currentThread;
+    if (!target || !thread || !auditKey || target.sessionId !== review.sessionId ||
+        navRef.current.activeThreadId !== thread.id || navRef.current.activeProfileId !== target.profileId ||
+        activeRequestIdRef.current || streamingRef.current || sendPendingRef.current || restoring.current ||
+        accessDenied(directoryRef.current[scope])) throw "会话正在处理其他操作或已变化，请重新预览";
+    restoring.current = true;
+    try {
+      const result = await invoke<RestoreOutcome>("restore_session_checkpoint", { ...target, scope: review, hash, permit });
+      const message = describeRestore(result, hash);
+      const note = { key: auditKey, at: Date.now(), note: new Date().toLocaleString() + " · " + message };
+      const notes = [...rollbackNotes, note].slice(-200);
+      setRollbackNotes(notes);
+      try { localStorage.setItem(AUDIT_KEY, JSON.stringify(notes)); } catch { /* 本次窗口仍可见 */ }
+
+      // Never append a shorter transcript to the pre-rewind mirror. Invalidate
+      // both the original local ID (possibly a physical alias) and owner ID.
+      const mayRewind = result.status === "unknown" || (result.status !== "failed" && result.historyRemoved !== 0);
+      const clean = mayRewind ? invalidateHistory(thread) : thread;
+      if (mayRewind) {
+        const cleared = threadsRef.current.map(t => {
+          if (t.profileId !== target.profileId || (t.botId ?? "default") !== target.botId) return t;
+          if (t.id === thread.id) return clean;
+          return t.remoteSessionId === target.sessionId ? invalidateHistory(t) : t;
+        });
+        threadsRef.current = cleared;
+        persistThreads(cleared);
+        setThreads(cleared);
+      }
+      setRollbackOpen(false);
+      if (navRef.current.activeProfileId === target.profileId && navRef.current.activeThreadId === thread.id) {
+        showToast(message);
+        readThread(clean);
+        refreshSessions();
+      }
+    } finally { restoring.current = false; }
+  };
+
+  const showStageZero = !audit.length && !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
   const activeProfile = profiles.find(p => p.id === activeProfileId);
   const sshTarget = native && activeProfile?.hasSshTunnel ? activeProfile.workspaceSshTarget : undefined;
   const workspace: WorkspaceScope | undefined = activeWorkingDir && (botsWorkspace?.isLocalGateway || sshTarget) &&
@@ -2068,7 +2151,8 @@ export const App: React.FC = () => {
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
     focusVersion, onOpenSkills: openSkills,
-    visible: showChat && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
+    onRollback: openRollback,
+    visible: showChat && !rollbackOpen && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
     sendBlocked: missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
@@ -2193,6 +2277,8 @@ export const App: React.FC = () => {
             <MessageList
               key={activeThreadId}
               messages={currentMessages}
+              audit={audit}
+              onRollback={target && available === target ? openRollback : undefined}
               onDecideApproval={handleDecideApproval}
               onLearnFromMessage={() => insertSkill(composeLearnDraft())}
               onForkFromHere={handleForkFromHere}
@@ -2247,7 +2333,12 @@ export const App: React.FC = () => {
       </main>
 
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
+      {rollbackOpen && target && <RollbackSheet
+        key={JSON.stringify([target, activeThreadId, activeWorkingDir, activeRequestId])}
+        target={target} streaming={!!activeRequestId} workingDir={activeWorkingDir}
+        onClose={() => setRollbackOpen(false)} onRestore={restoreCheckpoint} />}
       <CommandPalette
+        onRollback={target && available === target ? openRollback : undefined}
         onOpenSkills={openSkills}
         initialMode={paletteMode}
         effectiveCompute={compute}

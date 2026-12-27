@@ -69,6 +69,7 @@ interface CommandPaletteProps {
   onSelectProfile: (id: string) => void;
   onApplyComputeOverride: (model: ModelOption | null, effort: string | null) => void;
   onSelectThread: (id: string) => void;
+  onRollback?: () => void;
   onForkCurrentThread: () => void;
   /** 传空字符串表示恢复默认 */
   onSetWorkingDir: (dir: string) => void;
@@ -114,7 +115,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectProfile,
   onApplyComputeOverride,
   onSelectThread,
-  onForkCurrentThread,
+  onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onRefreshHealth,
   onOpenConfig,
@@ -316,6 +317,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     };
 
+    const rollback: PaletteAction[] = onRollback ? [{
+      id: "rollback", label: "查看与回滚工作区文件检查点…", hint: "/rollback", icon: "↺",
+      run: () => { onClose(); onRollback(); },
+    }] : [];
+    if (slashKind === "rollback") return rollback;
     // 搜索框里敲的是斜杠命令：只列这条命令要的东西
     if (slashKind === "skills" || slashKind === "learn-sheet") return [skillsAction];
     if (slashKind === "memory") return [memoryAction];
@@ -399,6 +405,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
+      ...rollback,
       ...(canFork ? [forkAction] : []),
       ...profiles.map((p) => ({
         id: `profile-${p.id}`,
@@ -442,7 +449,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectProfile,
     onApplyComputeOverride,
     onSelectThread,
-    onForkCurrentThread,
+    onRollback, onForkCurrentThread,
     onSetWorkingDir,
     onRefreshHealth,
     onOpenConfig,

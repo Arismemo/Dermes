@@ -124,6 +124,7 @@ export type SlashCommand =
   | { kind: "group" }
   | { kind: "compute"; query: string }
   | { kind: "effort"; rawLevel: string }
+  | { kind: "rollback" }
   | { kind: "fork" }
   | { kind: "new-or-reset" }
   | { kind: "palette" };
@@ -141,6 +142,7 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (trimmed === "/") return { kind: "palette" };
   const [head, ...rest] = trimmed.split(/\s+/);
   const command = head.toLowerCase();
+  if (command === "/rollback") return { kind: "rollback" };
   if (command === "/learn" && !rest.length) return { kind: "learn-sheet" };
   if (command === "/skills") {
     if (!rest.length || (rest.length === 1 && rest[0] === "manage")) return { kind: "skills" };
