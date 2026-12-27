@@ -25,3 +25,5 @@ API 和 Gateway 的回执没有正文位置。提交时同步读取当轮累积�
 ## 隔离回归
 
 先运行 `npm test`、`npx tsc --noEmit` 和 `npm run build`，再用安装了 Playwright 和 Chrome 的 Python 环境运行 `python3 tests/compute_browser.py` 与 `python3 tests/session_browser.py`。浏览器脚本以回环地址提供 dist，模拟 Tauri IPC，使用临时浏览器上下文。可将 `DERMES_SCREENSHOTS` 指向已有目录以保存透镜、胶囊和插话截图。在 src-tauri 目录运行 `cargo check --all-targets` 和 `cargo test`，协议测试使用本机模拟服务，分身测试使用临时目录。
+
+实机复核发现，Hermes 1.1.1 的 session.transcript 可能按 assistant、普通 user、assistant 返回已处理的追加，且省略 display_kind。此时只有本地插话文字、提交位置的前缀指纹和按段拼合的完整回复全部吻合，才将其视为同一轮。旧版已经附加的重复缓存还须逐条匹配远端序号、角色和正文。独立提问、不同回答或无可靠位置的记录不按同文删除。

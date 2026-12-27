@@ -70,3 +70,29 @@ test("local and independent remote steers share a turn without swallowing later 
   assert.deepEqual(changed.map(m=>m.content), ["问题","原回答","天气回复","远端插话","远端回复"]);
   assert.equal(changed[1].additions[0].anchor,undefined);
 });
+
+test("native unmarked steer requires a matching anchor, text and full reply, including cached echoes", () => {
+  const first = a("原回答还有一段");
+  const full = {...a(first.content+"\n\n天气回复"),additions:[note("s")]};
+  const unmarked = {...steer("s"),steer:false};
+  const remote = [q,first,unmarked,a("天气回复")];
+  const local = [q,full];
+  assert.deepEqual(refreshedMessages(local,remote),local);
+  const cached = [...local,{...unmarked,id:"rm_2"},{...a("天气回复"),id:"rm_3"}];
+  assert.deepEqual(refreshedMessages(cached,remote),local);
+  const next = [...remote,unmarked,a("真正的下一轮")];
+  const merged = refreshedMessages(cached,next);
+  assert.deepEqual(merged.map(m=>m.content),["问题",full.content,unmarked.content,"真正的下一轮"]);
+  assert.deepEqual(refreshedMessages(merged,next),merged);
+  assert.equal(refreshedMessages(local,[q,first,unmarked,a("不同回复")]).length,4);
+  assert.equal(refreshedMessages([q,{...full,additions:[note("s","错误前缀")]}],remote).length,4);
+  assert.equal(refreshedMessages([q,{...full,additions:[{...note("s"),anchor:undefined}]}],remote).length,4);
+  assert.equal(refreshedMessages([],remote).length,4);
+});
+
+test("multiple same-text unmarked native steers fold once in submission order", () => {
+  const ask = {...steer("s"),steer:false};
+  const answer = {...a("原回答\n\n天气回复\n\n晴天"),additions:[note("1"),note("2","原回答\n\n天气")]};
+  const remote = [q,a("原回答"),ask,a("天气回复"),ask,a("晴天")];
+  assert.deepEqual(refreshedMessages([q,answer],remote),[q,answer]);
+});
