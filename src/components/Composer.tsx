@@ -58,6 +58,8 @@ export interface ComposerProps {
   onCancel: () => void;
   onNotify: (text: string) => void;
   onOpenCommandPalette: (query: string) => void;
+  onOpenSkillsSheet: (entry: import("../lib/skills").SkillEntry) => void;
+  focusVersion: number;
   onOpenJobsSheet: () => void;
   onOpenBotsSheet?: () => void;
   onOpenRoundtable?: () => void;
@@ -97,7 +99,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onCancel,
   onNotify,
   onOpenCommandPalette,
-  onOpenJobsSheet,
+  focusVersion, onOpenSkillsSheet, onOpenJobsSheet,
   onOpenBotsSheet,
   onOpenRoundtable,
   onNewChat,
@@ -131,7 +133,7 @@ export const Composer: React.FC<ComposerProps> = ({
     caretRef.current = input.length;
     textareaRef.current?.setSelectionRange(input.length, input.length);
     if (visible) textareaRef.current?.focus();
-  }, [draftKey, visible]);
+  }, [draftKey, visible, focusVersion]);
 
   const skillToken = mention?.token ?? null;
   const skillIndex = mention?.index ?? 0;
@@ -254,6 +256,12 @@ export const Composer: React.FC<ComposerProps> = ({
       case "palette":
         onOpenCommandPalette("");
         break;
+      case "skills":
+        onOpenSkillsSheet({installTarget: command.installTarget});
+        break;
+      case "learn-sheet":
+        onOpenSkillsSheet({learn:true});
+        break;
       case "jobs":
         onOpenJobsSheet();
         break;
@@ -329,7 +337,7 @@ export const Composer: React.FC<ComposerProps> = ({
       }
       return;
     }
-    onSend(trimmed, attachments, skillHintOf(trimmed, skills), true);
+    onSend(trimmed.startsWith("/") ? input : trimmed, attachments, skillHintOf(trimmed, skills), true);
     setMention(null);
   };
 
@@ -339,7 +347,7 @@ export const Composer: React.FC<ComposerProps> = ({
       return;
     }
 
-    if (popoverOpen) {
+    if (popoverOpen || (skillToken && e.key === "Escape")) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const step = e.key === "ArrowDown" ? 1 : -1;
@@ -497,6 +505,11 @@ export const Composer: React.FC<ComposerProps> = ({
           )}
 
           <SkillPopover
+            onOpenSkillsSheet={skillToken ? () => {
+              dismissedTokenRef.current = skillToken.start;
+              setMention(null);
+              onOpenSkillsSheet({mentionCaret:caretRef.current});
+            } : undefined}
             candidates={matchedMentions}
             selectedIndex={skillIndex}
             onSelect={applyMention}

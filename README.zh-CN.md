@@ -47,6 +47,12 @@ Dermes 是 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 的轻�
 - 定时任务（仅 API）。`/jobs` 打开定时任务面板，可以查看、新建、立即运行、暂停、恢复和删除任务。节点上有两位以上分身时，面板顶部多出每位分身的过滤项；在某个分身名下建的任务，存在它的任务表里。
 - 多节点与 SSH 隧道。所有节点写在一个 TOML 文件里，节点可以配置成连接前先拉起 SSH 端口转发。节点达到两个以上才出现切换胶囊；只有连接出错时才出现状态胶囊。
 
+## 管理技能
+
+通过 `⌘K`、`/skills`、`@` 菜单底部或分身行的「管理技能」打开技能库。分身入口会锁定目标，补全只列已启用技能。`/skills install <标识>` 仅预填，确认后由 Hermes 官方安装器扫描。可用 GitHub 完整路径、`official/…`、无凭据的 HTTPS SKILL.md 地址或 Hermes 安装链接。
+
+本机可新建、编辑、用 Finder 定位、拒收后续内置同步，以及显式信任 Git 项目的 `.hermes/skills` 与 `.agents/skills`。仅可删除已核实的 Hub 和 Dermes 自建技能。SSH Gateway 通过远端 Python 与 PyYAML 支持安装和启停，远端 HTTP 仅列已启用技能。输入 `/learn` 或悬停已完成回答可追加提炼草稿，手动确认后再发送。`/learn 材料`、`/plan` 和技能串联直通 Hermes。详见[协议与安全边界](docs/13-V05-INTEGRATION.md)。
+
 ## 工作原理
 
 Dermes 是一个 Tauri 2 应用：React 界面由系统自带的 WebKit 渲染，后端是 Rust。界面自己不请求 Hermes，所有请求和事件流都经过 Rust 命令，API 密钥因此不会进入网页视图，也不需要配置 CORS。对话上下文以服务端为准，Dermes 只在本地保存一份对话内容的副本。

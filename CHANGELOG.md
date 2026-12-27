@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Added a bot-scoped skill library, official scanned installs, local editing and project trust, Gateway refresh, enabled-only completion and unsent `/learn` drafts.
+
 - Added Compute Lens (`⌘M`, `/m`, `/e`) to the command palette. Draft and conversation overrides inherit bot, node and runtime settings. Provider-aware results search up to 2,000 models, with 60 rows displayed. The Window menu retains Minimize.
 - Unified Gateway and HTTP model capability parsing, added opt-in model allowlists and reversible local bot bindings.
 - Placed in-flight steers beside the corresponding reply segments. Saved anchors support reopening and history reconciliation. Older notes appear in a turn summary.

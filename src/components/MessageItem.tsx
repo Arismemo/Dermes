@@ -2,7 +2,7 @@ import { validAnchor } from "../lib/additions";
 import type { Addition } from "../types";
 import React, { useState } from "react";
 import {
-  Check,
+  Sparkles, Check,
   Copy,
   AlertCircle,
   GitBranch,
@@ -21,12 +21,13 @@ interface MessageItemProps {
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
   ) => void;
+  onLearnFromMessage?: () => void;
   onForkFromHere?: (messageId: string) => void;
   onContinueIncomplete?: () => void;
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
     const [copied, setCopied] = useState(false);
 
     const handleCopy = async () => {
@@ -212,6 +213,12 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               >
                 <GitBranch className="w-3 h-3" />
                 <span>分支</span>
+              </button>
+            )}
+            {message.status === "done" && onLearnFromMessage && (
+              <button type="button" onClick={onLearnFromMessage} title="填入 /learn 草稿"
+                className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">
+                <Sparkles size={12}/>沉淀为技能
               </button>
             )}
           </div>

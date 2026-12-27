@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { SkillsSheet, ProjectSkillsTrustBar, useSkillCatalog } from "./components/SkillsSheet";
+import { appendSkillDraft, composeLearnDraft, type SkillEntry, type SkillScope } from "./lib/skills";
+import { completeSkill } from "./lib/composerInput";
 import { SessionRecovery } from "./components/SessionRecovery";
 import { Users } from "lucide-react";
 import {
@@ -230,6 +233,11 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<"root" | "compute">("root");
   const [paletteQuery, setPaletteQuery] = useState("");
+  const [skillsEntry, setSkillsEntry] = useState<SkillEntry | null>(null);
+  const [focusVersion, setFocusVersion] = useState(0);
+  const [skillRevision, setSkillRevision] = useState(0);
+  const ignoredProjects = useRef(new Set<string>());
+  const skillsEscapeGuardRef = useRef<() => boolean>(() => false);
   const [jobsOpen, setJobsOpen] = useState(false);
 
   const [profiles, setProfiles] = useState<ProfilePublic[]>([]);
@@ -273,6 +281,7 @@ export const App: React.FC = () => {
     // 仅切换视图时保留当前快照、在途读取及手动收起意愿。
     if (action.type === "NARROW_BACK" || action.type === "OPEN_NARROW_PRIMARY" ||
         action.type === "SHOW_CHAT" || action.type === "COLLAPSE_BOT_PANE") return;
+    setSkillsEntry(null);
     selection.current++;
     setConfirmCopy(null);
     setPreview(null);
@@ -618,6 +627,7 @@ export const App: React.FC = () => {
 
   const switchProfile = useCallback((profileId: string) => {
     navigate({ type: "SWITCH_PROFILE", profileId });
+    setToast(null);
     setCatalog(null);
     setBotsWorkspace(null);
     setConnection(null);
@@ -1039,6 +1049,7 @@ export const App: React.FC = () => {
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({
+    skillsEntry,
     confirmCopy,
     paletteOpen, paletteMode,
     botsSheetOpen,
@@ -1052,7 +1063,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const togglePalette = (mode: "compute" | "root") => {
-      if (overlaysRef.current.confirmCopy) return;
+      if (overlaysRef.current.confirmCopy || overlaysRef.current.skillsEntry) return;
       if (overlaysRef.current.paletteOpen && overlaysRef.current.paletteMode === mode) {
         setPaletteOpen(false);
       } else {
@@ -1062,6 +1073,10 @@ export const App: React.FC = () => {
     const nativeCompute = () => togglePalette("compute");
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (overlaysRef.current.skillsEntry) {
+        if (e.key === "Escape" && !skillsEscapeGuardRef.current()) setSkillsEntry(null);
+        return;
+      }
       if (overlaysRef.current.confirmCopy) { if (e.key === "Escape") setConfirmCopy(null); return; }
       if (e.metaKey || e.ctrlKey) {
         const key = e.key.toLowerCase();
@@ -1147,6 +1162,7 @@ export const App: React.FC = () => {
     streamSupportsSteer.current = Boolean(connection?.capabilities?.supportsSteer);
     streamingRef.current = true;
     setAdmitted(false);
+    let mayChangeSkills = /^\s*\/learn\s/.test(request.prompt);
     let accepted = false;
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
@@ -1301,6 +1317,7 @@ export const App: React.FC = () => {
           break;
         }
         case "tool_call_started": {
+          if (ev.name === "skill_manage") mayChangeSkills = true;
           flushPendingDeltas();
           setThreads((prev) =>
             patchMessage(prev, (message) => {
@@ -1404,6 +1421,8 @@ export const App: React.FC = () => {
         }
         case "completed": {
           if (!finish()) return;
+          if (mayChangeSkills && navRef.current.activeProfileId === activeProfileId &&
+              navRef.current.draftTargetBotId === (request.botId ?? "default")) setSkillRevision(v => v+1);
           setThreads((prev) =>
             prev.map((thread) => {
               if (thread.id !== threadId) return thread;
@@ -1832,7 +1851,10 @@ export const App: React.FC = () => {
         reservations.current.delete(destination);
         const action = { type: "BIND_NEW_THREAD_CREATED", threadId: targetThreadId, botId } as const;
         appendTurn();
-        consume(draftSlotKeyOf(reduceNav(nav, action)));
+        const boundSlot = draftSlotKeyOf(reduceNav(nav, action));
+        const ignored = JSON.stringify([draftKey, workingDir]);
+        if (ignoredProjects.current.delete(ignored)) ignoredProjects.current.add(JSON.stringify([boundSlot, workingDir]));
+        consume(boundSlot);
         forgetLegacyEffort(activeProfileId, botId, "");
         // 等待首帧时可能已经切走了。只写原槽和原会话，不切回、不抢焦点。
         if (selection.current === origin && navRef.current.narrowView === nav.narrowView) navigate(action);
@@ -1985,14 +2007,38 @@ export const App: React.FC = () => {
     showToast("已创建本地会话。确认内容后再发送");
   };
 
+  const skillScope: SkillScope = {profileId:activeProfileId, botId:activeBotId, transport:native?"gateway":"api",
+    sessionId:native ? currentThread?.remoteSessionId : null, workingDir:activeWorkingDir};
+  const skillKey = JSON.stringify([draftKey, skillScope]);
+  const skills = useSkillCatalog(skillScope, !!connection?.ok && !denied, skillRevision);
+  const refreshSkills = (scope:SkillScope) => {
+    const now = navRef.current;
+    if (scope.profileId === now.activeProfileId && scope.botId === now.draftTargetBotId)
+      setSkillRevision(v => v+1);
+  };
+  const insertSkill = (text:string) => {
+    if (draftSlotKeyOf(navRef.current) !== draftKey) return;
+    const caret = skillsEntry?.mentionCaret;
+    updateDraft(d => {
+      if (caret != null && text.startsWith("@") && d.text === draft.text) {
+        const result = completeSkill(d.text, caret, text.slice(1).trim());
+        if (result.text !== d.text) return {...d, text:result.text, textVersion:(d.textVersion ?? 0)+1};
+      }
+      return appendSkillDraft(d,text);
+    });
+    setSkillsEntry(null);
+    navigate({type:"SHOW_CHAT"});
+    setFocusVersion(v => v+1);
+  };
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
-    visible: showChat && !paletteOpen && !botsSheetOpen && !roundtableOpen && !jobsOpen && !confirmCopy,
+    focusVersion, onOpenSkillsSheet: setSkillsEntry,
+    visible: showChat && !skillsEntry && !paletteOpen && !botsSheetOpen && !roundtableOpen && !jobsOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
     sendBlocked: blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
     canSteer: admitted && canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
-    skills: catalog?.skills ?? [],
+    skills,
     bots,
     activeBotId,
     isCanonicalBotChat: Boolean(currentThread?.isCanonicalBotChat),
@@ -2144,6 +2190,7 @@ export const App: React.FC = () => {
               key={activeThreadId}
               messages={currentMessages}
               onDecideApproval={handleDecideApproval}
+              onLearnFromMessage={() => insertSkill(composeLearnDraft())}
               onForkFromHere={handleForkFromHere}
               onContinueIncomplete={draft.hold || currentThread?.readOnly ? undefined : handleContinueIncomplete}
             />
@@ -2189,12 +2236,15 @@ export const App: React.FC = () => {
             {listing.error} <button className="underline" onClick={() => void loadPage(activeProfileId, activeBotId, 0, true)}>重试</button>
           </p>}
           {draft.reasoningEffort && !compute.hasEffortOverride && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{checkingCompute ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
+          {activeWorkingDir && botsWorkspace?.isLocalGateway && !currentThread?.participantBotIds &&
+            <ProjectSkillsTrustBar key={skillKey} slot={draftKey} scope={skillScope} ignored={ignoredProjects} onChanged={refreshSkills}/>}
           <Composer centered={showStageZero} {...composerProps} />
         </div>
       </main>
 
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
       <CommandPalette
+        onOpenSkillsSheet={setSkillsEntry}
         initialMode={paletteMode}
         effectiveCompute={compute}
         scope={computeScope}
@@ -2242,7 +2292,11 @@ export const App: React.FC = () => {
       />
 
       {/* 专家分身：花名册、新建、改 SOUL.md。单分身时这里是唯一能建第二位的入口 */}
+      {skillsEntry && <SkillsSheet key={skillKey} entry={skillsEntry} scope={skillScope} bots={bots}
+        escapeGuardRef={skillsEscapeGuardRef} onChanged={refreshSkills} onClose={()=>setSkillsEntry(null)}
+        onNotify={showToast} onInsert={insertSkill}/>}
       <BotsSheet
+        onManageBotSkills={lockedBot=>{setBotsSheetOpen(false); setSkillsEntry({lockedBot});}}
         key={activeProfileId}
         activeProfile={activeProfile}
         profileId={activeProfileId}

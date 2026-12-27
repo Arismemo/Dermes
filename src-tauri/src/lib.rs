@@ -4,6 +4,7 @@ pub mod config;
 pub mod hermes;
 pub mod management;
 mod native_gateway;
+mod skills;
 mod transport;
 pub mod tunnel;
 use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
@@ -951,6 +952,16 @@ pub fn run() {
             steer_stream,
             respond_approval,
             fetch_workspace_catalog,
+            skills::fetch_skills_workspace,
+            skills::read_skill_markdown,
+            skills::save_skill_markdown,
+            skills::toggle_skill_enabled,
+            skills::install_external_skill,
+            skills::delete_custom_skill,
+            skills::set_bot_bundled_opt_out,
+            skills::reveal_skill_in_finder,
+            skills::probe_cwd_skills,
+            skills::trust_cwd_skills,
             list_bot_sessions,
             fetch_sessions_page,
             create_bot_session,
