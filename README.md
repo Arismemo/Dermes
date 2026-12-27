@@ -38,13 +38,22 @@ The screenshots were taken against a mock API server; all content in them is syn
 - **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer notes, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
 - **Attachments without buttons.** Paste a screenshot (`⌘V`) or drop images and text or code files onto the window. Thumbnails and file chips appear only while something is attached. Images go in as image data (up to 8 MB, downscaled when large) and text files up to 200 KB are inlined as context. Files that look like credentials (`.env`, `*.pem`, `*.key`) are skipped.
 - **Skills, working directory, and model per conversation.** `@` opens a completion list of the skills installed on the server. `/cwd <path>` binds the conversation to a working directory and `/model` overrides the model for that conversation only; each shows as a chip under the input that clears with one click.
+- **Expert bots (Bot Mode).** The Hermes profiles of a node appear as bots, each with its own `SOUL.md`, model, and memory. On a node with the default profile alone, nothing changes. From the second bot on, a compact roster sits at the top of the sidebar and the title bar shows which bot the conversation goes to.
+- **Permanent Bot Chat.** Click a bot in the roster to open its permanent conversation. It is bound to the server session titled "Bot Chat", which is the session Hermes gives the bot roster and the `message_agent` tool. `/new` and `/reset` in this conversation send `/compact` instead, so the context is compressed without starting over. `⌘N` opens a regular conversation under the same bot.
+- **Bots panel.** `/bots` opens the panel to create, edit, and delete bots: id, name, one-line description, model, and `SOUL.md`. These need a local gateway, because Dermes reads and writes the profile files under `~/.hermes`. It creates a bot with `hermes profile create <id> --clone-from default` and deletes it with `hermes profile delete <id>`. On other nodes the panel only lists what the node reports.
+- **`@` a bot.** With two or more bots, `@` lists the other bots above the skills, so a bot can be called into any conversation.
+- **Roundtable.** `/group` picks 2 to 4 bots to discuss one question. They speak one after another, for at most 2 rounds and 6 speeches in total. A bot with nothing to add answers `[PASS]` and leaves no bubble; a bot that mentions another bot with `@id` sends it back in the next round. `Esc` stops the whole discussion. On a node with one bot, `/group` opens the bots panel instead.
 - **Sessions across platforms.** The sidebar merges local conversations with sessions started elsewhere (CLI, Telegram, Slack, cron) and tags each with its source. Opening one loads its history, and Fork on an answer branches the conversation from that point.
-- **Scheduled jobs.** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs.
+- **Scheduled jobs.** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs. With two or more bots, the panel gets a filter chip for each bot, and a job created under a bot is stored with that bot.
 - **Multiple nodes and SSH tunnels.** Profiles live in one TOML file, and a profile can open an SSH port forward before connecting. The node switcher appears only with two or more profiles; a status capsule appears only when the connection fails.
 
 ## How it works
 
 Dermes is a Tauri 2 app: a React interface rendered by the system WebKit view, with a Rust backend. The interface never calls Hermes itself. Every request and event stream goes through a Rust command, which keeps the API key out of the web view and needs no CORS configuration. The server stays the source of truth for the conversation context; Dermes only keeps a local copy of what was said.
+
+A bot is a Hermes profile under `~/.hermes/profiles/`. A request for a bot goes to `/p/<bot_id>/` on the same node, through the same SSH tunnel, and the gateway checks it against that profile's own `API_SERVER_KEY`. A bot created from Dermes gets the node's API key in its `.env` when it does not have one; a profile without a key, or with a different one, is refused by the gateway and Dermes reports it. If the gateway does not route a bot at all (`404`), Dermes reports that too and does not send the message to the default bot. On a local gateway, the bots panel can write `gateway.multiplex_profiles: true` into `~/.hermes/config.yaml`; the gateway has to be restarted to pick it up.
+
+Creating a bot copies the skills of the default profile, which takes a moment and uses as much disk space as those skills.
 
 Stop, steer, and approvals need the Runs API. On servers that do not provide it, `Esc` only closes the local stream and the task keeps running on the server, the input box is disabled until the task ends, and approvals are not available.
 
@@ -150,7 +159,7 @@ The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single 
 | `⌘N` | New conversation |
 | `⌘B` | Pin or unpin the sidebar |
 | `⌘,` | Open `config.toml` in the default editor |
-| `@` | Pick a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
+| `@` | Pick a bot or a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
 | `Enter` while a task is running | Send the text as a steer message |
 | `Y`, `S`, `N` | On an approval card: allow once, allow for this session, deny |
 
@@ -161,7 +170,10 @@ Commands typed into the palette:
 | `/cwd <path>` | Bind the current conversation to a working directory |
 | `/model` | Override the model for the current conversation |
 | `/jobs` | Open the cron jobs panel |
+| `/bots` | Open the bots panel |
+| `/group` | Start a roundtable with 2 to 4 bots |
 | `/fork` | Branch the current conversation from its latest answer |
+| `/new`, `/reset` | Start a new conversation. In a bot's permanent Bot Chat they send `/compact` instead |
 
 ## Build from source
 
@@ -193,7 +205,7 @@ codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.ap
 
 ## Documentation
 
-Design and implementation notes are in [`docs/`](docs): files `01` to `03` cover v0.2 and files `04` to `06` cover v0.3. They are written in Chinese.
+Design and implementation notes are in [`docs/`](docs): files `01` to `03` cover v0.2, files `04` to `06` cover v0.3, and files `07` and `08` cover v0.3.1 and v0.4. They are written in Chinese.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the development setup, the checks that CI runs, and the pull request flow. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
 
