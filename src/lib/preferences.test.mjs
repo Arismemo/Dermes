@@ -9,8 +9,11 @@ import { parseSlashCommand } from "./composerInput.ts";
 
 test("only typed UI fields survive storage, including strict boolean defaults", () => {
   assert.deepEqual(sanitizePreferences({ language: "fr", sendKeyMode: "other", autoExpandTrace: "false",
-    theme: [], fontScale: null, apiKey: "ignored" }), DEFAULT_UI_PREFERENCES);
-  const sample = {language:"ja",sendKeyMode:"mod_enter",autoExpandTrace:true,theme:"dark",fontScale:"compact"};
+    theme: [], fontScale: null, notifications: "everything", apiKey: "ignored" }), DEFAULT_UI_PREFERENCES);
+  const sample = {language:"ja",sendKeyMode:"mod_enter",autoExpandTrace:true,theme:"dark",fontScale:"compact",notifications:"off"};
+  for (const notifications of ["off","approvals","all"]) assert.equal(sanitizePreferences({notifications}).notifications, notifications);
+  // 旧版本存下来的设置里没有这一项，按默认开启
+  assert.equal(sanitizePreferences({theme:"dark"}).notifications, "all");
   let data;
   saveUiPreferences(sample, { setItem(key, value) { assert.equal(key, UI_PREFS_STORAGE_KEY); data = value; } });
   assert.deepEqual(loadUiPreferences({ getItem: () => data }), sample);

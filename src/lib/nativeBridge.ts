@@ -1,5 +1,8 @@
 import type { ToolCallItem } from "../types.ts";
 import { isSecretFile } from "./attachments.ts";
+import type { TranslationKey } from "./i18n.ts";
+import type { NotificationMode } from "./preferences.ts";
+import { normalizeSkillInstallTarget } from "./skills.ts";
 
 /** 与 Rust 侧一次核验的上限一致 */
 const MAX_CANDIDATES = 4;
@@ -94,4 +97,111 @@ export function extractCandidateArtifactPaths(content: string, toolCalls?: ToolC
     }
   }
   return found;
+}
+
+/** 与 Rust 侧队列的单条上限一致 */
+const MAX_LINK_CHARS = 64 * 1024;
+const MAX_LINK_DRAFT_CHARS = 4000;
+const BOT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/** 外部链接最多能要求的事。没有一种会自己发送消息或安装技能 */
+export type DeepLinkIntent =
+  | { kind: "install-skill"; identifier: string }
+  | { kind: "open-chat"; botId: string; draft: string }
+  | { kind: "open-settings" };
+
+/**
+ * 链接里的草稿来自网页或别的应用，用户要能看见自己将要发送的全部内容：
+ * 去掉控制字符，以及零宽、反转方向和标签区这类看不见的字符。换行和制表符留着
+ */
+function visibleDraft(raw: string): string {
+  return raw
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\u{e0000}-\u{e0fff}]/gu, "")
+    .slice(0, MAX_LINK_DRAFT_CHARS)
+    // 不留半个表情
+    .replace(/[\ud800-\udbff]$/, "");
+}
+
+/** 解析 dermes:// 与 hermes:// 唤起链接。不认识的、超长的、格式不对的一律返回 null */
+export function parseDermesDeepLink(raw: unknown): DeepLinkIntent | null {
+  if (typeof raw !== "string" || raw.length > MAX_LINK_CHARS) return null;
+  let link: URL;
+  try {
+    link = new URL(raw);
+  } catch {
+    return null;
+  }
+  const dermes = link.protocol === "dermes:";
+  if (!dermes && link.protocol !== "hermes:") return null;
+  if (!link.hostname || link.username || link.password || link.port) return null;
+  const route = (link.hostname + link.pathname).toLowerCase().replace(/\/$/, "");
+  // 同名参数出现两次时说不清以哪个为准，不猜
+  const param = (name: string) => {
+    const values = link.searchParams.getAll(name);
+    return values.length > 1 ? null : values[0] ?? "";
+  };
+
+  if (route === "skill/install") {
+    const identifier = param("identifier")?.trim();
+    if (!identifier) return null;
+    const target = normalizeSkillInstallTarget(identifier);
+    return target.ok && target.identifier === identifier ? { kind: "install-skill", identifier } : null;
+  }
+  if (!dermes) return null;
+  if (route === "settings") return { kind: "open-settings" };
+  if (route === "new" || route === "chat") {
+    const botId = param("space");
+    const draft = param("draft");
+    if (botId === null || draft === null || (botId && !BOT_ID.test(botId))) return null;
+    return { kind: "open-chat", botId: botId || "default", draft: visibleDraft(draft) };
+  }
+  return null;
+}
+
+/** 从提交到结束至少这么久，才算值得提醒的长任务 */
+export const LONG_TURN_MS = 15_000;
+
+/** 对话里发生的、可能要提醒用户的事。botId 为 null 是整场圆桌 */
+export type NoticeEvent =
+  | { kind: "approval"; botId: string; toolName: string; key: string }
+  | { kind: "finished" | "failed"; botId: string | null; elapsedMs: number };
+
+type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+/** 通知和提示里对一位分身的称呼。分身表也来自服务端，格式不对的 id 不照抄 */
+export function agentLabel(botId: string): string {
+  return botId !== "default" && BOT_ID.test(botId) ? "@" + botId : "Hermes";
+}
+
+export function formatDuration(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes}m ${seconds % 60}s` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/**
+ * 按用户的偏好决定这件事要不要提醒、怎么写。文字里只有身份、工具名和耗时。
+ * 工具名由服务端给，可能夹带命令：不像一个工具名的整个换掉，不截取其中一段
+ */
+export function noticeFor(mode: NotificationMode, event: NoticeEvent, t: Translate) {
+  if (mode === "off") return null;
+  if (event.kind === "approval") {
+    const named = typeof event.toolName === "string" && /^[A-Za-z0-9][\w.:-]{0,63}$/.test(event.toolName);
+    const tool = named ? event.toolName : t("notice.approval.tool");
+    return {
+      title: t("notice.approval.title"),
+      body: t("notice.approval.body", { agent: agentLabel(event.botId), tool }),
+      urgent: true,
+    };
+  }
+  if (mode !== "all" || event.elapsedMs < LONG_TURN_MS) return null;
+  const duration = formatDuration(event.elapsedMs);
+  return {
+    title: t(`notice.${event.kind}.title`),
+    body: event.botId === null ? t(`notice.${event.kind}.roundtable`, { duration })
+      : t(`notice.${event.kind}.body`, { agent: agentLabel(event.botId), duration }),
+    urgent: false,
+  };
 }

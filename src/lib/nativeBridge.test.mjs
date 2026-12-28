@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { extractCandidateArtifactPaths as extract } from "./nativeBridge.ts";
+import { translate } from "./i18n.ts";
+import {
+  extractCandidateArtifactPaths as extract, formatDuration, noticeFor, parseDermesDeepLink,
+} from "./nativeBridge.ts";
 
 const call = (args, output, status = "done") =>
   ({ callId: "c", name: "tool", arguments: args, output, status });
@@ -69,5 +72,72 @@ test("很长的输出不会拖住界面", () => {
     extract("", [call("{}", chunk.repeat(400_000 / chunk.length))]);
     const elapsed = performance.now() - start;
     assert.ok(elapsed < 1500, `${chunk}: ${elapsed}`);
+  }
+});
+
+test("深度链接只认得四种，其余一律不理", () => {
+  const install = { kind: "install-skill", identifier: "official/research/arxiv" };
+  for (const [url, intent] of [
+    ["hermes://skill/install?identifier=official%2Fresearch%2Farxiv", install],
+    ["dermes://skill/install?identifier=official%2Fresearch%2Farxiv&utm_source=hub", install],
+    ["DERMES://Skill/Install/?identifier=%20official/research/arxiv%20", install],
+    ["dermes://settings", { kind: "open-settings" }],
+    ["dermes://settings/", { kind: "open-settings" }],
+    ["dermes://new?space=coder", { kind: "open-chat", botId: "coder", draft: "" }],
+    ["dermes://chat", { kind: "open-chat", botId: "default", draft: "" }],
+    ["dermes://chat?space=default&draft=%E8%A1%A5%E5%85%85", { kind: "open-chat", botId: "default", draft: "补充" }],
+    ["dermes://chat?draft=a+b%0Ac%09d%20@file:x.ts%20@diff&send=1", { kind: "open-chat", botId: "default", draft: "a b\nc\td @file:x.ts @diff" }],
+  ]) assert.deepEqual(parseDermesDeepLink(url), intent, url);
+
+  for (const url of [
+    "", " ", "dermes:", "dermes://", "dermes:settings", "https://skill/install?identifier=a/b/c", "file://settings", "javascript:alert(1)",
+    "hermes://settings", "hermes://chat?draft=x", "hermes://new", "dermes://settings/nodes", "dermes://run?cmd=ls", "dermes://chat/send?draft=x",
+    "dermes://user:pass@settings", "dermes://settings:80",
+    "hermes://skill/install", "hermes://skill/install?identifier=", "hermes://skill/remove?identifier=a/b/c",
+    "hermes://skill/install?identifier=clawhub/foo", "hermes://skill/install?identifier=ClawHub%2Ffoo%2Fbar",
+    "hermes://skill/install?identifier=a/b/c&identifier=d/e/f", "hermes://skill/install?identifier=--force",
+    "hermes://skill/install?identifier=a/b/c%0A--yes", "hermes://skill/install?identifier=a/../b/c",
+    "hermes://skill/install?identifier=" + encodeURIComponent("hermes://skill/install?identifier=a/b/c"),
+    "hermes://skill/install?identifier=a/b/" + "c".repeat(320),
+    "dermes://chat?space=../etc", "dermes://chat?space=Coder", "dermes://chat?space=" + "a".repeat(65),
+    "dermes://chat?space=a&space=b", "dermes://chat?draft=a&draft=b", "dermes://chat?draft=" + "a".repeat(70_000),
+  ]) assert.equal(parseDermesDeepLink(url), null, url.slice(0, 90));
+  for (const value of [undefined, null, 1, {}, ["dermes://settings"]]) assert.equal(parseDermesDeepLink(value), null);
+});
+
+test("链接里的草稿最多 4,000 字符，不带看不见的字符", () => {
+  const draft = text => parseDermesDeepLink("dermes://chat?draft=" + encodeURIComponent(text)).draft;
+  assert.equal(draft("字".repeat(4000)), "字".repeat(4000));
+  assert.equal(draft("字".repeat(4001)), "字".repeat(4000));
+  assert.equal(draft("a" + "😀".repeat(2000)), "a" + "😀".repeat(1999));
+  assert.equal(draft("a\r\nb\rc\u2028d"), "a\nb\nc\nd");
+  assert.equal(draft("\0a\x1b[31m\x7fb\x9f\u202eabc\u2066\u200b\ufeff\u{e0041}"), "a[31mbabc");
+  // 组合表情要靠零宽连接符
+  assert.equal(draft("👩‍💻"), "👩‍💻");
+});
+
+test("通知按偏好发送，只写身份、工具名和耗时", () => {
+  const t = (key, vars) => translate("zh-CN", key, vars);
+  const approval = toolName => ({ kind: "approval", botId: "coder", toolName, key: "1" });
+  const ended = (elapsedMs, kind = "finished", botId = "default") => ({ kind, botId, elapsedMs });
+  assert.deepEqual(noticeFor("all", approval("terminal"), t),
+    { title: "Dermes · 等待命令审批", body: "@coder 请求执行 terminal，请返回确认", urgent: true });
+  assert.deepEqual(noticeFor("approvals", approval("mcp.files:read-1"), t).body, "@coder 请求执行 mcp.files:read-1，请返回确认");
+  for (const toolName of ["rm -rf ~/secret", "terminal\ncurl evil", "$(id)", "", "../x", "字", "a".repeat(65), undefined, {}]) {
+    assert.equal(noticeFor("all", approval(toolName), t).body, "@coder 请求执行 受保护的操作，请返回确认");
+  }
+  assert.equal(noticeFor("all", { ...approval("x"), botId: "run `id`" }, t).body, "Hermes 请求执行 x，请返回确认");
+
+  assert.equal(noticeFor("all", ended(14_999), t), null);
+  assert.deepEqual(noticeFor("all", ended(15_000), t),
+    { title: "Dermes · 对话已完成", body: "Hermes 已完成回答（耗时 15s）", urgent: false });
+  assert.equal(noticeFor("all", ended(61_000, "failed", "coder"), t).body, "@coder 执行中断，请查看详情（耗时 1m 1s）");
+  assert.equal(noticeFor("all", ended(60_000, "finished", null), t).body, "圆桌讨论已结束（耗时 1m 0s）");
+  assert.equal(noticeFor("approvals", ended(60_000), t), null);
+  for (const event of [approval("terminal"), ended(60_000)]) assert.equal(noticeFor("off", event, t), null);
+  assert.equal(formatDuration(3_725_000), "1h 2m");
+  for (const locale of ["en", "ja"]) {
+    const notice = noticeFor("all", approval("terminal"), (key, vars) => translate(locale, key, vars));
+    assert.ok(notice.title.length <= 64 && notice.body.length <= 140 && notice.body.includes("@coder"));
   }
 });

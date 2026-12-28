@@ -1,6 +1,81 @@
 /** 由 i18n.ts 并入总字典。en 与 ja 必须覆盖 zh 的每个键 */
-const zh = {} as const;
+const zh = {
+  "settings.notifications.label": "后台通知提醒",
+  "settings.notifications.off": "关闭",
+  "settings.notifications.approvals": "仅待审批时",
+  "settings.notifications.all": "审批与长任务完成",
+  "settings.notifications.desc": "只在窗口处于后台时提醒，长任务指耗时 15 秒以上的回答或圆桌讨论。通知只写身份、工具名和耗时，不含命令和回答内容。",
+
+  "notice.approval.title": "Dermes · 等待命令审批",
+  "notice.approval.body": "{agent} 请求执行 {tool}，请返回确认",
+  "notice.approval.tool": "受保护的操作",
+  "notice.finished.title": "Dermes · 对话已完成",
+  "notice.finished.body": "{agent} 已完成回答（耗时 {duration}）",
+  "notice.finished.roundtable": "圆桌讨论已结束（耗时 {duration}）",
+  "notice.failed.title": "Dermes · 执行中断",
+  "notice.failed.body": "{agent} 执行中断，请查看详情（耗时 {duration}）",
+  "notice.failed.roundtable": "圆桌讨论中断，请查看详情（耗时 {duration}）",
+  "notice.jump": "跳转至待处理对话",
+  "notice.jumpNode": "切换到节点 {node} 并跳转至待处理对话",
+  "notice.dismiss": "忽略",
+  "notice.gone": "找不到原来的节点，没有跳转",
+
+  "link.waiting": "已收到外部链接，关闭当前窗口后继续",
+  "link.filled": "已把外部链接的内容填入 {agent} 的草稿，请检查后再发送",
+  "link.unknownSpace": "当前节点没有 @{space}，外部链接的内容没有填入",
+  "link.unverifiedSpace": "暂时无法确认 @{space} 是否存在，外部链接的内容没有填入",
+} as const;
 type Strings = Record<keyof typeof zh, string>;
-const en: Strings = {};
-const ja: Strings = {};
+const en: Strings = {
+  "settings.notifications.label": "Background Notifications",
+  "settings.notifications.off": "Off",
+  "settings.notifications.approvals": "Approvals only",
+  "settings.notifications.all": "Approvals and long tasks",
+  "settings.notifications.desc": "Sent only while the window is in the background. A long task is an answer or roundtable that takes 15 seconds or more. Notifications name the agent, the tool and the duration, never commands or answers.",
+
+  "notice.approval.title": "Dermes · Approval needed",
+  "notice.approval.body": "{agent} wants to run {tool}. Return to Dermes to decide.",
+  "notice.approval.tool": "a protected action",
+  "notice.finished.title": "Dermes · Answer ready",
+  "notice.finished.body": "{agent} finished ({duration})",
+  "notice.finished.roundtable": "The roundtable finished ({duration})",
+  "notice.failed.title": "Dermes · Interrupted",
+  "notice.failed.body": "{agent} was interrupted. Open Dermes for details ({duration}).",
+  "notice.failed.roundtable": "The roundtable was interrupted. Open Dermes for details ({duration}).",
+  "notice.jump": "Go to the waiting conversation",
+  "notice.jumpNode": "Switch to node {node} and go to the waiting conversation",
+  "notice.dismiss": "Dismiss",
+  "notice.gone": "The original node no longer exists",
+
+  "link.waiting": "Link received. Close the current window to continue.",
+  "link.filled": "Text from an external link was added to the {agent} draft. Review it before sending.",
+  "link.unknownSpace": "This node has no @{space}. The text from the link was not added.",
+  "link.unverifiedSpace": "Could not check whether @{space} exists. The text from the link was not added.",
+};
+const ja: Strings = {
+  "settings.notifications.label": "バックグラウンド通知",
+  "settings.notifications.off": "オフ",
+  "settings.notifications.approvals": "承認待ちのみ",
+  "settings.notifications.all": "承認と長時間タスク",
+  "settings.notifications.desc": "ウィンドウがバックグラウンドにあるときだけ通知します。長時間タスクは 15 秒以上かかった回答またはラウンドテーブルです。通知に含まれるのはエージェント、ツール名、所要時間だけで、コマンドや回答の内容は含まれません。",
+
+  "notice.approval.title": "Dermes · 承認待ち",
+  "notice.approval.body": "{agent} が {tool} の実行を求めています。Dermes に戻って確認してください",
+  "notice.approval.tool": "保護された操作",
+  "notice.finished.title": "Dermes · 回答が完了しました",
+  "notice.finished.body": "{agent} の回答が完了しました（{duration}）",
+  "notice.finished.roundtable": "ラウンドテーブルが終了しました（{duration}）",
+  "notice.failed.title": "Dermes · 中断されました",
+  "notice.failed.body": "{agent} が中断されました。詳細を確認してください（{duration}）",
+  "notice.failed.roundtable": "ラウンドテーブルが中断されました。詳細を確認してください（{duration}）",
+  "notice.jump": "待機中の会話へ移動",
+  "notice.jumpNode": "ノード {node} に切り替えて待機中の会話へ移動",
+  "notice.dismiss": "無視",
+  "notice.gone": "元のノードが見つからないため、移動しませんでした",
+
+  "link.waiting": "外部リンクを受け取りました。現在のウィンドウを閉じると続行します",
+  "link.filled": "外部リンクの内容を {agent} の下書きに追加しました。確認してから送信してください",
+  "link.unknownSpace": "このノードに @{space} はありません。リンクの内容は追加されませんでした",
+  "link.unverifiedSpace": "@{space} の有無を確認できません。リンクの内容は追加されませんでした",
+};
 export const NATIVE_EVENTS = { zh, en, ja };

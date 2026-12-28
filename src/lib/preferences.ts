@@ -7,6 +7,8 @@ export type LanguagePreference = "system" | "zh-CN" | "en" | "ja";
 export type ResolvedLocale = "zh-CN" | "en" | "ja";
 export type FontScalePreference = "compact" | "default" | "comfortable";
 export type SendKeyMode = "enter" | "mod_enter";
+/** 窗口在后台时发哪些系统通知：不发、只有等待审批、审批和长任务结束 */
+export type NotificationMode = "off" | "approvals" | "all";
 
 export interface UiPreferences {
   theme: ThemePreference;
@@ -14,6 +16,7 @@ export interface UiPreferences {
   fontScale: FontScalePreference;
   sendKeyMode: SendKeyMode;
   autoExpandTrace: boolean;
+  notifications: NotificationMode;
 }
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
@@ -22,6 +25,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   fontScale: "default",
   sendKeyMode: "enter",
   autoExpandTrace: false,
+  notifications: "all",
 };
 
 export function sanitizePreferences(raw: unknown): UiPreferences {
@@ -47,6 +51,10 @@ export function sanitizePreferences(raw: unknown): UiPreferences {
         : "default",
     sendKeyMode: obj.sendKeyMode === "mod_enter" ? "mod_enter" : "enter",
     autoExpandTrace: obj.autoExpandTrace === true,
+    notifications:
+      obj.notifications === "off" || obj.notifications === "approvals"
+        ? obj.notifications
+        : "all",
   };
 }
 
