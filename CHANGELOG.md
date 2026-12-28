@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Refined both sidebar dividers with a thin neutral hover line and a stronger drag indicator, keeping the same grab area.
 - Fixed Markdown exports where a steering note inside a redacted field could split the following paragraph.
 
 ## 0.6.0 - 2026-12-28

@@ -225,6 +225,45 @@ def geometry(page):
     assert page.evaluate("original===document.querySelector('main textarea')")
 
 
+def dividers(page):
+    page.goto(url)
+    page.wait_for_function("records.some(r=>r.cmd==='fetch_bots_workspace')")
+    page.keyboard.press("Meta+b")
+    grips = page.get_by_role("separator")
+    expect(grips).to_have_count(2)
+    for theme, color in [("light", "rgb(0, 0, 0)"), ("dark", "rgb(255, 255, 255)")]:
+        page.emulate_media(color_scheme=theme, reduced_motion="reduce")
+        for grip in grips.all():
+            def check(width, opacity):
+                assert grip.evaluate("""el => {
+                    const line = getComputedStyle(el, '::after');
+                    return [getComputedStyle(el).backgroundColor, line.width, line.opacity,
+                            line.backgroundColor, line.transitionDuration];
+                }""") == ["rgba(0, 0, 0, 0)", width, opacity, color, "0s"]
+
+            box = grip.bounding_box()
+            assert box["width"] == 8
+            start = int(grip.get_attribute("aria-valuenow"))
+            check("1px", "0")
+            # Start near the edge of the transparent grab area, outside the line.
+            page.mouse.move(box["x"] + 1, 160)
+            check("1px", "0.2")
+            page.mouse.down()
+            page.mouse.move(box["x"] + 13, 160)
+            expect(grip).to_have_attribute("aria-valuenow", str(start + 12))
+            check("2px", "0.42")
+            page.mouse.up()
+            check("1px", "0.2")
+            page.mouse.move(700, 160)
+            check("1px", "0")
+            grip.press("ArrowRight")
+            expect(grip).to_have_attribute("aria-valuenow", str(start + 22))
+            check("1px", "0.65")
+            grip.blur()
+    page.emulate_media(reduced_motion="no-preference")
+    assert grips.first.evaluate("el=>getComputedStyle(el,'::after').transitionDuration") == "0.12s"
+
+
 def inspector(page):
     page.goto(url)
     press = page.keyboard.press
@@ -356,7 +395,7 @@ if __name__ == "__main__":
         url = f"http://127.0.0.1:{server.server_port}/"
         Thread(target=server.serve_forever, daemon=True).start()
         browser = pw.chromium.launch(channel="chrome", headless=True)
-        for case in (landing, geometry, inspector, remote):
+        for case in (landing, geometry, dividers, inspector, remote):
             page = browser.new_page(viewport={"width":1200,"height":800})
             page.set_default_timeout(5000)
             errors = []

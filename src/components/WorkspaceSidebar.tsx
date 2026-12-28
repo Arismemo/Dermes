@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { ChevronLeft, PanelLeft, Plus, RefreshCw, Settings, Trash2, Users } from "lucide-react";
 import { botAccentHex } from "../lib/bots";
 import { accessDenied, type Directory } from "../lib/sessionDirectory";
@@ -39,14 +39,22 @@ function Column({ width, label, onResize, children }: {
   width: number; label: string; onResize?: (width: number) => void; children: ReactNode;
 }) {
   const start = useRef(0);
+  function endDrag(e: PointerEvent<HTMLDivElement>) {
+    delete e.currentTarget.dataset.dragging;
+  }
   return <div style={{ width }} className="relative shrink-0 h-full">
     {children}
     {onResize && <div role="separator" aria-orientation="vertical" aria-label={label} aria-valuenow={width} aria-valuemax={420}
-      tabIndex={0} className="absolute z-10 -right-1 top-11 bottom-0 w-2 cursor-col-resize touch-none hover:bg-sky-500/30 focus-visible:bg-sky-500/30"
+      tabIndex={0} className="absolute z-10 -right-1 top-11 bottom-0 w-2 cursor-col-resize touch-none sidebar-resizer"
       onPointerDown={e => {
+        if (!e.isPrimary || e.button !== 0) return;
         start.current = e.clientX - width;
         e.currentTarget.setPointerCapture(e.pointerId);
+        e.currentTarget.dataset.dragging = "true";
       }}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onLostPointerCapture={endDrag}
       onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) onResize(e.clientX - start.current); }}
       onKeyDown={e => {
         if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
