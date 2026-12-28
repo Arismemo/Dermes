@@ -1,9 +1,9 @@
 """Mock IPC only. Run against the local production bundle."""
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from playwright.sync_api import sync_playwright, expect
+from browser_support import Server, open_browser
 from workspace_browser import WORKSPACE, Quiet, attach
 
 REFS = WORKSPACE + r"""
@@ -145,9 +145,8 @@ def check(page, url, mode):
 
 if __name__=="__main__":
     handler=partial(Quiet,directory=str(Path(__file__).resolve().parents[1]/"dist"))
-    with ThreadingHTTPServer(("127.0.0.1",0),handler) as server,sync_playwright() as pw:
+    with Server(("127.0.0.1",0),handler) as server,sync_playwright() as pw, open_browser(pw) as browser:
         Thread(target=server.serve_forever,daemon=True).start()
-        browser=pw.chromium.launch(channel="chrome",headless=True)
         for mode in ("api","gateway","remote","ssh","ssh_api"):
             page=browser.new_page()
             errors=[]
@@ -157,4 +156,3 @@ if __name__=="__main__":
             assert not errors, errors
             page.close()
             print(mode,"passed")
-        browser.close()

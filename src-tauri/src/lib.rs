@@ -1234,6 +1234,69 @@ fn new_http_client() -> reqwest::Client {
         .expect("failed to build http client")
 }
 
+/// 原生菜单发给前端的动作，经 `dermes://menu-action` 事件送达。
+/// 走类型化事件而不是往页面注入脚本，页面因此可以启用不含 `unsafe-eval` 的 CSP。
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MenuAction {
+    /// `shortcut`、`compute`、`settings` 或 `config`
+    kind: &'static str,
+    /// 只有 `shortcut` 带键名
+    key: Option<String>,
+    shift: bool,
+}
+
+/// 把菜单项 id 翻译成前端动作。不认识的 id 和名单外的按键返回 `None`。
+#[cfg(target_os = "macos")]
+fn menu_action(id: &str) -> Option<MenuAction> {
+    let plain = |kind| Some(MenuAction { kind, key: None, shift: false });
+    match id {
+        "dermes-compute" => plain("compute"),
+        "dermes-settings" => plain("settings"),
+        "dermes-config" => plain("config"),
+        _ => {
+            let raw = id.strip_prefix("dermes-key-")?;
+            let (key, shift) = match raw.strip_prefix("Shift+") {
+                Some(rest) => (rest, true),
+                None => (raw, false),
+            };
+            matches!(
+                key,
+                "B" | "I" | "N" | "E" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+            )
+            .then(|| MenuAction { kind: "shortcut", key: Some(key.to_owned()), shift })
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod menu_action_tests {
+    use super::menu_action;
+    use serde_json::{json, to_value};
+
+    #[test]
+    fn menu_items_map_to_typed_payloads() {
+        for (id, expected) in [
+            ("dermes-compute", json!({"kind": "compute", "key": null, "shift": false})),
+            ("dermes-settings", json!({"kind": "settings", "key": null, "shift": false})),
+            ("dermes-config", json!({"kind": "config", "key": null, "shift": false})),
+            ("dermes-key-B", json!({"kind": "shortcut", "key": "B", "shift": false})),
+            ("dermes-key-9", json!({"kind": "shortcut", "key": "9", "shift": false})),
+            ("dermes-key-Shift+N", json!({"kind": "shortcut", "key": "N", "shift": true})),
+        ] {
+            assert_eq!(to_value(menu_action(id).unwrap()).unwrap(), expected, "{id}");
+        }
+    }
+
+    #[test]
+    fn unknown_items_and_keys_are_ignored() {
+        for id in ["dermes-minimize", "dermes-key-Q", "dermes-key-0", "dermes-key-", "dermes-key-Shift+", "other"] {
+            assert_eq!(menu_action(id), None, "{id}");
+        }
+    }
+}
+
 pub fn run() {
     let builder = tauri::Builder::default();
     // Tauri 的 Window 菜单首项是 muda 的 Cmd+M Minimize，会在 WebView 之前消费事件。
@@ -1266,25 +1329,13 @@ pub fn run() {
         }
         Ok(menu)
     }).on_menu_event(|app, event| {
+        use tauri::Emitter;
         if let Some(window) = app.get_webview_window("main") {
-            if let Some(key) = event.id().as_ref().strip_prefix("dermes-key-") {
-                let (key, shift) = match key.strip_prefix("Shift+") {
-                    Some(rest) => (rest, true),
-                    None => (key, false),
-                };
-                if matches!(key, "B" | "I" | "N" | "E" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") {
-                    let _ = window.eval(format!(
-                        "window.dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',metaKey:true,shiftKey:{shift}}}))"
-                    ));
-                }
-            } else if event.id() == "dermes-settings" {
-                let _ = window.eval("window.dispatchEvent(new Event('dermes-settings'))");
-            } else if event.id() == "dermes-config" {
-                let _ = window.eval("window.dispatchEvent(new Event('dermes-config'))");
-            } else if event.id() == "dermes-minimize" {
+            let id = event.id().as_ref();
+            if id == "dermes-minimize" {
                 let _ = window.minimize();
-            } else if event.id() == "dermes-compute" {
-                let _ = window.eval("window.dispatchEvent(new Event('dermes-compute'))");
+            } else if let Some(action) = menu_action(id) {
+                let _ = window.emit("dermes://menu-action", action);
             }
         }
     });

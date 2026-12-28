@@ -1,10 +1,10 @@
 """Doc 14 browser regressions, isolated dist, mock IPC and synthetic data only."""
 import os
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from playwright.sync_api import expect, sync_playwright
+from browser_support import Server, open_browser
 from session_browser import MOCK, Quiet, attach
 
 
@@ -392,10 +392,9 @@ def remote(page):
 
 if __name__ == "__main__":
     handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
+    with Server(("127.0.0.1", 0), handler) as server, sync_playwright() as pw, open_browser(pw) as browser:
         url = f"http://127.0.0.1:{server.server_port}/"
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(channel="chrome", headless=True)
         for case in (landing, geometry, dividers, inspector, remote):
             page = browser.new_page(viewport={"width":1200,"height":800})
             page.set_default_timeout(5000)
@@ -406,4 +405,3 @@ if __name__ == "__main__":
             assert not errors, errors
             page.close()
             print(case.__name__, "passed")
-        browser.close()
