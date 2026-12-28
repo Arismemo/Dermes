@@ -77,6 +77,7 @@ async fn approval_response_sends_choice_and_decision_together() {
 
 #[tokio::test]
 async fn approval_response_uses_exact_field_set_when_generation_is_known() {
+    let _table = APPROVAL_TABLE.lock().await;
     let (base_url, log) = spawn_mock(|_, _| json_reply(200, "{\"run_id\":\"run_abc\",\"resolved\":true}")).await;
     remember_approval_generation("run_abc", "ap_exact", 3);
     let result = respond_run_approval(&Client::new(), &profile(&base_url), "run_abc", Some("ap_exact"), "once").await;
@@ -92,6 +93,7 @@ async fn approval_response_uses_exact_field_set_when_generation_is_known() {
 
 #[tokio::test]
 async fn approval_generation_survives_a_failed_attempt() {
+    let _table = APPROVAL_TABLE.lock().await;
     // 第一次没送到（网络抖动、隧道刚断）：以前发之前就把执行代次删了，第二次点只能退化成普通形态，
     // 网关要的恰好是会话权限管理那套字段，怎么点都过不去
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -127,6 +129,7 @@ async fn approval_generation_survives_a_failed_attempt() {
 
 #[tokio::test]
 async fn approval_generation_is_kept_when_the_server_rejects_the_answer() {
+    let _table = APPROVAL_TABLE.lock().await;
     // 不是字段集的问题（比如这条审批已经被别处答复过）：执行代次留着，不影响之后重试
     let (base_url, _) = spawn_mock(|_, _| {
         json_reply(409, "{\"error\":{\"message\":\"Run has no pending approval\",\"code\":\"approval_not_pending\"}}")
@@ -213,6 +216,52 @@ async fn approval_response_reports_rejections() {
         .await
         .unwrap_err();
     assert!(err.starts_with("提交审批结果失败: 无法连接"), "{err}");
+}
+
+// ---------- 审批代次表的上限 ----------
+
+#[test]
+fn approval_generations_stay_within_the_cap() {
+    let _table = APPROVAL_TABLE.blocking_lock();
+    for n in 0..600 {
+        remember_approval_generation("run_cap", &format!("ap_{n}"), n);
+        let (entries, queued) = approval_generations().lock().unwrap().sizes();
+        assert!(entries <= MAX_APPROVAL_GENERATIONS, "写到第 {n} 条时有 {entries} 条");
+        assert_eq!(entries, queued);
+    }
+    assert_eq!(peek_approval_generation("run_cap", "ap_599"), Some(599));
+    assert_eq!(peek_approval_generation("run_cap", "ap_0"), None);
+}
+
+#[test]
+fn approval_generations_evict_oldest_first_without_duplicate_queue_entries() {
+    let max = MAX_APPROVAL_GENERATIONS as i64;
+    let mut table = ApprovalGenerations::default();
+    for n in 0..600 {
+        table.insert(format!("k{n}"), n);
+    }
+    assert_eq!(table.sizes(), (MAX_APPROVAL_GENERATIONS, MAX_APPROVAL_GENERATIONS));
+    let first_kept = 600 - max;
+    assert_eq!(table.get(&format!("k{}", first_kept - 1)), None);
+    assert_eq!(table.get(&format!("k{first_kept}")), Some(first_kept));
+
+    // 反复写同一个键只更新值：不多占队列，也不挤掉别的条目
+    for generation in 1000..1600 {
+        table.insert("k599".into(), generation);
+    }
+    assert_eq!(table.sizes(), (MAX_APPROVAL_GENERATIONS, MAX_APPROVAL_GENERATIONS));
+    assert_eq!(table.get("k599"), Some(1599));
+    assert_eq!(table.get(&format!("k{first_kept}")), Some(first_kept));
+
+    // 用完删掉再写回来算新条目：队列里没有残留的旧位置，不会因此被提前淘汰
+    let again = format!("k{first_kept}");
+    table.remove(&again);
+    assert_eq!(table.sizes(), (MAX_APPROVAL_GENERATIONS - 1, MAX_APPROVAL_GENERATIONS - 1));
+    table.insert(again.clone(), 7);
+    table.insert("fresh".into(), 8);
+    assert_eq!(table.sizes(), (MAX_APPROVAL_GENERATIONS, MAX_APPROVAL_GENERATIONS));
+    assert_eq!(table.get(&again), Some(7));
+    assert_eq!(table.get(&format!("k{}", first_kept + 1)), None);
 }
 
 // ---------- 专家分身的作用域路由 ----------

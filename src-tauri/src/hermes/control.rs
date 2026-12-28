@@ -6,18 +6,60 @@ use super::types::ApiFailure;
 use crate::config::ProfileConfig;
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 /// stop / steer / approval 等控制面请求的超时
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// 执行代次最多记这么多条，超出时先淘汰最早记下的
+pub(super) const MAX_APPROVAL_GENERATIONS: usize = 512;
+
 /// 审批请求所属的执行代次。开着会话权限管理的网关要求审批请求体带上它，
 /// 而它只出现在 approval.request 事件里，所以按 run 和审批 id 记下来备用。
-fn approval_generations() -> &'static StdMutex<HashMap<String, i64>> {
-    static CACHE: OnceLock<StdMutex<HashMap<String, i64>>> = OnceLock::new();
-    CACHE.get_or_init(|| StdMutex::new(HashMap::new()))
+#[derive(Default)]
+pub(super) struct ApprovalGenerations {
+    by_key: HashMap<String, i64>,
+    /// 键的先后顺序，与 `by_key` 一一对应
+    order: VecDeque<String>,
+}
+
+impl ApprovalGenerations {
+    /// 已有的键只更新值，不重复排队。
+    pub(super) fn insert(&mut self, key: String, generation: i64) {
+        if let Some(known) = self.by_key.get_mut(&key) {
+            *known = generation;
+            return;
+        }
+        while self.by_key.len() >= MAX_APPROVAL_GENERATIONS {
+            let Some(oldest) = self.order.pop_front() else { break };
+            self.by_key.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.by_key.insert(key, generation);
+    }
+
+    pub(super) fn get(&self, key: &str) -> Option<i64> {
+        self.by_key.get(key).copied()
+    }
+
+    pub(super) fn remove(&mut self, key: &str) {
+        if self.by_key.remove(key).is_some() {
+            self.order.retain(|known| known != key);
+        }
+    }
+
+    /// 映射表与队列的长度，测试用来核对两者一致
+    #[cfg(test)]
+    pub(super) fn sizes(&self) -> (usize, usize) {
+        (self.by_key.len(), self.order.len())
+    }
+}
+
+pub(super) fn approval_generations() -> &'static StdMutex<ApprovalGenerations> {
+    static CACHE: OnceLock<StdMutex<ApprovalGenerations>> = OnceLock::new();
+    CACHE.get_or_init(StdMutex::default)
 }
 
 fn approval_cache_key(run_id: &str, approval_id: &str) -> String {
@@ -25,12 +67,10 @@ fn approval_cache_key(run_id: &str, approval_id: &str) -> String {
 }
 
 pub(super) fn remember_approval_generation(run_id: &str, approval_id: &str, generation: i64) {
-    let mut cache = approval_generations().lock().unwrap_or_else(|e| e.into_inner());
-    // 用完就删的缓存，留个上限兜底
-    if cache.len() >= 64 {
-        cache.clear();
-    }
-    cache.insert(approval_cache_key(run_id, approval_id), generation);
+    approval_generations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(approval_cache_key(run_id, approval_id), generation);
 }
 
 /// 这条审批记下的执行代次。只读不删：请求没送到的话，重试时还要拿它拼请求体。
@@ -39,7 +79,6 @@ pub(super) fn peek_approval_generation(run_id: &str, approval_id: &str) -> Optio
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&approval_cache_key(run_id, approval_id))
-        .copied()
 }
 
 /// 服务端收下了审批结果，记下的执行代次才用完

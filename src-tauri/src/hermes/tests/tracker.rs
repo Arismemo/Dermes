@@ -614,6 +614,7 @@ fn runs_tracker_reads_real_v1_1_1_event_shape() {
 
 #[test]
 fn runs_approval_is_emitted_once_and_remembers_its_generation() {
+    let _table = APPROVAL_TABLE.blocking_lock();
     let mut tracker = ResponseTracker::for_run("run_abc".into());
     let request = run_event("approval.request", json!({
         "kind": "approval", "prompt_id": "ap_1", "execution_generation": 3,

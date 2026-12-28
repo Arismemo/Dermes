@@ -67,6 +67,9 @@ fn continuing(tracker: &mut ResponseTracker, event: &str, data: &Value) -> Vec<S
     }
 }
 
+/// 审批代次表是全进程共用的。写满它的用例会淘汰别的用例刚记下的条目，凡是写完还要读回来的都先拿这把锁。
+static APPROVAL_TABLE: Mutex<()> = Mutex::const_new(());
+
 /// 没人在监听的本地端口，用来验证连不上时的报错
 fn closed_port() -> u16 {
     crate::test_support::unique_port()
