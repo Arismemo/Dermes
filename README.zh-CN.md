@@ -243,7 +243,7 @@ reasoning_models = ["example-model", "lab-*"]
 
 ## 从源码构建
 
-需要装好 Xcode Command Line Tools 的 macOS、Node.js 22 和稳定版 Rust 工具链。
+需要装好 Xcode Command Line Tools 的 macOS、Node.js 22.12+ 和稳定版 Rust 工具链。
 
 ```sh
 git clone https://github.com/Arismemo/Dermes.git
