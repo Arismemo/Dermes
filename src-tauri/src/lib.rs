@@ -1139,7 +1139,8 @@ pub fn run() {
             if let Some(window) = item.as_submenu() {
                 window.remove_at(0)?;
                 for (key, title) in [("B", "切换侧栏"), ("I", "智能体档案台"),
-                    ("N", "新建对话"), ("Shift+N", "新建默认 Hermes 对话")] {
+                    ("N", "新建对话"), ("Shift+N", "新建默认 Hermes 对话"),
+                    ("Shift+E", "导出当前对话为 Markdown")] {
                     window.append(&MenuItem::with_id(app, format!("dermes-key-{key}"), title,
                         true, Some(format!("Cmd+{key}")) )?)?;
                 }
@@ -1155,9 +1156,11 @@ pub fn run() {
     }).on_menu_event(|app, event| {
         if let Some(window) = app.get_webview_window("main") {
             if let Some(key) = event.id().as_ref().strip_prefix("dermes-key-") {
-                let shift = key == "Shift+N";
-                let key = if shift { "N" } else { key };
-                if matches!(key, "B" | "I" | "N" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") {
+                let (key, shift) = match key.strip_prefix("Shift+") {
+                    Some(rest) => (rest, true),
+                    None => (key, false),
+                };
+                if matches!(key, "B" | "I" | "N" | "E" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9") {
                     let _ = window.eval(format!(
                         "window.dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',metaKey:true,shiftKey:{shift}}}))"
                     ));

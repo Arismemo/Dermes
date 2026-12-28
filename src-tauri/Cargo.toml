@@ -1,6 +1,6 @@
 [package]
 name = "dermes"
-version = "0.6.0"
+version = "0.6.1"
 description = "Progressive minimalist macOS client for Hermes Agent"
 authors = ["you"]
 edition = "2021"
@@ -14,7 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
-window-vibrancy = "0.5"
+window-vibrancy = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.2"
@@ -24,7 +24,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 eventsource-stream = "0.2"
 futures-util = "0.3"
 url = "2"
-tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 serde_yaml_ng = "0.10"
 libc = "0.2"
 sha2 = "0.11"

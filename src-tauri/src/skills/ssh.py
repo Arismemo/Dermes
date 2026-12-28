@@ -1,9 +1,10 @@
 """Fixed SSH helper. Never return config, paths or file contents. Request is data on stdin."""
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 import json
 import os
 import re
 import stat
-import sys
 import tempfile
 from pathlib import Path
 
@@ -100,7 +101,10 @@ def patch(yaml, path, raw, cfg, disabled):
             else:
                 os.link(tmp.name, path)
         finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            try:
+                Path(tmp.name).unlink()
+            except FileNotFoundError:
+                pass
 
 
 def run():
@@ -119,13 +123,10 @@ def run():
         raise ValueError()
     path = check(home / "config.yaml")
     skills = check(home / "skills")
-    def fail(_):
-        raise ValueError()
     if req.get("install"):
         check(home / ".no-bundled-skills")
-        for parent, dirs, files in os.walk(skills, onerror=fail) if skills.exists() else ():
-            for name in dirs + files:
-                check(Path(parent) / name)
+        if skills.exists() and not skills.is_dir():
+            raise ValueError()
         os.environ["HERMES_HOME"] = str(root)
         os.chdir(home)
         os.execvp("hermes", ["hermes", "-p", bot, "skills", "install", req["install"], "--yes"])

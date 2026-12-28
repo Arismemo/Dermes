@@ -178,10 +178,11 @@ fn local_target(home: &Path, bot: &str) -> Result<(PathBuf, String), ConnectErro
 // 是整机授权，故 SSH 同样使用按分身签发的 attach。
 fn remote_attach(bot: &str) -> String {
     format!(
-        r#"command -v hermes >/dev/null 2>&1 || {{ printf 'no-hermes\n'; exit 127; }}
-root=${{HERMES_HOME:-"$HOME/.hermes"}}
+        r#"root=${{HERMES_HOME:-"$HOME/.hermes"}}
 case "$root" in /*) ;; *) exit 1 ;; esac
 case "$root" in */profiles/*) if [ "${{root%/*}}" = "${{root%/profiles/*}}/profiles" ]; then root=${{root%/profiles/*}}; fi ;; esac
+export PATH="$PATH:$HOME/.local/bin:$root/hermes-agent/venv/bin:$root/hermes-agent/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+command -v hermes >/dev/null 2>&1 || {{ printf 'no-hermes\n'; exit 127; }}
 root=$(CDPATH= cd -P "$root" && pwd -P) || exit 1
 target="$root"
 if [ '{bot}' != default ]; then target="$root/profiles/{bot}"; fi
@@ -442,7 +443,7 @@ impl GatewayConnection {
         };
         timeout(deadline, async {
             self.outbound
-                .send((id, Message::Text(request.to_string())))
+                .send((id, Message::text(request.to_string())))
                 .await
                 .map_err(|_| RpcError::Disconnected)?;
             rx.await.unwrap_or(Err(RpcError::Disconnected))
@@ -470,7 +471,7 @@ impl GatewayConnection {
 
     fn respond(&self, response: Value) -> Result<(), &'static str> {
         self.urgent
-            .try_send(Message::Text(response.to_string()))
+            .try_send(Message::text(response.to_string()))
             .map_err(|_| {
                 self.stop.send_replace(true);
                 CLOSED
@@ -1086,7 +1087,7 @@ JSON"#
     }
 
     async fn send(ws: &mut MockSocket, value: Value) {
-        ws.send(Message::Text(value.to_string())).await.unwrap();
+        ws.send(Message::text(value.to_string())).await.unwrap();
     }
 
     async fn read(ws: &mut MockSocket) -> Value {
@@ -1118,6 +1119,41 @@ JSON"#
     fn description(profile: PathBuf) -> Value {
         json!({"instance_id":"inst","profile_id":profile,"authority_epoch":4,"capabilities":["client-identity-v1"],
             "session_create":{"parameters":["client","source","request_id","title","cwd","follow_profile_config"],"sources":["tui"]}})
+    }
+
+    #[tokio::test]
+    async fn ssh_ticket_finds_cli_in_user_bin_with_low_path() {
+        let f = Fixture::new().await;
+        let bin = f.home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::rename(f.home.join("hermes"), bin.join("hermes")).unwrap();
+        script(&f.home.join("mock-ssh"), &format!(r#"
+export HERMES_HOME='{}'
+export HOME="$HERMES_HOME"
+export PATH=/usr/bin:/bin
+while [ "$1" != user@mock ]; do shift; done
+[ "$#" = 2 ] && exec /bin/sh -c "$2"
+"#, f.home.display()));
+        let ssh = TunnelManager::with_ssh_program(f.home.join("mock-ssh"))
+            .gateway_ssh("ssh user@mock").unwrap();
+        let (ticket, _) = mint_ticket(&f.app.gateway, Some(&ssh), "coder").await.unwrap();
+        assert_eq!(ticket.endpoint.profile_id, f.home.join("profiles/coder").display().to_string());
+        assert_eq!(f.calls(), "-p coder gateway attach --json\n");
+    }
+
+    #[tokio::test]
+    async fn ssh_missing_home_and_cli_reports_absent_for_api_fallback() {
+        let f = Fixture::new().await;
+        script(&f.home.join("mock-ssh"), &format!(r#"
+export HERMES_HOME='{}/missing-home'
+export HOME="$HERMES_HOME"
+export PATH=/usr/bin:/bin
+while [ "$1" != user@mock ]; do shift; done
+[ "$#" = 2 ] && exec /bin/sh -c "$2"
+"#, f.home.display()));
+        let ssh = TunnelManager::with_ssh_program(f.home.join("mock-ssh"))
+            .gateway_ssh("ssh user@mock").unwrap();
+        assert!(matches!(mint_ticket(&f.app.gateway, Some(&ssh), "default").await, Err(Absent)));
     }
 
     #[tokio::test]

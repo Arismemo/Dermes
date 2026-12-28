@@ -405,6 +405,60 @@ while [ "$1" != user@mock ]; do shift; done
     assert!(!f.0.join("calls").exists());
 }
 
+#[tokio::test]
+async fn ssh_low_path_finds_user_cli_and_shebang_python() {
+    let f = Fixture::new();
+    let bin = f.0.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::rename(f.0.join("hermes"), bin.join("hermes")).unwrap();
+    script(&f.0.join("ssh"), &format!(r#"
+export HERMES_HOME='{}'
+export HOME="$HERMES_HOME"
+export PATH=/usr/bin:/bin
+while [ "$1" != user@mock ]; do shift; done
+[ "$#" = 2 ] && exec /bin/sh -c "$2"
+"#, f.0.display()));
+    let ssh = TunnelManager::with_ssh_program(f.0.join("ssh"))
+        .gateway_ssh("ssh user@mock").unwrap();
+    cli::ssh(&ssh, "coder", json!({"install":"owner/repo/demo"})).await.unwrap();
+    assert!(f.home().join("calls").exists());
+
+    let interpreter = f.0.join("custom/python");
+    fs::create_dir_all(interpreter.parent().unwrap()).unwrap();
+    script(&interpreter, &format!(r#"
+printf '%s' "$1" > '{}/chosen-python'
+printf '{{"items":[],"disabled":[],"platform":[]}}'
+"#, f.0.display()));
+    fs::write(bin.join("hermes"), format!("#!{}\n", interpreter.display())).unwrap();
+    let result = cli::ssh(&ssh, "coder", json!({})).await.unwrap();
+    assert_eq!(result["items"], json!([]));
+    assert_eq!(fs::read_to_string(f.0.join("chosen-python")).unwrap(), "-I");
+}
+
+#[tokio::test]
+async fn ssh_system_python_shebang_uses_user_site_fallback() {
+    let f = Fixture::new();
+    let bin = f.0.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("hermes"), "#!/usr/bin/python3\n").unwrap();
+    script(&f.0.join("python3"), &format!(r#"
+printf '%s' "$1" > '{}/python-mode'
+printf '{{"items":[],"disabled":[],"platform":[]}}'
+"#, f.0.display()));
+    script(&f.0.join("ssh"), &format!(r#"
+export HERMES_HOME='{}'
+export HOME="$HERMES_HOME"
+export PATH="$HERMES_HOME:/usr/bin:/bin"
+while [ "$1" != user@mock ]; do shift; done
+[ "$#" = 2 ] && exec /bin/sh -c "$2"
+"#, f.0.display()));
+    let ssh = TunnelManager::with_ssh_program(f.0.join("ssh"))
+        .gateway_ssh("ssh user@mock").unwrap();
+    let result = cli::ssh(&ssh, "coder", json!({})).await.unwrap();
+    assert_eq!(result["items"], json!([]));
+    assert_eq!(fs::read_to_string(f.0.join("python-mode")).unwrap(), "-E");
+}
+
 // Called by the shared WebSocket fixture, with a mock CLI and mock node loader.
 pub(crate) async fn gateway(app: &AppState, action: &str) -> Value {
     let target = Target::bind(

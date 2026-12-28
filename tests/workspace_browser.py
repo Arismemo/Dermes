@@ -214,6 +214,7 @@ def geometry(page):
     shot(page,"workspace-dark")
     press("Meta+b")
     expect(page.locator("nav")).to_have_count(0)
+    page.mouse.move(30,100)
     page.mouse.move(5,100)
     expect(page.locator(".drawer-motion nav")).to_have_count(2)
     spaces.locator('[data-space="writer"]').click()

@@ -34,5 +34,20 @@ with TemporaryDirectory() as tmp:
     config.unlink()
     config.symlink_to(skill/"SKILL.md")
     remote(False,toggle="test",enabled=False)
+    config.unlink()
+    config.write_text("# keep\n")
+    (coder / "skills/general/old").symlink_to(skill, target_is_directory=True)
+    bin_dir = home / ".local/bin"
+    bin_dir.mkdir(parents=True)
+    hermes = bin_dir / "hermes"
+    hermes.write_text("#!/bin/sh\nprintf '%s\n' \"$*\" > \"$HERMES_HOME/install-call\"\n")
+    hermes.chmod(0o700)
+    cmd = [sys.executable, "-I", "-B", str(script)]
+    installed = subprocess.run(cmd, env=dict(os.environ, HOME=tmp, HERMES_HOME=str(home),
+                             PATH=str(bin_dir) + os.pathsep + os.environ["PATH"]),
+                             input=json.dumps(dict(bot="coder", install="owner/repo/demo")),
+                             text=True, capture_output=True)
+    assert installed.returncode == 0, (installed.returncode, installed.stderr)
+    assert (home / "install-call").read_text().strip() == "-p coder skills install owner/repo/demo --yes"
     assert "Example" in (skill/"SKILL.md").read_text()
     print("SSH catalog, disable, enable, preservation and symlink refusal passed")
