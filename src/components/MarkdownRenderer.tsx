@@ -2,10 +2,12 @@ import { placeAdditions } from "../lib/additions";
 import type { Addition } from "../types";
 import React, { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Highlight, themes } from "prism-react-renderer";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Image as ImageIcon } from "lucide-react";
+import { useI18n } from "../lib/i18n";
+import { classifyMarkdownImage, isInlineImage } from "../lib/markdownImages";
 
 interface CodeBlockProps {
   language: string;
@@ -67,6 +69,45 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
   );
 };
 
+const urlTransform: UrlTransform = (url, key, node) =>
+  node.tagName === "img" && key === "src" && isInlineImage(url) ? url : defaultUrlTransform(url);
+
+const MarkdownImage: React.FC<{ src?: string; alt?: string }> = ({ src, alt }) => {
+  const { t } = useI18n();
+  const image = classifyMarkdownImage(src);
+  const label = alt?.trim();
+
+  if (image.kind === "blocked") return label ? <span>{label}</span> : null;
+  if (image.kind === "inline") {
+    return (
+      <img
+        src={image.src}
+        alt={label ?? ""}
+        className="max-h-80 max-w-full rounded-xl border border-black/[0.08] dark:border-white/[0.1] my-2 object-contain"
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      title={`${t("markdown.externalImage")}\n${image.url}`}
+      onClick={(e) => {
+        // 图片可能包在链接里，别让外层链接再打开一次
+        e.preventDefault();
+        e.stopPropagation();
+        invoke("open_external_url", { url: image.url }).catch(() => {});
+      }}
+      className="inline-flex max-w-full items-center gap-1.5 px-2.5 py-1 my-1 rounded-lg align-middle bg-black/[0.04] dark:bg-white/[0.07] hover:bg-black/[0.08] dark:hover:bg-white/[0.12] text-xs text-zinc-600 dark:text-zinc-300 transition-colors"
+    >
+      <ImageIcon className="w-3.5 h-3.5 shrink-0" aria-hidden />
+      <span className="truncate max-w-[18rem]">{label || t("markdown.externalImage")}</span>
+      <span className="truncate max-w-[14rem] font-mono text-[10.5px] text-zinc-500 dark:text-zinc-400">
+        {image.host}
+      </span>
+    </button>
+  );
+};
+
 interface MarkdownRendererProps {
   content: string;
   notes?: Addition[];
@@ -80,6 +121,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     <div className="selectable-text chat-prose-scale text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={urlTransform}
         rehypePlugins={notes.length ? [() => tree => { placeAdditions(tree, content, notes); }] : []}
         components={{
           aside: ({ node }) => renderNote?.(notes[Number(node?.properties.index)]),
@@ -127,6 +169,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             >
               {children}
             </a>
+          ),
+          img: ({ src, alt }) => (
+            <MarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />
           ),
           table: ({ children }) => (
             <div className="my-3 overflow-x-auto rounded-lg border border-black/[0.08] dark:border-white/[0.1]">
