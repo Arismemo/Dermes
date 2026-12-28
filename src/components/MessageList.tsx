@@ -2,7 +2,8 @@ import type { ChildScope } from "../lib/subagents";
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
-import { MessageItem, type ArtifactScope } from "./MessageItem";
+import type { ArtifactScope } from "./ArtifactBar";
+import { MessageItem } from "./MessageItem";
 
 interface MessageListProps {
   /** 指向滚动容器，页内查找用它限定范围 */
@@ -59,6 +60,14 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
     anchor.current = { row: rows[lo], offset: rows[lo].getBoundingClientRect().top - top };
   };
+  const keepPosition = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const saved = anchor.current;
+    if (saved?.row.isConnected) {
+      el.scrollTop += saved.row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+    } else el.scrollTop = el.scrollHeight;
+  }, []);
   React.useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -66,10 +75,7 @@ export const MessageList: React.FC<MessageListProps> = ({
     const observer = new ResizeObserver(() => {
       if (width === el.clientWidth) return;
       width = el.clientWidth;
-      const saved = anchor.current;
-      if (saved?.row.isConnected) {
-        el.scrollTop += saved.row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
-      } else el.scrollTop = el.scrollHeight;
+      keepPosition();
     });
     observer.observe(el);
     return () => observer.disconnect();
@@ -130,6 +136,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               key={msg.id}
               message={msg}
               artifactScope={artifactScope}
+              onResize={keepPosition}
               childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
               onDecideApproval={onDecideApproval}
               onOpenContext={onOpenContext}

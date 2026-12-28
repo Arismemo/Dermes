@@ -16,14 +16,11 @@ import { botAccentHex } from "../lib/bots";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
-
-export interface ArtifactScope {
-  profileId: string;
-  workingDir?: string;
-}
+import { ArtifactBar, type ArtifactScope } from "./ArtifactBar";
 
 interface MessageItemProps {
   artifactScope?: ArtifactScope | null;
+  onResize?: () => void;
   autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   message: ChatMessage;
@@ -39,7 +36,7 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
     const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
@@ -204,6 +201,10 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="break-all">{message.errorMessage}</span>
           </div>
+        )}
+
+        {artifactScope && message.status === "done" && (
+          <ArtifactBar scope={artifactScope} content={message.content} toolCalls={message.toolCalls} onResize={onResize} />
         )}
 
         {(message.content || rollback) && message.status !== "streaming" && (
