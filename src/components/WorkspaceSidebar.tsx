@@ -5,6 +5,8 @@ import { botAccentHex } from "../lib/bots";
 import { accessDenied, type Directory } from "../lib/sessionDirectory";
 import { spaceForBot, type Widths, type WorkspaceNavState, workspaceLayout } from "../lib/workspaceNav";
 import { SessionFooter } from "./SessionFooter";
+import { availableUpdate, useUpdates } from "../lib/updateCheck";
+import { version } from "../../package.json";
 import type { BotSummary, ChatThread } from "../types";
 
 interface Props {
@@ -114,9 +116,13 @@ function Spaces({ bots, streamingBotId, nav, layout: { compact, narrow }, mode, 
 
 function SettingsButton({ onClick, label }: { onClick?: () => void; label: boolean }) {
   const { t } = useI18n();
-  return <button title={t("app.settings.hint")} onClick={onClick}
-    className={icon + " flex items-center gap-1.5 text-[13px]" + (label ? " flex-1" : "")}>
+  const update = availableUpdate(useUpdates(), version);
+  const name = update && `${t("app.settings.hint")} · ${t("updates.available", { version: update.latestVersion })}`;
+  return <button title={name ?? t("app.settings.hint")} aria-label={name ?? undefined} onClick={onClick}
+    className={icon + " relative flex items-center gap-1.5 text-[13px]" + (label ? " flex-1" : "")}>
     <Settings size={15}/>{label && t("app.settings.short")}
+    {/* 绝对定位，出现和消失都不影响齿轮的大小和位置 */}
+    {update && <span aria-hidden data-update-dot className="absolute left-[19px] top-1 size-1.5 rounded-full bg-blue-500"/>}
   </button>;
 }
 

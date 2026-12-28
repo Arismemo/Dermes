@@ -1,6 +1,54 @@
 /** 由 i18n.ts 并入总字典。en 与 ja 必须覆盖 zh 的每个键 */
-const zh = {} as const;
+const zh = {
+  "updates.check": "检查更新",
+  "updates.checking": "正在检查…",
+  "updates.auto": "每 7 天静默检查一次更新",
+  "updates.autoHint": "打开后，启动时最多每 7 天向 GitHub 查询一次最新版本号。默认关闭，关闭时不会自动联网。",
+  "updates.upToDate": "已是最新版本（检查于 {date}）",
+  "updates.available": "有新版本 {version}",
+  "updates.copy": "复制升级命令",
+  "updates.copied": "已复制",
+  "updates.open": "打开发布页",
+  "updates.error.network": "无法连接 GitHub，请检查网络后重试",
+  "updates.error.noRelease": "还没有正式发布的版本",
+  "updates.error.rateLimited": "GitHub 暂时拒绝了查询，可能是请求过于频繁，请稍后再试",
+  "updates.error.http": "GitHub 返回 HTTP {status}，请稍后再试",
+  "updates.error.invalid": "GitHub 返回的版本信息无效，未采用",
+  "updates.error.unknown": "检查更新失败",
+} as const;
 type Strings = Record<keyof typeof zh, string>;
-const en: Strings = {};
-const ja: Strings = {};
+const en: Strings = {
+  "updates.check": "Check for Updates",
+  "updates.checking": "Checking…",
+  "updates.auto": "Check silently every 7 days",
+  "updates.autoHint": "When on, Dermes asks GitHub for the latest version number at startup, at most once every 7 days. Off by default; while off, it never checks by itself.",
+  "updates.upToDate": "Up to date (checked {date})",
+  "updates.available": "Version {version} is available",
+  "updates.copy": "Copy Upgrade Command",
+  "updates.copied": "Copied",
+  "updates.open": "Open Release Page",
+  "updates.error.network": "Could not reach GitHub. Check your network and try again.",
+  "updates.error.noRelease": "No version has been released yet",
+  "updates.error.rateLimited": "GitHub refused the request, possibly because of rate limits. Try again later.",
+  "updates.error.http": "GitHub returned HTTP {status}. Try again later.",
+  "updates.error.invalid": "GitHub returned invalid version information, so it was ignored",
+  "updates.error.unknown": "The update check failed",
+};
+const ja: Strings = {
+  "updates.check": "更新を確認",
+  "updates.checking": "確認中…",
+  "updates.auto": "7 日ごとに自動で更新を確認",
+  "updates.autoHint": "オンにすると、起動時に最大 7 日に 1 回、GitHub に最新のバージョン番号を問い合わせます。既定はオフで、オフの間は自動で通信しません。",
+  "updates.upToDate": "最新バージョンです（{date} に確認）",
+  "updates.available": "新しいバージョン {version} があります",
+  "updates.copy": "更新コマンドをコピー",
+  "updates.copied": "コピーしました",
+  "updates.open": "リリースページを開く",
+  "updates.error.network": "GitHub に接続できません。ネットワークを確認して再試行してください",
+  "updates.error.noRelease": "正式リリースはまだありません",
+  "updates.error.rateLimited": "GitHub に拒否されました。リクエスト過多の可能性があります。後でもう一度お試しください",
+  "updates.error.http": "GitHub が HTTP {status} を返しました。後でもう一度お試しください",
+  "updates.error.invalid": "GitHub から無効なバージョン情報が返されたため、使用しませんでした",
+  "updates.error.unknown": "更新の確認に失敗しました",
+};
 export const UPDATES = { zh, en, ja };
