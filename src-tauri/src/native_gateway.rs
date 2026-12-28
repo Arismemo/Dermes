@@ -442,7 +442,7 @@ impl GatewayConnection {
         };
         timeout(deadline, async {
             self.outbound
-                .send((id, Message::Text(request.to_string())))
+                .send((id, Message::text(request.to_string())))
                 .await
                 .map_err(|_| RpcError::Disconnected)?;
             rx.await.unwrap_or(Err(RpcError::Disconnected))
@@ -470,7 +470,7 @@ impl GatewayConnection {
 
     fn respond(&self, response: Value) -> Result<(), &'static str> {
         self.urgent
-            .try_send(Message::Text(response.to_string()))
+            .try_send(Message::text(response.to_string()))
             .map_err(|_| {
                 self.stop.send_replace(true);
                 CLOSED
@@ -1086,7 +1086,7 @@ JSON"#
     }
 
     async fn send(ws: &mut MockSocket, value: Value) {
-        ws.send(Message::Text(value.to_string())).await.unwrap();
+        ws.send(Message::text(value.to_string())).await.unwrap();
     }
 
     async fn read(ws: &mut MockSocket) -> Value {
