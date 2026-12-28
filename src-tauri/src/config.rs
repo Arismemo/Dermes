@@ -2,10 +2,15 @@
 //!
 //! 明文 `api_key` 只留在 Rust 侧，交给前端的一律是不含密钥的 `ProfilePublic`。
 //!
+//! `credential_store = "keychain"` 的节点把密钥放在 macOS 钥匙串里（见 `keychain.rs`）。
+//! 从文件读出的 `ProfileConfig` 里密钥是空的，由 `KeychainManager::fill` 填好再用；
+//! 填好的副本只留在内存，写文件只走 `update_document`，它编辑的是文件原有的内容。
+//!
 //! 产品改名前配置放在 `~/.config/hermes-lite/` 下。新位置的文件还不存在时，
 //! 把旧文件原样搬过来，节点和 API Key 都不丢；旧文件留着当备份。
+use crate::keychain::{bot_account, node_account, KeychainManager, StoredKeys};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,6 +37,35 @@ pub struct ProfileConfig {
     /// 不写就是 auto，所以旧配置文件不用改。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+    /// 密钥放在哪里：不写或 `file` 是本文件，`keychain` 是 macOS 钥匙串。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_store: Option<String>,
+    /// 密钥存在钥匙串里的分身。只有名字，钥匙串不提供按节点列出条目的办法。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keychain_bots: Vec<String>,
+    /// 从钥匙串填充密钥的结果，不进文件
+    #[serde(skip)]
+    pub credential_state: CredentialState,
+}
+
+/// 钥匙串节点还缺什么
+#[derive(Clone, Default, PartialEq, Eq)]
+pub enum CredentialIssue {
+    #[default]
+    None,
+    /// 不是当前节点，本次运行还没读过
+    Unread,
+    /// 授权被拒绝，或钥匙串出错。文字可以直接给用户看
+    Denied(String),
+    /// 钥匙串里没有。换了一台 Mac 之后就是这样
+    Missing { primary: bool, bots: Vec<String> },
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CredentialState {
+    pub issue: CredentialIssue,
+    /// 钥匙串节点的明文密钥还写在 config.toml 里
+    pub plaintext: bool,
 }
 
 impl std::fmt::Debug for ProfileConfig {
@@ -66,6 +100,19 @@ pub struct ProfilePublic {
     pub has_ssh_tunnel: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_ssh_target: Option<String>,
+    /// 只在密钥存放于钥匙串时出现
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keychain: Option<KeychainPublic>,
+}
+
+/// 钥匙串节点的状态，不含密钥
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeychainPublic {
+    /// `ready`、`unread`、`denied` 或 `missing`
+    pub status: &'static str,
+    pub missing_bots: Vec<String>,
+    pub plaintext_in_file: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -78,6 +125,41 @@ pub struct BootstrapState {
 }
 
 impl ProfileConfig {
+    pub fn uses_keychain(&self) -> bool {
+        self.credential_store.as_deref() == Some(KEYCHAIN_STORE)
+    }
+
+    pub fn has_plaintext_keys(&self) -> bool {
+        std::iter::once(&self.api_key).chain(self.bot_keys.values()).any(|key| !key.trim().is_empty())
+    }
+
+    /// 节点密钥该有却读不到时的原因。钥匙串里没有条目不算：服务端可能本来就不需要密钥。
+    pub fn credential_error(&self) -> Option<String> {
+        if !self.api_key.trim().is_empty() {
+            return None;
+        }
+        match &self.credential_state.issue {
+            CredentialIssue::Denied(reason) => Some(reason.clone()),
+            CredentialIssue::Unread => Some("还没有从钥匙串读取该节点的密钥，请重新选择该节点".into()),
+            _ => None,
+        }
+    }
+
+    pub fn lacks_primary_key(&self) -> bool {
+        matches!(self.credential_state.issue, CredentialIssue::Missing { primary: true, .. })
+    }
+
+    fn keychain_public(&self) -> Option<KeychainPublic> {
+        let (status, missing_bots) = match &self.credential_state.issue {
+            _ if !self.uses_keychain() => return None,
+            CredentialIssue::None => ("ready", vec![]),
+            CredentialIssue::Unread => ("unread", vec![]),
+            CredentialIssue::Denied(_) => ("denied", vec![]),
+            CredentialIssue::Missing { bots, .. } => ("missing", bots.clone()),
+        };
+        Some(KeychainPublic { status, missing_bots, plaintext_in_file: self.credential_state.plaintext })
+    }
+
     // 反向代理偶尔在诊断中回显请求头，在截断或传到 IPC 之前脱敏。
     pub fn redact(&self, raw: &str) -> String {
         let mut text = raw.to_owned();
@@ -111,7 +193,10 @@ impl ProfileConfig {
             model: self.model.clone(),
             provider: self.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
             reasoning_effort: self.reasoning_effort.as_ref().map(|s| s.trim().to_ascii_lowercase()),
-            has_api_key: !matches!(self.api_key.trim(), "" | "change-me-local-dev"),
+            // 还没读到的钥匙串节点按"有"算，界面才会提供保留和清空
+            has_api_key: self.credential_error().is_some()
+                || !matches!(self.api_key.trim(), "" | "change-me-local-dev"),
+            keychain: self.keychain_public(),
             transport_mode: format!("{:?}", self.transport_mode()).to_ascii_lowercase(),
             workspace_ssh_target: self.workspace_ssh_target(),
             has_ssh_tunnel: self
@@ -127,6 +212,9 @@ impl ProfileConfig {
 const CONFIG_DIR: &str = "dermes";
 /// 改名前的配置目录名
 const LEGACY_CONFIG_DIR: &str = "hermes-lite";
+/// `credential_store` 的两个合法值
+const FILE_STORE: &str = "file";
+const KEYCHAIN_STORE: &str = "keychain";
 
 fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -155,6 +243,7 @@ fn default_config() -> AppConfig {
             api_key: "change-me-local-dev".to_string(),
             provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
+            credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: default_model(),
             ssh_tunnel: None,
             transport: None,
@@ -176,6 +265,12 @@ impl ProfileConfig {
         derived.base_url = with_bot_prefix(&self.base_url, &bot);
         if let Some(key) = self.bot_keys.get(&bot).map(|k| k.trim()).filter(|k| !k.is_empty()) {
             derived.api_key = key.to_string();
+        } else if self.uses_keychain() && self.keychain_bots.contains(&bot) {
+            // 这个分身有自己的密钥，只是现在拿不到。不能悄悄换成节点密钥去请求
+            return Err(match &self.credential_state.issue {
+                CredentialIssue::Denied(reason) => reason.clone(),
+                _ => format!("本机钥匙串里没有分身 @{bot} 的密钥。请把它写进 config.toml 的 [profiles.bot_keys]，再到设置里保存一次该节点"),
+            });
         }
         Ok(derived)
     }
@@ -226,10 +321,6 @@ pub fn ensure_config_exists() -> Result<(), String> {
     load_or_init_config_in(&home_dir()).map(|_| ())
 }
 
-pub fn save_active_profile(profile_id: &str) -> Result<AppConfig, String> {
-    save_active_profile_at(&config_file_path(), profile_id)
-}
-
 fn load_or_init_config_in(home: &Path) -> Result<AppConfig, String> {
     let path = config_file_in(home);
     // 新位置的文件还不存在：旧版本留下过配置就原样搬过来，两处都没有才生成默认配置
@@ -240,7 +331,7 @@ fn load_or_init_config_in(home: &Path) -> Result<AppConfig, String> {
 }
 
 /// 读指定路径的配置。文件不存在就生成默认配置，不看旧位置。
-fn load_config_at(path: &Path) -> Result<AppConfig, String> {
+pub(crate) fn load_config_at(path: &Path) -> Result<AppConfig, String> {
     if !path.exists() {
         let default_cfg = default_config();
         write_config(path, &default_cfg)?;
@@ -280,6 +371,16 @@ fn parse_config(raw: &str) -> Result<AppConfig, String> {
         // Public endpoints must never contain embedded credentials or query tokens.
         validate_url(&profile.base_url)?;
         profile.base_url = normalize_base_url(&profile.base_url);
+        match profile.credential_store.as_deref() {
+            None | Some(FILE_STORE) => {}
+            Some(KEYCHAIN_STORE) if valid_id(&profile.id) => {}
+            Some(KEYCHAIN_STORE) => {
+                return Err("使用钥匙串的节点，代号只允许 1–48 位字母、数字、连字符或下划线".into())
+            }
+            Some(_) => {
+                return Err(format!("节点 \"{}\" 的 credential_store 只能是 \"file\" 或 \"keychain\"", profile.id))
+            }
+        }
     }
     // active_profile 指向不存在的节点时退回第一个，避免启动即报错
     if !cfg.profiles.iter().any(|p| p.id == cfg.active_profile) {
@@ -288,7 +389,7 @@ fn parse_config(raw: &str) -> Result<AppConfig, String> {
     Ok(cfg)
 }
 
-fn save_active_profile_at(path: &Path, profile_id: &str) -> Result<AppConfig, String> {
+pub fn save_active_profile_at(path: &Path, profile_id: &str) -> Result<AppConfig, String> {
     update_document(path, |doc, cfg| {
         if !cfg.profiles.iter().any(|p| p.id == profile_id) {
             return Err(format!("config.toml 中不存在 ID 为 \"{}\" 的节点", profile_id));
@@ -336,6 +437,22 @@ pub struct UpsertProfileInput {
     clear_ssh_tunnel: bool,
     expected_base_url: Option<String>,
     expected_ssh_target: Option<String>,
+    /// `file` 或 `keychain`。不传就保持原来的存放位置
+    credential_store: Option<String>,
+}
+
+impl UpsertProfileInput {
+    pub fn id(&self) -> &str {
+        self.id.trim()
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 48 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn non_blank(value: &str) -> Option<String> {
+    (!value.trim().is_empty()).then(|| value.to_owned())
 }
 
 fn validate_url(raw: &str) -> Result<(), String> {
@@ -351,9 +468,18 @@ fn validate_url(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn upsert_profile_at(path: &Path, input: UpsertProfileInput) -> Result<AppConfig, String> {
+/// 新增或修改节点。改变密钥的存放位置也在这里完成：
+/// - 移进钥匙串：逐条写入并回读，全部一致后才写出不含密钥的文件；文件没写成就撤掉刚写的条目。
+/// - 移回文件：先写出含密钥的 0600 文件，确认落盘后才删钥匙串条目。
+///
+/// 任何一步失败，至少有一处保有完整的密钥。
+pub fn upsert_profile_at(
+    path: &Path,
+    input: UpsertProfileInput,
+    keychain: &KeychainManager,
+) -> Result<AppConfig, String> {
     let id = input.id.trim();
-    if id.is_empty() || id.len() > 48 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !valid_id(id) {
         return Err("节点代号只允许 1–48 位字母、数字、连字符或下划线".into());
     }
     let name = input.name.trim();
@@ -371,38 +497,82 @@ pub fn upsert_profile_at(path: &Path, input: UpsertProfileInput) -> Result<AppCo
     if !ssh.is_empty() && (!ssh.starts_with("ssh ") || ssh.lines().count() != 1) {
         return Err("请输入单行 ssh 隧道命令".into());
     }
-    update_document(path, |doc, cfg| {
+    let store = match input.credential_store.as_deref() {
+        None => None,
+        Some(FILE_STORE) => Some(false),
+        Some(KEYCHAIN_STORE) => Some(true),
+        Some(_) => return Err("无效的凭据存储方式".into()),
+    };
+
+    // 保存就是允许再读一次钥匙串，包括之前被拒绝的
+    keychain.retry(id);
+    let mut change = keychain.begin();
+    // 文件写好之后要从钥匙串删掉的条目，和仍在使用的条目
+    let mut obsolete = Vec::new();
+    let mut in_use = BTreeSet::new();
+    let result = update_document(path, |doc, cfg| {
         let rows = doc["profiles"].as_array_mut().ok_or("节点配置无效")?;
-        let row = match cfg.profiles.iter().position(|p| p.id == id) {
+        let index = match cfg.profiles.iter().position(|p| p.id == id) {
             Some(_) if input.is_new => return Err("节点代号已存在".into()),
             None if !input.is_new => return Err("节点不存在，请刷新".into()),
-            Some(index) => {
-                let old = &cfg.profiles[index];
-                if input.expected_base_url.as_ref().is_some_and(|u| u != &old.base_url ||
-                    input.expected_ssh_target != old.workspace_ssh_target()) {
-                    return Err("节点地址或隧道已在外部更改，请重新编辑".into());
-                }
-                let old_ssh = old.ssh_tunnel.as_deref().unwrap_or_default().trim();
-                let ssh_changed = if input.clear_ssh_tunnel { !old_ssh.is_empty() }
-                    else { !ssh.is_empty() && ssh != old_ssh };
-                if old.base_url != url || ssh_changed {
-                    if old.bot_keys.values().any(|k| !k.trim().is_empty()) {
-                        return Err("该节点有分身密钥，请新建节点或在 config.toml 中同步更新地址和凭据".into());
-                    }
-                    if !input.clear_api_key && !old.api_key.trim().is_empty()
-                        && old.api_key.trim() != "change-me-local-dev" && (key.is_empty() || key == old.api_key.trim()) {
-                        return Err("更改地址或隧道时请清空密钥或提供新密钥".into());
-                    }
-                    if !old_ssh.is_empty() && !input.clear_ssh_tunnel && ssh.is_empty() {
-                        return Err("更改地址时请移除或重新输入 SSH 隧道".into());
-                    }
-                }
-                let row = rows[index].as_table_mut().ok_or("节点配置无效")?;
-                if (old.base_url != url || ssh_changed) && old.api_key.trim() == "change-me-local-dev" {
-                    row.insert("api_key".into(), "".into());
-                }
-                row
+            found => found,
+        };
+        let old = index.map(|index| &cfg.profiles[index]);
+        let was_keychain = old.is_some_and(ProfileConfig::uses_keychain);
+        let to_keychain = store.unwrap_or(was_keychain);
+        let old_ssh = old.and_then(|old| old.ssh_tunnel.as_deref()).unwrap_or_default().trim();
+        let ssh_changed = if input.clear_ssh_tunnel { !old_ssh.is_empty() }
+            else { !ssh.is_empty() && ssh != old_ssh };
+        let route_changed = old.is_some_and(|old| old.base_url != url || ssh_changed);
+        if let Some(old) = old {
+            if input.expected_base_url.as_ref().is_some_and(|u| u != &old.base_url ||
+                input.expected_ssh_target != old.workspace_ssh_target()) {
+                return Err("节点地址或隧道已在外部更改，请重新编辑".into());
             }
+            if route_changed {
+                let keychain_bots = (was_keychain || to_keychain) && !old.keychain_bots.is_empty();
+                if keychain_bots || old.bot_keys.values().any(|k| !k.trim().is_empty()) {
+                    return Err("该节点有分身密钥，请新建节点或在 config.toml 中同步更新地址和凭据".into());
+                }
+            }
+        }
+
+        // 只有真要动密钥或核对地址时才读钥匙串。改个名字不该弹窗
+        let touches_keychain = to_keychain != was_keychain || was_keychain && (route_changed
+            || input.clear_api_key || !key.is_empty() || old.is_some_and(ProfileConfig::has_plaintext_keys))
+            || to_keychain && old.is_none();
+        let known_bots: &[String] = old.map_or(&[], |old| &old.keychain_bots);
+        let file_bots: BTreeMap<String, String> = old.into_iter().flat_map(|old| &old.bot_keys)
+            .filter(|(_, key)| !key.trim().is_empty()).map(|(bot, key)| (bot.clone(), key.clone())).collect();
+        let bots: BTreeSet<String> = known_bots.iter().chain(file_bots.keys()).cloned().collect();
+        let stored = if touches_keychain {
+            keychain.read_node(id, &bots).map_err(|reason| {
+                format!("{reason}。节点没有改动，请重新保存，并在系统询问时允许访问")
+            })?
+        } else {
+            StoredKeys { primary: None, bots: BTreeMap::new() }
+        };
+        let file_key = old.and_then(|old| non_blank(&old.api_key));
+        // 节点现在实际使用的密钥。钥匙串节点的文件里出现明文时以明文为准
+        let current = file_key.or_else(|| was_keychain.then(|| stored.primary.clone()).flatten());
+
+        let placeholder = current.as_deref().is_some_and(|key| key.trim() == "change-me-local-dev");
+        if route_changed {
+            if !input.clear_api_key && !placeholder
+                && current.as_deref().is_some_and(|old| key.is_empty() || key == old.trim()) {
+                return Err("更改地址或隧道时请清空密钥或提供新密钥".into());
+            }
+            if !old_ssh.is_empty() && !input.clear_ssh_tunnel && ssh.is_empty() {
+                return Err("更改地址时请移除或重新输入 SSH 隧道".into());
+            }
+        }
+        let next = if input.clear_api_key { None }
+            else if !key.is_empty() { Some(key.to_owned()) }
+            else if route_changed && placeholder { None }
+            else { current.clone() };
+
+        let row = match index {
+            Some(index) => rows[index].as_table_mut().ok_or("节点配置无效")?,
             None => {
                 let mut row = toml::Table::new();
                 row.insert("id".into(), id.into());
@@ -413,33 +583,121 @@ pub fn upsert_profile_at(path: &Path, input: UpsertProfileInput) -> Result<AppCo
             }
         };
         row.insert("name".into(), name.into());
-        row.insert("base_url".into(), url.into());
+        row.insert("base_url".into(), url.clone().into());
         if mode == "auto" {
             row.remove("transport");
         } else {
             row.insert("transport".into(), mode.into());
-        }
-        if input.clear_api_key || !key.is_empty() {
-            row.insert("api_key".into(), if input.clear_api_key { "" } else { key }.into());
         }
         if input.clear_ssh_tunnel {
             row.remove("ssh_tunnel");
         } else if !ssh.is_empty() {
             row.insert("ssh_tunnel".into(), ssh.into());
         }
+
+        let accounts = || std::iter::once(node_account(id)).chain(bots.iter().map(|bot| bot_account(id, bot)));
+        if to_keychain {
+            in_use.extend(accounts());
+        }
+        match (touches_keychain, to_keychain) {
+            (false, true) => {}
+            (false, false) => {
+                if next != current {
+                    row.insert("api_key".into(), next.unwrap_or_default().into());
+                }
+            }
+            (true, true) => {
+                if next.is_none() && stored.primary.is_some() && !was_keychain && !input.clear_api_key {
+                    // 可能是用户手工改过存放位置，也可能是同名旧节点留下的。不猜，也不删
+                    return Err("钥匙串里已有这个节点代号的旧密钥，无法确认它属于当前地址。请填写密钥，或换一个节点代号；要沿用旧密钥，请直接在 config.toml 里写 credential_store = \"keychain\"".into());
+                }
+                match &next {
+                    Some(secret) => change.put(node_account(id), secret, stored.primary)?,
+                    None => change.remove(node_account(id), stored.primary)?,
+                }
+                for (bot, secret) in &file_bots {
+                    let previous = stored.bots.get(bot).cloned().flatten();
+                    change.put(bot_account(id, bot), secret, previous)?;
+                }
+                row.insert("api_key".into(), "".into());
+                row.remove("bot_keys");
+                row.insert("credential_store".into(), KEYCHAIN_STORE.into());
+                if bots.is_empty() {
+                    row.remove("keychain_bots");
+                } else {
+                    row.insert("keychain_bots".into(), bots.iter().cloned().collect::<Vec<_>>().into());
+                }
+            }
+            (true, false) => {
+                let mut table = toml::Table::new();
+                for bot in &bots {
+                    let secret = file_bots.get(bot).cloned()
+                        .or_else(|| stored.bots.get(bot).cloned().flatten())
+                        .ok_or_else(|| format!("本机钥匙串里没有分身 @{bot} 的密钥，迁回后会丢失。请先把它写进 config.toml 的 [profiles.bot_keys]，或从 keychain_bots 中去掉它"))?;
+                    table.insert(bot.clone(), secret.into());
+                }
+                row.insert("api_key".into(), next.unwrap_or_default().into());
+                row.remove("bot_keys");
+                if !table.is_empty() {
+                    row.insert("bot_keys".into(), table.into());
+                }
+                row.remove("credential_store");
+                row.remove("keychain_bots");
+                obsolete.extend(accounts());
+            }
+        }
         Ok(())
-    })
+    });
+    let saved = result.map_err(|error| change.rollback(id, error))?;
+    if !obsolete.is_empty() {
+        // 删钥匙串之前，从磁盘重新读一遍，确认密钥真的在文件里
+        let on_disk = load_config_at(path).ok()
+            .and_then(|cfg| cfg.profiles.into_iter().find(|p| p.id == id));
+        if on_disk.as_ref() != saved.profiles.iter().find(|p| p.id == id) {
+            return Err("config.toml 在保存后又被改动，钥匙串里的密钥已保留。请检查该节点后重新保存".into());
+        }
+    }
+    if !obsolete.is_empty() || keychain.has_leftovers(id) {
+        keychain.purge(id, obsolete, &in_use).map_err(|reason| {
+            format!("节点已保存，但钥匙串里的旧条目没有清理干净：{reason}。再次保存可以重试，也可以在“钥匙串访问”中删除名为 {} 的条目", crate::keychain::KEYCHAIN_SERVICE)
+        })?;
+    }
+    Ok(saved)
 }
 
-pub fn delete_profile_at(path: &Path, id: &str) -> Result<AppConfig, String> {
-    update_document(path, |doc, cfg| {
+pub fn delete_profile_at(path: &Path, id: &str, keychain: &KeychainManager) -> Result<AppConfig, String> {
+    let mut accounts = Vec::new();
+    let result = update_document(path, |doc, cfg| {
         if cfg.profiles.len() <= 1 || cfg.active_profile == id {
             return Err("不能删除当前节点或最后一个节点".into());
         }
         let index = cfg.profiles.iter().position(|p| p.id == id).ok_or("目标节点不存在")?;
+        let old = &cfg.profiles[index];
+        if old.uses_keychain() {
+            accounts.push(node_account(id));
+            accounts.extend(old.keychain_bots.iter().map(|bot| bot_account(id, bot)));
+        }
         doc["profiles"].as_array_mut().ok_or("节点配置无效")?.remove(index);
         Ok(())
-    })
+    });
+    let retrying = keychain.has_leftovers(id);
+    let saved = match result {
+        // 上次节点已经删掉，只是条目没清理干净
+        Err(_) if retrying => {
+            let cfg = load_config_at(path)?;
+            if cfg.profiles.iter().any(|p| p.id == id) {
+                return result;
+            }
+            cfg
+        }
+        other => other?,
+    };
+    if !accounts.is_empty() || retrying {
+        keychain.purge(id, accounts, &BTreeSet::new()).map_err(|reason| {
+            format!("节点已删除，但钥匙串里的条目没有清理干净：{reason}。再次删除可以重试，也可以在“钥匙串访问”中删除名为 {} 的条目", crate::keychain::KEYCHAIN_SERVICE)
+        })?;
+    }
+    Ok(saved)
 }
 
 fn write_config(path: &Path, cfg: &AppConfig) -> Result<(), String> {
@@ -452,7 +710,7 @@ fn write_config(path: &Path, cfg: &AppConfig) -> Result<(), String> {
 /// 先写同目录下的临时文件再改名，中途失败不会留下半份配置盖掉原来那份。
 fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
     // 放在 dotfiles 仓库里的配置通常是一个符号链接。要改的是它指向的文件，不是把链接换掉，
-    // 否则仓库里那份文件从此不再更新
+    // 否则移进钥匙串之后，明文密钥还留在仓库那份文件里
     let target = path.is_symlink().then(|| fs::canonicalize(path).ok()).flatten();
     let path = target.as_deref().unwrap_or(path);
     if let Some(parent) = path.parent() {
@@ -485,6 +743,15 @@ fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    // 这里的节点都把密钥放在文件里，用不到钥匙串
+    fn upsert_profile_at(path: &Path, input: UpsertProfileInput) -> Result<AppConfig, String> {
+        super::upsert_profile_at(path, input, &KeychainManager::system())
+    }
+
+    fn delete_profile_at(path: &Path, id: &str) -> Result<AppConfig, String> {
+        super::delete_profile_at(path, id, &KeychainManager::system())
+    }
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -536,6 +803,7 @@ mod tests {
                     api_key: "sk-local-secret".to_string(),
                     provider: None, reasoning_effort: None, reasoning_models: vec![],
                     bot_keys: Default::default(),
+                    credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: None,
                     transport: None,
@@ -547,6 +815,7 @@ mod tests {
                     api_key: "sk-remote-secret".to_string(),
                     provider: None, reasoning_effort: None, reasoning_models: vec![],
                     bot_keys: Default::default(),
+                    credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                     model: "hermes-agent".to_string(),
                     ssh_tunnel: Some("ssh -N -L 18642:127.0.0.1:8642 user@remote-host".to_string()),
                     transport: None,
@@ -909,6 +1178,7 @@ mod tests {
             api_key: "sk-test".to_string(),
             provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
+            credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
             transport: None,

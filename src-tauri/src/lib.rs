@@ -6,6 +6,7 @@ mod diagnostics;
 mod archive;
 mod artifacts;
 pub mod hermes;
+mod keychain;
 pub mod management;
 mod native_events;
 mod native_gateway;
@@ -27,6 +28,7 @@ use tauri::{Manager, RunEvent, State};
 use tokio::sync::Mutex;
 
 use crate::config::{AppConfig, BootstrapState, ProfileConfig};
+use crate::keychain::KeychainManager;
 use crate::hermes::{ApiFailure, SendMessagePayload, StreamEvent};
 use crate::management::{CronJobItem, WorkspaceCatalog};
 use crate::tunnel::TunnelManager;
@@ -47,7 +49,8 @@ pub struct AppState {
     active_streams: Mutex<HashMap<String, ActiveStreamEntry>>,
     /// 按节点缓存握手决议与能力。
     capabilities: Mutex<HashMap<String, Arc<NodeRoute>>>,
-    /// 从磁盘读最新的 `config.toml`。测试换成不碰真实配置的实现。
+    /// 从磁盘读最新的 `config.toml`，并填好存在钥匙串里的密钥。所有读取都走这里，
+    /// 同一份配置每次读出来都一样，连接缓存才不会被反复清掉。测试换成不碰真实配置的实现。
     config_loader: Arc<dyn Fn() -> Result<AppConfig, String> + Send + Sync>,
 }
 
@@ -603,14 +606,55 @@ async fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> Result<Bootstra
 }
 
 #[tauri::command]
-async fn upsert_profile_config(input: config::UpsertProfileInput, state: State<'_, Arc<AppState>>) -> Result<BootstrapState, String> {
-    let next = change_config(&state, || config::upsert_profile_at(&config::config_file_path(), input)).await?;
+async fn upsert_profile_config(
+    input: config::UpsertProfileInput,
+    state: State<'_, Arc<AppState>>,
+    keychain: State<'_, Arc<KeychainManager>>,
+) -> Result<BootstrapState, String> {
+    let next = save_node(&state, &keychain, &config::config_file_path(), input).await?;
     Ok(bootstrap(&next))
 }
 
+async fn save_node(
+    state: &AppState,
+    keychain: &KeychainManager,
+    path: &std::path::Path,
+    input: config::UpsertProfileInput,
+) -> Result<AppConfig, String> {
+    change_config(state, || {
+        let id = input.id().to_owned();
+        let saved = config::upsert_profile_at(path, input, keychain)?;
+        Ok(keychain.fill(saved, Some(&id)))
+    })
+    .await
+}
+
+async fn activate_node(
+    state: &AppState,
+    keychain: &KeychainManager,
+    path: &std::path::Path,
+    id: &str,
+) -> Result<AppConfig, String> {
+    change_config(state, || {
+        let saved = config::save_active_profile_at(path, id)?;
+        // 用户点选了这个节点，之前被拒绝过的也可以再问一次
+        keychain.retry(id);
+        Ok(keychain.fill(saved, None))
+    })
+    .await
+}
+
 #[tauri::command]
-async fn delete_profile_config(profile_id: String, state: State<'_, Arc<AppState>>) -> Result<BootstrapState, String> {
-    let next = change_config(&state, || config::delete_profile_at(&config::config_file_path(), &profile_id)).await?;
+async fn delete_profile_config(
+    profile_id: String,
+    state: State<'_, Arc<AppState>>,
+    keychain: State<'_, Arc<KeychainManager>>,
+) -> Result<BootstrapState, String> {
+    let next = change_config(&state, || {
+        config::delete_profile_at(&config::config_file_path(), &profile_id, &keychain)
+            .map(|saved| keychain.fill(saved, None))
+    })
+    .await?;
     Ok(bootstrap(&next))
 }
 
@@ -673,8 +717,9 @@ async fn check_health(state: State<'_, Arc<AppState>>) -> Result<ConnectionStatu
 async fn switch_profile(
     profile_id: String,
     state: State<'_, Arc<AppState>>,
+    keychain: State<'_, Arc<KeychainManager>>,
 ) -> Result<ConnectionStatus, String> {
-    let config = change_config(&state, || config::save_active_profile(&profile_id)).await?;
+    let config = activate_node(&state, &keychain, &config::config_file_path(), &profile_id).await?;
     let profile = config
         .profiles
         .iter()
@@ -1038,6 +1083,7 @@ mod tests {
                 api_key: "test-key".to_string(),
                 provider: None, reasoning_effort: None, reasoning_models: vec![],
                 bot_keys: Default::default(),
+                credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                 model: "hermes-agent".to_string(),
                 ssh_tunnel,
                 transport: Some("api".into()),
@@ -1073,6 +1119,93 @@ mod tests {
         next.profiles[0].api_key = "rotated".into();
         change_config(&state, || Ok(next)).await.unwrap();
         assert!(state.capabilities.lock().await.is_empty());
+    }
+
+    /// 用临时的 config.toml 和假钥匙串，按 `run()` 里的方式接好读取
+    fn keychain_app(dir: &TempDir, nodes: &str) -> (AppState, crate::keychain::testing::FakeVault, Arc<KeychainManager>, PathBuf) {
+        let path = dir.0.join("config.toml");
+        std::fs::write(&path, format!("active_profile = \"one\"\n{nodes}")).unwrap();
+        let vault = crate::keychain::testing::FakeVault::default();
+        let keychain = Arc::new(vault.manager());
+        let mut state = app_state(None, "http://127.0.0.1:9", PathBuf::new());
+        let (loader, file) = (keychain.clone(), path.clone());
+        state.config_loader = Arc::new(move || Ok(loader.fill(config::load_config_at(&file)?, None)));
+        (state, vault, keychain, path)
+    }
+
+    fn node_toml(id: &str, port: u16, rest: &str) -> String {
+        format!("[[profiles]]\nid = \"{id}\"\nname = \"{id}\"\nbase_url = \"http://127.0.0.1:{port}\"\ntransport = \"api\"\n{rest}\n")
+    }
+
+    fn turn(bot: &str) -> SendMessagePayload {
+        serde_json::from_value(serde_json::json!({
+            "requestId": format!("req-{bot}"), "sessionKey": "s", "botId": bot, "prompt": "hi"
+        })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn file_nodes_never_touch_the_keychain() {
+        let (port, seen) = spawn_hermes().await;
+        let dir = TempDir::new("no-keychain");
+        let keys = "api_key = \"one-key\"\n[profiles.bot_keys]\ncoder = \"coder-key\"";
+        let nodes = node_toml("one", port, keys) + &node_toml("two", port, "api_key = \"two-key\"");
+        let (state, vault, keychain, path) = keychain_app(&dir, &nodes);
+        let state = Arc::new(state);
+        let input = |value| serde_json::from_value::<config::UpsertProfileInput>(value).unwrap();
+        let address = format!("http://127.0.0.1:{port}");
+
+        // 启动、探活、切换分身、发消息、切换节点、增改删节点、导出前填充
+        bootstrap(&replace_config(&state, || (state.config_loader)()).await.unwrap());
+        for bot in ["default", "coder"] {
+            let profile = active_profile(&state).await.unwrap();
+            assert!(serde_json::to_value(TransportRouter(&state).health(&profile).await).unwrap()["ok"] == true);
+            let _ = send_turn(state.clone(), "one".into(), turn(bot), Channel::new(|_| Ok(())), None).await;
+        }
+        activate_node(&state, &keychain, &path, "two").await.unwrap();
+        save_node(&state, &keychain, &path, input(serde_json::json!({
+            "isNew": false, "id": "two", "name": "Two", "baseUrl": address, "apiKey": "rotated"}))).await.unwrap();
+        save_node(&state, &keychain, &path, input(serde_json::json!({
+            "isNew": true, "id": "three", "name": "Three", "baseUrl": address, "credentialStore": "file"}))).await.unwrap();
+        config::delete_profile_at(&path, "three", &keychain).unwrap();
+        keychain.fill_for_redaction(&mut (state.config_loader)().unwrap().profiles).unwrap();
+
+        assert!(seen.lock().unwrap().iter().any(|head| head.starts_with("POST /p/coder/")), "没有真的发消息");
+        assert_eq!(vault.take_calls(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn keychain_keys_authorize_requests_without_restarting_the_connection() {
+        let (port, seen) = spawn_hermes().await;
+        let dir = TempDir::new("keychain-requests");
+        let nodes = node_toml("one", port, "api_key = \"\"\ncredential_store = \"keychain\"\nkeychain_bots = [\"coder\"]")
+            + &node_toml("two", port, "api_key = \"two-key\"");
+        let (state, vault, keychain, path) = keychain_app(&dir, &nodes);
+        vault.insert("profile:one:api_key", "vault-node");
+        vault.insert("profile:one:bot:coder", "vault-coder");
+        let state = Arc::new(state);
+        let before = std::fs::read_to_string(&path).unwrap();
+
+        let profile = active_profile(&state).await.unwrap();
+        TransportRouter(&state).health(&profile).await;
+        let route = state.capabilities.lock().await["one"].clone();
+        for bot in ["default", "coder"] {
+            let _ = send_turn(state.clone(), "one".into(), turn(bot), Channel::new(|_| Ok(())), None).await;
+        }
+        let boot = bootstrap(&replace_config(&state, || (state.config_loader)()).await.unwrap());
+        assert!(!serde_json::to_string(&boot).unwrap().contains("vault-"));
+        assert!(Arc::ptr_eq(&route, &state.capabilities.lock().await["one"]), "连接缓存被丢弃了");
+        assert_eq!(vault.take_calls().len(), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        let heads = seen.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert!(heads.contains("bearer vault-node") && heads.contains("bearer vault-coder"), "{heads}");
+
+        // 切走再切回来，仍是同一条连接，文件里也没有密钥
+        activate_node(&state, &keychain, &path, "two").await.unwrap();
+        activate_node(&state, &keychain, &path, "one").await.unwrap();
+        assert!(Arc::ptr_eq(&route, &state.capabilities.lock().await["one"]));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("vault-"));
+        assert!(vault.take_calls().is_empty());
     }
 
     #[tokio::test]
@@ -1189,6 +1322,7 @@ mod tests {
             api_key: "test-key".to_string(),
             provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: Default::default(),
+            credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
             transport: None,
@@ -1304,6 +1438,7 @@ mod menu_action_tests {
 }
 
 pub fn run() {
+    let keychain = Arc::new(KeychainManager::system());
     let builder = tauri::Builder::default();
     // Tauri 的 Window 菜单首项是 muda 的 Cmd+M Minimize，会在 WebView 之前消费事件。
     // 只替换本应用的该菜单项，保留鼠标最小化以及系统其它菜单和快捷键。
@@ -1366,8 +1501,12 @@ pub fn run() {
             http_client: new_http_client(),
             active_streams: Mutex::new(HashMap::new()),
             capabilities: Mutex::new(HashMap::new()),
-            config_loader: Arc::new(config::load_or_init_config),
+            config_loader: {
+                let keychain = keychain.clone();
+                Arc::new(move || Ok(keychain.fill(config::load_or_init_config()?, None)))
+            },
         }))
+        .manage(keychain)
         .invoke_handler(tauri::generate_handler![
             rollback::list_session_checkpoints,
             rollback::fetch_checkpoint_diff,

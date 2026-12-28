@@ -62,6 +62,7 @@ fn node(base_url: &str, ssh_tunnel: Option<&str>) -> ProfileConfig {
         api_key: "node-gateway-key".to_string(),
         provider: None, reasoning_effort: None, reasoning_models: vec![],
         bot_keys: Default::default(),
+        credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
         model: "hermes-agent".to_string(),
         ssh_tunnel: ssh_tunnel.map(str::to_string),
         transport: None,

@@ -1,5 +1,5 @@
 //! Local archive only. No caller-controlled directory or general-purpose Finder command.
-use crate::AppState;
+use crate::{keychain::KeychainManager, AppState};
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
@@ -119,32 +119,37 @@ fn redact_with_profiles(
     mut content: String,
     mut profiles: Vec<crate::config::ProfileConfig>,
     loader: &dyn Fn() -> Result<crate::config::AppConfig, String>,
-) -> (String, String) {
+    keychain: &KeychainManager,
+) -> Result<(String, String), String> {
     if let Ok(fresh) = loader() {
         profiles.extend(fresh.profiles);
     }
+    // 平时只读当前节点的钥匙串条目，对话里却可能出现任何一个节点的密钥
+    keychain.fill_for_redaction(&mut profiles)?;
     for profile in &profiles {
         title = redact_archive(profile, &title);
         content = redact_archive(profile, &content);
     }
-    (title, content)
+    Ok((title, content))
 }
 
 #[tauri::command]
 pub(crate) async fn export_thread_markdown(
     state: State<'_, Arc<AppState>>,
+    keychain: State<'_, Arc<KeychainManager>>,
     title: String,
     content: String,
 ) -> Result<PathBuf, String> {
     let profiles = state.config.lock().await.profiles.clone();
     let loader = state.config_loader.clone();
+    let keychain = keychain.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (title, content) = redact_with_profiles(title, content, profiles, &*loader);
+        let (title, content) = redact_with_profiles(title, content, profiles, &*loader, &keychain)?;
         let dir = dirs::home_dir().ok_or(FAILED)?.join("Downloads");
         let mut local: libc::tm = unsafe { std::mem::zeroed() };
         let now = unsafe { libc::time(std::ptr::null_mut()) };
         if unsafe { libc::localtime_r(&now, &mut local) }.is_null() {
-            return Err(FAILED);
+            return Err(FAILED.to_string());
         }
         let date = format!(
             "{:04}-{:02}-{:02}",
@@ -159,7 +164,6 @@ pub(crate) async fn export_thread_markdown(
     })
     .await
     .map_err(|_| FAILED.to_string())?
-    .map_err(String::from)
 }
 
 #[tauri::command]
@@ -195,10 +199,42 @@ fn export_redacts_fresh_disk_keys_without_warm_config() {
     });
     let (title, content) = redact_with_profiles(
         "new*api new_bot".into(), "new*api new\\*api new_bot new\\_bot".into(),
-        Vec::new(), &loader,
-    );
+        Vec::new(), &loader, &KeychainManager::system(),
+    ).unwrap();
     assert_eq!(title, "[redacted] [redacted]");
     assert_eq!(content, "[redacted] [redacted] [redacted] [redacted]");
+}
+
+#[test]
+fn export_redacts_every_keychain_node_or_refuses() {
+    use crate::keychain::testing::{FakeVault, Fault};
+    let node = |id: &str| serde_json::from_value::<crate::config::ProfileConfig>(serde_json::json!({
+        "id": id, "name": id, "base_url": "http://127.0.0.1:8642", "api_key": "",
+        "credential_store": "keychain", "keychain_bots": ["coder"]
+    })).unwrap();
+    let vault = FakeVault::default();
+    for (account, secret) in [("profile:here:api_key", "here*key"), ("profile:here:bot:coder", "here_bot"),
+        ("profile:idle:api_key", "idle*key"), ("profile:idle:bot:coder", "idle_bot")] {
+        vault.insert(account, secret);
+    }
+    let text = r"here*key here\*key here_bot here\_bot idle*key idle\*key idle_bot idle\_bot";
+    let export = |keychain: &KeychainManager| redact_with_profiles(
+        text.into(), text.into(), Vec::new(),
+        // 与真实的读取一样，只填当前节点
+        &|| Ok(keychain.fill(crate::config::AppConfig {
+            active_profile: "here".into(), profiles: vec![node("here"), node("idle")],
+        }, None)),
+        keychain,
+    );
+    let (title, content) = export(&vault.manager()).unwrap();
+    assert_eq!(title, ["[redacted]"; 8].join(" "));
+    assert_eq!(content, title);
+
+    // 当前节点读到了，另一个被拒绝：不能保证脱敏，就不导出
+    vault.take_calls();
+    vault.fail_at(2, Fault::Forever);
+    let error = export(&vault.manager()).unwrap_err();
+    assert!(error.contains("idle") && !error.contains("key"), "{error}");
 }
 
 #[test]
