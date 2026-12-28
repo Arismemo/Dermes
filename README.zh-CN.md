@@ -14,7 +14,9 @@
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-lightgrey?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
 [![Tauri: v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white&style=flat-square)](https://v2.tauri.app/)
 
-[下载 Mac 版](https://github.com/Arismemo/Dermes/releases/latest) · [首次配置](#首次配置) · [快捷键](#快捷键) · [English](README.md)
+[下载 Mac 版](https://github.com/Arismemo/Dermes/releases/latest) · [首次配置](#首次配置) · [快捷键](#快捷键)
+
+[English](README.md) · 简体中文 · [日本語](README.ja.md)
 
 </div>
 
@@ -25,7 +27,7 @@
 
 按 `⌘B` 打开侧栏，在左边选中分身，再从第二栏回到主对话，或按 `⌘N` 另开一个会话。每个空间会记住上次停留的位置。按 `⌘K` 可以搜会话、找命令，也能查看当前连接方式。
 
-界面目前为简体中文。以下截图使用 v0.6 实际界面、示例数据和模拟的 macOS 窗框，点击下方图片可查看大图。
+界面支持简体中文、英文和日文，默认跟随系统语言。以下截图使用 v0.6 的简体中文界面、示例数据和模拟的 macOS 窗框，点击下方图片可查看大图。
 
 ## 截图
 
@@ -81,6 +83,10 @@
 - **跨端历史**　按来源浏览本地和其他客户端的会话，从某条回答创建分支，或按 `⌘⇧N` 回到默认分身新建会话。
 - **圆桌讨论**　用 `@` 邀请另一位分身，或用 `/group` 选择 2 到 4 位分身轮流讨论，最多两轮、共 6 次发言。按 `Esc` 结束整场讨论。
 - **粘贴与拖放**　直接粘贴截图，或把图片、文本和代码文件拖入窗口。图片最大 8 MB，文本文件最大 200 KB。Dermes 会跳过 `.env`、`*.pem` 和 `*.key` 等常见凭据文件。
+- **页内查找**　按 `⌘F` 查找当前对话，高亮代码里的文字也能找到。`Enter` 或 `⌘G` 跳到下一处，`Shift`+`Enter` 或 `⌘⇧G` 跳到上一处。
+- **本机文件快速预览**　本机直连时，已完成的回答会为提到的文件显示按钮。焦点在文件上时按空格用「快速查看」预览，也可以在 Finder 中定位。Dermes 会先核验路径，跳过凭据、可执行文件、文件夹和链接。
+- **后台通知**　窗口在后台时，有命令等待审批，或 15 秒以上的任务结束，macOS 会发通知。文字只含分身、工具名和耗时。可在「对话与交互」中限制或关闭。
+- **链接唤起**　`dermes://chat?space=coder&draft=你好` 打开对应空间并把文字加进草稿，`dermes://settings` 打开偏好设置，`hermes://skill/install?identifier=…` 预填技能安装。链接不会自己发送消息，也不会自己安装。
 - **Markdown 导出**　按 `⌘⇧E` 将可见对话、引用标签和折叠的执行记录保存到「下载」。导出会省略工具原始输入输出、附件、审批与子代理日志。分享前请检查正文是否含有敏感信息。
 
 ## 管理技能
@@ -101,6 +107,16 @@ Gateway 和 Runs 支持真停止、插话和审批。Responses 下 Esc 只断开
 
 ## 安装
 
+### Homebrew（推荐）
+
+```sh
+brew install --cask arismemo/tap/dermes
+```
+
+需要较新版本的 Homebrew。安装时会校验 SHA-256，并清除隔离标记，首次启动不会被 macOS 拦截。
+
+### 磁盘镜像
+
 从[最新发行版](https://github.com/Arismemo/Dermes/releases/latest)下载对应机型的构建：
 
 | 机型 | 磁盘镜像 | 应用归档 |
@@ -114,7 +130,7 @@ Dermes 要求 macOS 11 或更高版本。发行版在 Apple Silicon 上构建和
 
 ### 首次启动
 
-发行版采用 ad-hoc 签名，未经 Apple 公证。首次启动前建议先校验下载文件。若 macOS 阻止打开，确认下载来源可信后，在「系统设置 → 隐私与安全性」中找到 Dermes，选择「仍要打开」。
+发行版采用 ad-hoc 签名，未经 Apple 公证。手动下载后，建议先校验文件再打开。若 macOS 阻止打开，确认下载来源可信后，在「系统设置 → 隐私与安全性」中找到 Dermes，选择「仍要打开」。
 
 ### 校验下载文件
 
@@ -122,6 +138,14 @@ Dermes 要求 macOS 11 或更高版本。发行版在 Apple Silicon 上构建和
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+### 更新
+
+Dermes 不会自行联系 GitHub。可以在偏好设置底部点「检查更新」，或勾选那里的选项，每 7 天最多检查一次。检查时只向 `api.github.com` 查询最新版本。有新版本时，设置齿轮旁会出现一个小蓝点。Dermes 不会自己下载或替换，请这样升级：
+
+```sh
+brew upgrade --cask arismemo/tap/dermes
 ```
 
 ## 首次配置
@@ -159,6 +183,10 @@ transport = "auto"
 chmod 600 ~/.config/dermes/config.toml
 ```
 
+不想把密钥留在文件里，见[钥匙串存储](#4-把密钥存进-macos-钥匙串可选)。
+
+节点连不上时，点顶栏的断连胶囊，偏好设置会直接显示可能的原因和下一步。
+
 **回滚**。确认 API 地址和密钥可用，在目标节点的 `[profiles.bot_keys]` 上方只改 `transport = "api"`，保存并切回窗口，从 `⌘K` 确认 API。当前轮次仍由原连接处理，本地历史和草稿保留，附件仅在应用运行期间保存在内存。改回 `"auto"` 或 `"gateway"` 即可切回。切换耗时取决于 CLI 和网络。
 
 ### 3. 添加远程节点（可选）
@@ -188,6 +216,29 @@ ssh_tunnel = "ssh -N -L 18642:127.0.0.1:8642 user@remote-host"
 
 > 从 HermesLite（v0.2）升级：`~/.config/dermes/config.toml` 还不存在时，Dermes 会在首次启动时原样复制 `~/.config/hermes-lite/config.toml`，旧文件保留不动。旧的对话记录不会带过来。
 
+### 4. 把密钥存进 macOS 钥匙串（可选）
+
+默认情况下密钥留在 `config.toml`，Dermes 完全不碰钥匙串。想把这个文件放进 dotfiles 仓库，就在「节点与高级」里编辑节点，把「凭据存储方式」改成「macOS 钥匙串」并保存。Dermes 会把节点密钥和全部分身密钥写进登录钥匙串，回读核对一致后，才从文件里删掉：
+
+```toml
+[[profiles]]
+id = "workstation"
+name = "Remote Workstation"
+base_url = "http://127.0.0.1:18642"
+api_key = ""
+credential_store = "keychain"
+keychain_bots = ["coder", "architect"]
+model = "hermes-agent"
+ssh_tunnel = "ssh -N -L 18642:127.0.0.1:8642 dev-box"
+```
+
+- 改回「配置文件 (0600)」并保存，密钥会写回文件，钥匙串里的条目随后删除。
+- 换到另一台 Mac 时，节点能加载，但没有密钥。节点密钥在编辑表单里填写；分身密钥写进 `[profiles.bot_keys]` 再保存节点，就会移进钥匙串。
+- SSH 命令仍留在文件里，分享前请检查。
+- 曾经提交过的密钥仍在 Git 历史里，`~/.config/hermes-lite/config.toml` 也可能留有旧副本。请更换这些密钥。
+- 发行版是 ad-hoc 签名，更新后 macOS 可能再次询问是否允许访问。如果点了拒绝，可在节点表单里点「重新读取」。
+- 导出时会遮盖所有节点的密钥。有钥匙串密钥读不到时，导出会停止。
+
 ## 算力透镜与插话
 
 用 `⌘M` 或在输入框输入 `/m 渠道/关键词` 并回车。Tab 和 Shift+Tab 切换渠道，上下键移动，空搜索时左右键选强度，有文字时用 ⌥ 或 Ctrl 加左右键。回车确认，或直接点行内档位。空白的 `⌘K` 只显示一个入口，输入模型名或“思考”可直接搜索。仅在 Dermes 里，最小化移至窗口菜单的 Minimize。
@@ -207,12 +258,12 @@ reasoning_models = ["example-model", "lab-*"]
 
 运行中追加文字后，右侧气泡按提交时已收到的正文排列。若当时还在生成列表、代码或表格，气泡顺延到块末尾。未处理或未确认送达会单独提示。旧记录或正文不匹配时只显示本轮插话摘要。复制和分支仍以整条回答为单位。
 
-## v0.6.2 偏好设置
+## 偏好设置
 
 点击侧栏左下角的齿轮、在 Dermes 菜单中选择「偏好设置」、按 `⌘,` 或输入 `/settings`、`/prefs` 即可打开。滑块按钮仍打开智能体档案台（`⌘I`）。在命令面板中搜索「设置」或 `settings`，偏好设置排在外部配置编辑器之前。
 
 - **外观与语言**可跟随系统或指定浅色、深色。用 `/theme` 循环切换，也可指定 `system`、`auto`、`light`、`dark`。界面语言可跟随系统或指定简体中文、英文、日文。阅读字号 13、14.5、16 px 三档只作用于消息正文、代码和输入框。
-- **对话与交互**可改用 ⌘+Enter 或 Ctrl+Enter 发送和插话，此时 Enter 换行，有补全时仍选择候选项。也可以默认展开新消息的执行轨迹。界面偏好保存在本机 `dermes_ui_prefs_v1`，不会写入模型提示词。
+- **对话与交互**可改用 ⌘+Enter 或 Ctrl+Enter 发送和插话，此时 Enter 换行，有补全时仍选择候选项。也可以默认展开新消息的执行轨迹，并选择何时发后台通知。界面偏好保存在本机 `dermes_ui_prefs_v1`，不会写入模型提示词。
 - **节点与高级**显示当前引擎和延迟。空闲时可刷新、切换、新增、编辑或二次确认删除非当前节点。按一次 Esc 退出编辑或删除确认，再按一次关闭面板。本机直连时可用 Finder 打开 Hermes 家目录。
 
 节点配置以 `0600` 权限原子写入 `~/.config/dermes/config.toml`。已有密钥和 SSH 原文只保留在 Rust 侧，密码框留空保留原值，重填可覆盖，也可勾选清除。HTTP(S) 地址不应包含凭据、查询参数或片段。更改地址或隧道时请清空或更换密钥，并明确确认隧道设置。使用分身密钥时请为新地址单建节点。`bot_keys`、`reasoning_models` 等高级字段由外部编辑器维护，保存节点时会保留其值，TOML 排版和注释可能变化。
@@ -226,12 +277,17 @@ reasoning_models = ["example-model", "lab-*"]
 | `Esc` | 关闭最上层的浮层；没有浮层时停止正在运行的任务 |
 | `⌘K` 或输入 `/` 后回车 | 打开命令面板 |
 | `↑` `↓`、`Enter` | 在面板里移动并执行选中的操作 |
+| `⌘F` | 查找当前对话 |
+| `⌘G` / `⌘⇧G` | 查找条打开时跳到下一处 / 上一处 |
 | `⌘N` / `⌘⇧N` | 在当前空间 / 默认 Hermes 中新建 |
 | `⌘1`–`⌘9` | 默认身份和前八位具名分身 |
 | `⌘I` | 智能体档案台 |
 | `⌘B` | 固定或收起侧栏 |
-| `⌘,` | 打开偏好设置 |
+| `⌘M` | 算力透镜 |
+| `⌘⇧E` | 把当前对话导出为 Markdown |
+| `⌘,` | 偏好设置：主题、语言、字号、发送键和节点 |
 | `⌘⇧,` | 用默认编辑器打开 `config.toml` |
+| 焦点在文件按钮上时按空格 | 快速查看 |
 | `@` | 选择分身或服务端已安装的技能：`↑` `↓` 移动，`Enter` 或 `Tab` 插入 |
 | 任务运行中按发送快捷键 | 把输入的文字作为插话发送 |
 | `Y`、`S`、`N` | 审批卡片上：允许一次、本会话允许、拒绝 |
@@ -274,6 +330,9 @@ npm run build    # Rust 构建会嵌入 dist/，所以要先构建前端
 cd src-tauri
 cargo check --all-targets
 cargo test
+cd ..
+python3 -m pip install playwright pyyaml
+python3 tests/run_all.py    # SSH 与浏览器测试，每套都用临时家目录
 ```
 
 `npm run tauri build` 会把发行包生成到 `src-tauri/target/release/bundle/`。本地直接构建出来的包，只有可执行文件上由链接器自动加的签名；要像发行版一样给整个应用补上签名，运行：
@@ -284,7 +343,7 @@ codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.ap
 
 ## 文档
 
-[设计与实现记录](docs/)中，01–08 对应 v0.2 至 v0.4，09–14 对应 v0.5。v0.6 见[设计文档](docs/15-V06-DESIGN.md)和[实施指南](docs/16-V06-IMPLEMENTATION.md)。
+[设计与实现记录](docs/)中，01–08 对应 v0.2 至 v0.4，09–14 对应 v0.5。v0.6 见[设计文档](docs/15-V06-DESIGN.md)和[实施指南](docs/16-V06-IMPLEMENTATION.md)。[v0.7](docs/19-V070-ARCHITECTURE-CI.md)、[v0.8](docs/20-V080-NATIVE-EXPERIENCE.md) 和 [v1.0](docs/21-V100-KEYCHAIN-RELEASE.md) 的规格书另附[与代码的差异说明](docs/21-V100-INTEGRATION.md)。
 
 [CONTRIBUTING.md](CONTRIBUTING.md) 说明了开发环境、CI 跑的检查和提交流程，[CHANGELOG.md](CHANGELOG.md) 记录每个版本的改动。这两份文档是英文的。
 

@@ -14,7 +14,9 @@ Switch agents, review changes and steer a running task from the conversation.
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-lightgrey?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
 [![Tauri: v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white&style=flat-square)](https://v2.tauri.app/)
 
-[Download for Mac](https://github.com/Arismemo/Dermes/releases/latest) · [Setup](#first-time-setup) · [Shortcuts](#keyboard-shortcuts) · [简体中文](README.zh-CN.md)
+[Download for Mac](https://github.com/Arismemo/Dermes/releases/latest) · [Setup](#first-time-setup) · [Shortcuts](#keyboard-shortcuts)
+
+English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 </div>
 
@@ -25,7 +27,7 @@ Switch agents, review changes and steer a running task from the conversation.
 
 Press `⌘B` to open the sidebar. Pick an agent on the left, then reopen its main chat or press `⌘N` for a separate conversation. Each space remembers where you left off. Press `⌘K` to search conversations and commands or check the active connection.
 
-The interface is in Simplified Chinese. These screenshots show the v0.6 UI with sample data and a simulated macOS window frame. Click a screenshot in the tour to enlarge it.
+The interface is available in English, Simplified Chinese and Japanese, and follows the system language by default. These screenshots show the v0.6 UI in Simplified Chinese with sample data and a simulated macOS window frame. Click a screenshot in the tour to enlarge it.
 
 ## Screenshots
 
@@ -81,6 +83,10 @@ Local memory edits check for concurrent changes. Start a new session to use the 
 - **Conversation history.** Browse local chats and sessions from other clients by source. Branch from a reply, or use `⌘⇧N` for a fresh conversation with the default agent.
 - **Roundtables.** Mention another agent with `@` or use `/group` to invite two to four agents to discuss a question. They take turns for up to two rounds and six replies. Press `Esc` to stop the discussion.
 - **Attachments.** Paste a screenshot or drop images, text or source files into the window. Images support up to 8 MB and text files up to 200 KB. Dermes skips common credential filenames such as `.env`, `*.pem` and `*.key`.
+- **Find in conversation.** Press `⌘F` to search the open conversation, including highlighted code. `Enter` or `⌘G` goes to the next match, `Shift`+`Enter` or `⌘⇧G` to the previous one.
+- **Quick Look for local files.** On a direct local connection, a finished answer shows buttons for the files it mentions. Press `Space` on a focused file for Quick Look, or reveal it in Finder. Dermes checks each path first and skips credentials, executables, folders and links.
+- **Background notifications.** While the window is in the background, macOS notifies you when a command needs approval or a task of 15 seconds or more ends. The text names only the agent, the tool and the duration. Limit or turn off notifications under **Interaction**.
+- **Links.** `dermes://chat?space=coder&draft=Hello` opens a space and adds the text to its draft. `dermes://settings` opens the preferences, and `hermes://skill/install?identifier=…` prepares a skill installation. A link never sends a message or installs anything by itself.
 - **Markdown export.** Press `⌘⇧E` to save the conversation to Downloads. The archive includes visible messages, reference labels and a folded trace. It omits raw tool payloads, attachments, approvals and child logs. Review the text for secrets before sharing.
 
 ## Manage skills
@@ -101,6 +107,16 @@ Gateway and Runs support stop, steer and approvals. With Responses, Esc only clo
 
 ## Install
 
+### Homebrew (recommended)
+
+```sh
+brew install --cask arismemo/tap/dermes
+```
+
+This needs a current version of Homebrew. The cask verifies the SHA-256 checksum and clears the quarantine flag, so macOS does not block the first launch.
+
+### Disk image
+
 Download the build for your Mac from the [latest release](https://github.com/Arismemo/Dermes/releases/latest):
 
 | Mac | Disk image | App archive |
@@ -114,7 +130,7 @@ Dermes requires macOS 11 or later. Builds are produced and checked on Apple Sili
 
 ### First launch
 
-The apps are ad-hoc signed and have not been notarized by Apple. Verify the download before opening it. If macOS blocks the first launch and you trust the source, find Dermes under **System Settings → Privacy & Security** and choose **Open Anyway**.
+The apps are ad-hoc signed and have not been notarized by Apple. After a manual download, verify the file before opening it. If macOS blocks the first launch and you trust the source, find Dermes under **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 ### Verify a download
 
@@ -122,6 +138,14 @@ Each release ships a `SHA256SUMS.txt`. Put it in the same folder as the download
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+### Updates
+
+Dermes never contacts GitHub on its own. Use **Check for Updates** at the bottom of the preferences, or tick the box there to check at most once every 7 days. The check asks only `api.github.com` for the latest version. A newer version appears as a small blue dot beside the settings gear. Dermes does not download or replace itself; upgrade with:
+
+```sh
+brew upgrade --cask arismemo/tap/dermes
 ```
 
 ## First-time setup
@@ -159,6 +183,10 @@ The file stores the API key in plain text. Dermes writes it with `0600` permissi
 chmod 600 ~/.config/dermes/config.toml
 ```
 
+To keep keys out of this file, see [Keychain storage](#4-keep-keys-in-the-macos-keychain-optional).
+
+If the node cannot be reached, click the disconnected pill in the title bar. The preferences open with the likely cause and the next step.
+
 **Rollback.** Change only the target profile’s `transport` to `"api"` above `[profiles.bot_keys]`, save, and return to Dermes. Confirm API in `⌘K`. This requires a working API endpoint and explicit credentials. Existing turns keep their original connection. Local history and drafts stay in place, with attachments held in memory until quit. Set `"auto"` or `"gateway"` to switch back. Connection time depends on the CLI and network.
 
 ### 3. Add a remote node (optional)
@@ -188,6 +216,29 @@ The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single 
 
 > Upgrading from HermesLite (v0.2): if `~/.config/dermes/config.toml` does not exist yet, Dermes copies `~/.config/hermes-lite/config.toml` on first launch and leaves the old file in place. Conversation history is not carried over.
 
+### 4. Keep keys in the macOS Keychain (optional)
+
+By default keys stay in `config.toml` and Dermes never touches the Keychain. To keep the file in a dotfiles repository, edit a node under **Nodes & Advanced**, set **Credential Storage** to **macOS Keychain** and save. Dermes writes the node key and all agent keys to your login Keychain, reads them back, and only then removes them from the file:
+
+```toml
+[[profiles]]
+id = "workstation"
+name = "Remote Workstation"
+base_url = "http://127.0.0.1:18642"
+api_key = ""
+credential_store = "keychain"
+keychain_bots = ["coder", "architect"]
+model = "hermes-agent"
+ssh_tunnel = "ssh -N -L 18642:127.0.0.1:8642 dev-box"
+```
+
+- Switch back to **Config file (0600)** and save to restore the keys to the file and delete the Keychain entries.
+- On another Mac the node loads without its keys. Enter the node key in its form. Add agent keys to `[profiles.bot_keys]` and save the node, which moves them into the Keychain.
+- The SSH command stays in the file. Check it before sharing.
+- Keys that were ever committed remain in the Git history, and an old copy may exist in `~/.config/hermes-lite/config.toml`. Replace those keys.
+- Releases are ad-hoc signed, so macOS may ask for access again after an update. If you deny it, use **Read Again** in the node form.
+- Exports redact the keys of every node. If a Keychain key cannot be read, the export stops instead.
+
 ## Compute Lens and steering
 
 Press `⌘M` or enter `/m provider/keyword` in the composer. Tab and Shift+Tab cycle providers. Use ↑↓ to select a model and ←→ to adjust effort. With a query, use Option or Control plus ←→. Confirm with Enter or click a level. Search models directly in `⌘K`. In Dermes, use Window → Minimize to minimize the window.
@@ -200,12 +251,12 @@ Optional fields inside a `[[profiles]]` entry, before `[profiles.bot_keys]`, inc
 
 Steers appear on the right at the point reached when you submitted them, after any list, code block or table in progress. Unprocessed and unconfirmed instructions stay labeled. Older notes with no reliable position appear in a turn summary. Copy and fork still operate on the full reply.
 
-## Preferences in v0.6.2
+## Preferences
 
 Use the gear at the bottom left of the sidebar, Dermes → Settings, `⌘,`, or `/settings` (`/prefs`). The sliders open the agent inspector (`⌘I`). The command palette finds both preferences and the external editor under `settings` or `设置`.
 
 - **Appearance** follows macOS or uses light or dark mode. Type `/theme` to cycle, or pass `system`, `auto`, `light` or `dark`. Choose system language, Simplified Chinese, English or Japanese. Reading sizes of 13, 14.5 and 16 px affect message text, code and the composer only.
-- **Interaction** can require ⌘+Enter (also Ctrl+Enter) to send or steer. Enter then inserts a newline or accepts a visible completion. You can expand new execution traces by default. These client settings stay in local storage under `dermes_ui_prefs_v1` and leave prompts unchanged.
+- **Interaction** can require ⌘+Enter (also Ctrl+Enter) to send or steer. Enter then inserts a newline or accepts a visible completion. You can expand new execution traces by default and choose when to be notified in the background. These client settings stay in local storage under `dermes_ui_prefs_v1` and leave prompts unchanged.
 - **Nodes & Advanced** shows the current transport and latency. Refresh, switch, add, edit or confirm removal of an inactive node when idle. Press Esc to leave the form or confirmation, then Esc to close preferences. Open the Hermes home folder in Finder on direct local connections.
 
 Node settings are written atomically to `~/.config/dermes/config.toml` with mode `0600`. Stored keys and SSH commands stay in Rust. Leave the password fields empty to keep existing values, replace them, or check the removal boxes. Use a credential-free HTTP(S) URL without query or fragment. When changing the URL or SSH route, clear or replace the API key and explicitly review the tunnel. Create a separate node for a different destination with per-agent keys. Manage advanced fields such as `bot_keys` and `reasoning_models` in the external editor. Editing a node preserves these values but can reformat TOML and remove comments.
@@ -219,12 +270,17 @@ Node settings are written atomically to `~/.config/dermes/config.toml` with mode
 | `Esc` | Close the top overlay; otherwise stop the running task |
 | `⌘K`, or `/` followed by Enter | Open the command palette |
 | `↑` `↓`, `Enter` | Move through the palette and run the selected action |
+| `⌘F` | Find in the open conversation |
+| `⌘G` / `⌘⇧G` | Next / previous match while the find bar is open |
 | `⌘N` / `⌘⇧N` | New conversation here / with default Hermes |
 | `⌘1`–`⌘9` | Default agent / up to eight named agents |
 | `⌘I` | Agent inspector |
 | `⌘B` | Show or hide the sidebar |
-| `⌘,` | Open preferences |
+| `⌘M` | Compute Lens |
+| `⌘⇧E` | Export the conversation as Markdown |
+| `⌘,` | Preferences: theme, language, text size, send key and nodes |
 | `⌘⇧,` | Open `config.toml` in the default editor |
+| `Space` on a file button | Quick Look |
 | `@` | Pick a bot or a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
 | Send shortcut while a task is running | Send the text as a steer message |
 | `Y`, `S`, `N` | On an approval card: allow once, allow for this session, deny |
@@ -267,6 +323,9 @@ npm run build    # The Rust build embeds dist/, so build the frontend first
 cd src-tauri
 cargo check --all-targets
 cargo test
+cd ..
+python3 -m pip install playwright pyyaml
+python3 tests/run_all.py    # SSH and browser suites, each in a temporary home folder
 ```
 
 `npm run tauri build` produces a release bundle in `src-tauri/target/release/bundle/`. A plain local build carries only the linker's signature on the executable; to seal the bundle the same way the releases do:
@@ -277,7 +336,7 @@ codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.ap
 
 ## Documentation
 
-The [design notes](docs/) are in Chinese. Documents 01–08 cover v0.2–v0.4 and 09–14 cover v0.5. For v0.6 see the [design](docs/15-V06-DESIGN.md) and [implementation guide](docs/16-V06-IMPLEMENTATION.md).
+The [design notes](docs/) are in Chinese. Documents 01–08 cover v0.2–v0.4 and 09–14 cover v0.5. For v0.6 see the [design](docs/15-V06-DESIGN.md) and [implementation guide](docs/16-V06-IMPLEMENTATION.md). The specifications for [v0.7](docs/19-V070-ARCHITECTURE-CI.md), [v0.8](docs/20-V080-NATIVE-EXPERIENCE.md) and [v1.0](docs/21-V100-KEYCHAIN-RELEASE.md) come with [notes on where the code differs](docs/21-V100-INTEGRATION.md).
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the development setup, the checks that CI runs, and the pull request flow. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
 

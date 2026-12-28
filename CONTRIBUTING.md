@@ -25,7 +25,7 @@ npm run tauri dev
 | Path | Contents |
 | --- | --- |
 | `src/` | React interface. `App.tsx` assembles the state and the overlays, `hooks/` holds storage, session directories, streaming, roundtables and shortcuts, `components/` holds the views, and `lib/` holds pure logic together with its tests. |
-| `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `tunnel.rs` manages SSH port forwards; `hermes/` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints; `bots/` finds the expert bots of a node and reads and writes their files. |
+| `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `keychain.rs` optionally keeps their keys in the macOS Keychain; `artifacts.rs`, `native_events.rs`, `diagnostics.rs` and `updater.rs` cover local file previews, notifications and links, connection diagnosis and the update check; `tunnel.rs` manages SSH port forwards; `hermes/` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints; `bots/` finds the expert bots of a node and reads and writes their files. |
 | `src-tauri/tauri.conf.json`, `src-tauri/capabilities/` | Tauri configuration and the permissions granted to the web view. |
 | `docs/` | Design and implementation notes, written in Chinese. Files `01` to `03` belong to v0.2, files `04` to `06` to v0.3, files `07` and `08` to v0.4. |
 | `.github/workflows/` | `ci.yml` runs the checks, `release.yml` builds and publishes tagged releases. |
@@ -60,7 +60,8 @@ python3 tests/run_all.py
 - The web view never calls Hermes. HTTP requests and event streams belong in Rust, and the API key stays on that side: the frontend receives profiles without keys.
 - A request for an expert bot carries a `botId` and is routed to `/p/<bot_id>/` in Rust. The web view never builds such a URL. When the gateway answers `404` for a bot, report it; never send the message to the default bot instead.
 - Fix a bug together with a test that fails without the fix, in the same commit.
-- Interface text is Chinese. Keep new strings consistent with the existing wording.
+- New interface text goes into `src/lib/i18n.ts` or a table in `src/lib/strings/`, in Simplified Chinese, English and Japanese. The type check fails if a language is missing.
+- The three README files describe the same features. `tests/test_docs.py` checks their links, shortcuts and version numbers.
 - The documents in `docs/` are notes, not a specification. Where one disagrees with the code, the code is right; if a change makes a document stale, update it in the same pull request.
 
 ## Branches, commits, and pull requests
@@ -85,7 +86,7 @@ python3 tests/run_all.py
    git push origin vX.Y.Z
    ```
 
-The workflow builds the Apple Silicon and Intel bundles, ad-hoc signs them, writes `SHA256SUMS.txt`, and publishes the release with generated notes.
+The workflow builds the Apple Silicon and Intel bundles, ad-hoc signs them, writes `SHA256SUMS.txt`, and publishes the release with generated notes. It also attaches a Homebrew cask, `dermes.rb`. With a `HOMEBREW_TAP_TOKEN` secret that can write to `Arismemo/homebrew-tap`, the workflow updates the tap; without it, the log explains how to do so by hand.
 
 To build a signed bundle on your own machine the way the workflow does:
 

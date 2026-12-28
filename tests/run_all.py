@@ -23,6 +23,8 @@ LIMIT_SECONDS = 90
 
 SUITES = [
     "run_all_selftest.py",
+    "test_docs.py",
+    "test_render_homebrew_cask.py",
     "skills_ssh.py",
     "security_browser.py",
     "workspace_browser.py",
