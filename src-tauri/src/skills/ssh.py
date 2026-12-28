@@ -101,7 +101,10 @@ def patch(yaml, path, raw, cfg, disabled):
             else:
                 os.link(tmp.name, path)
         finally:
-            Path(tmp.name).unlink(missing_ok=True)
+            try:
+                Path(tmp.name).unlink()
+            except FileNotFoundError:
+                pass
 
 
 def run():
