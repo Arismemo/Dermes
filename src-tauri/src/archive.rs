@@ -97,7 +97,7 @@ fn save(dir: &Path, title: &str, body: &str, date: &str) -> Result<Receipt, &'st
 }
 
 // Metadata is Markdown-escaped by the renderer. Check both representations of configured keys.
-fn redact_archive(profile: &crate::ProfileConfig, content: &str) -> String {
+fn redact_archive(profile: &crate::config::ProfileConfig, content: &str) -> String {
     let mut safe = profile.redact(content);
     for key in std::iter::once(&profile.api_key).chain(profile.bot_keys.values()) {
         let mut escaped = String::new();
@@ -114,18 +114,32 @@ fn redact_archive(profile: &crate::ProfileConfig, content: &str) -> String {
     safe
 }
 
+fn redact_with_profiles(
+    mut title: String,
+    mut content: String,
+    mut profiles: Vec<crate::config::ProfileConfig>,
+    loader: &dyn Fn() -> Result<crate::config::AppConfig, String>,
+) -> (String, String) {
+    if let Ok(fresh) = loader() {
+        profiles.extend(fresh.profiles);
+    }
+    for profile in &profiles {
+        title = redact_archive(profile, &title);
+        content = redact_archive(profile, &content);
+    }
+    (title, content)
+}
+
 #[tauri::command]
 pub(crate) async fn export_thread_markdown(
     state: State<'_, Arc<AppState>>,
-    mut title: String,
-    mut content: String,
+    title: String,
+    content: String,
 ) -> Result<PathBuf, String> {
     let profiles = state.config.lock().await.profiles.clone();
+    let loader = state.config_loader.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        for profile in profiles {
-            title = profile.redact(&title);
-            content = redact_archive(&profile, &content);
-        }
+        let (title, content) = redact_with_profiles(title, content, profiles, &*loader);
         let dir = dirs::home_dir().ok_or(FAILED)?.join("Downloads");
         let mut local: libc::tm = unsafe { std::mem::zeroed() };
         let now = unsafe { libc::time(std::ptr::null_mut()) };
@@ -168,6 +182,23 @@ pub(crate) async fn reveal_thread_markdown(path: PathBuf) -> Result<(), String> 
     } else {
         Err("请在下载目录中查看导出文件".into())
     }
+}
+
+#[test]
+fn export_redacts_fresh_disk_keys_without_warm_config() {
+    let profile: crate::config::ProfileConfig = serde_json::from_value(serde_json::json!({
+        "id":"fresh","name":"Fresh","base_url":"http://127.0.0.1:8642",
+        "api_key":"new*api", "bot_keys":{"coder":"new_bot"}
+    })).unwrap();
+    let loader = || Ok(crate::config::AppConfig {
+        active_profile: "fresh".into(), profiles: vec![profile.clone()]
+    });
+    let (title, content) = redact_with_profiles(
+        "new*api new_bot".into(), "new*api new\\*api new_bot new\\_bot".into(),
+        Vec::new(), &loader,
+    );
+    assert_eq!(title, "[redacted] [redacted]");
+    assert_eq!(content, "[redacted] [redacted] [redacted] [redacted]");
 }
 
 #[test]

@@ -287,6 +287,27 @@ async fn gate6_authorized_bot_desk_admission_approval_steer_esc_and_explicit_unl
 }
 
 #[tokio::test]
+async fn empty_session_model_uses_runtime_default_for_reasoning() {
+    let f = Fixture::new().await;
+    let (mut native, mut ws, _) = f.pair("coder").await;
+    Arc::get_mut(&mut native.profile).unwrap().model = "hermes-agent".into();
+    let profile = native.connection.runtime_meta.get().unwrap()["profile_id"].clone();
+    let mut p = payload(None);
+    p.reasoning_effort = Some("high".into());
+    let (tx, _rx) = channel();
+    let (outcome, ()) = tokio::join!(native.execute(p, Default::default(), tx), async {
+        let mut empty = snapshot();
+        empty["info"] = json!({"profile_id":profile,"source":"desktop"});
+        reply(&mut ws, "session.create", empty).await;
+        reply(&mut ws, "model.options", json!({"model":"gpt-6.3-astra","provider":"openai"})).await;
+        let prompt = reply(&mut ws, "prompt.submit", receipt(&profile, "started")).await;
+        assert_eq!(prompt["model_override"], json!({"model":"gpt-6.3-astra","provider":"openai","reasoning":"high"}));
+        send(&mut ws, event("message.complete", json!({"text":"done"}))).await;
+    });
+    outcome.unwrap();
+}
+
+#[tokio::test]
 async fn new_image_turn_uses_one_turn_model_metadata_and_projects_only_matching_events() {
     let f = Fixture::new().await;
     let (native, mut ws, _) = f.pair("coder").await;
@@ -957,9 +978,7 @@ while [ "$#" -gt 0 ]; do
       *'src/a.ts'*|*'CLIENT_SENTINEL'*) exit 2;;
       *'python3'*)
         [ ! -e "$HERMES_HOME/deny" ] || exit 11
-        set -o pipefail
-        sed 's|{client}|{server}|g' | /bin/sh -c "$2" | sed 's|{server}|{client}|g'
-        exit $?;;
+        exec /bin/bash -o pipefail -c 'sed "s|{client}|{server}|g" | /bin/sh -c "$1" | sed "s|{server}|{client}|g"' _ "$2";;
     esac
   fi
   shift

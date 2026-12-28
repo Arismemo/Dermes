@@ -159,11 +159,32 @@ pub(super) async fn ssh(ssh: &GatewaySsh, bot: &str, mut request: Value) -> Resu
 case "$root" in */profiles/*) root=${{root%/profiles/*}} ;; esac
 case "$root" in /*) ;; *) exit 1 ;; esac
 [ "$(CDPATH= cd -P "$root" && pwd -P)" = "$root" ] || exit 1
-py=python3
-for p in "$root/hermes-agent/venv/bin/python" "$root/hermes-agent/.venv/bin/python" "$HOME/.hermes/hermes-agent/venv/bin/python"; do
-  if [ -x "$p" ]; then py=$p; break; fi
-done
-exec "$py" -I -B -c '{}'"#,
+export PATH="$PATH:$HOME/.local/bin:$root/hermes-agent/venv/bin:$root/hermes-agent/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+py=""
+hbin=$(command -v hermes 2>/dev/null || true)
+if [ -n "$hbin" ] && [ -f "$hbin" ]; then
+  IFS= read -r first_line < "$hbin" || true
+  case "$first_line" in
+    '#!'*)
+      interp=${{first_line#\#!}}
+      interp=${{interp%% *}}
+      case "$interp" in /*python*) [ -x "$interp" ] && py="$interp" ;; esac
+      ;;
+  esac
+fi
+if [ -z "$py" ]; then
+  for p in "$root/hermes-agent/venv/bin/python" "$root/hermes-agent/.venv/bin/python" \
+    "$HOME/.hermes/hermes-agent/venv/bin/python" "$HOME/.local/share/uv/tools/hermes-agent/bin/python" \
+    "$HOME/.local/pipx/venvs/hermes-agent/bin/python"; do
+    if [ -x "$p" ]; then py="$p"; break; fi
+  done
+fi
+if [ -n "$py" ]; then
+  exec "$py" -I -B -c '{}'
+else
+  exec python3 -E -B -c '{}'
+fi"#,
+        include_str!("ssh.py").replace('\'', "'\"'\"'"),
         include_str!("ssh.py").replace('\'', "'\"'\"'")
     );
     let bytes = run(ssh.remote(&script), Some(request), install).await?;

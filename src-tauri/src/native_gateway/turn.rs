@@ -289,16 +289,34 @@ impl NativeGatewayTransport {
         // override leaves the session's frozen model and the user's configuration intact.
         if p.model_override.is_some() || p.reasoning_effort.is_some() {
             let info = &snapshot["info"];
-            let model = match p.model_override.as_deref() {
-                Some(id) => id,
-                None => required(info, "model")?,
+            let snapshot_model = required(info, "model").ok().filter(|m| *m != "hermes-agent");
+            let profile_model = self.profile.model.trim();
+            let profile_model = (!profile_model.is_empty() && profile_model != "hermes-agent")
+                .then_some(profile_model);
+            let runtime = if p.model_override.is_none() && snapshot_model.is_none() && profile_model.is_none() {
+                self.connection.call("model.options", json!({})).await.ok()
+            } else {
+                None
             };
+            let runtime_model = runtime.as_ref()
+                .and_then(|options| required(options, "model").ok())
+                .filter(|m| *m != "hermes-agent");
+            let model = p.model_override.as_deref()
+                .or(snapshot_model)
+                .or(profile_model)
+                .or(runtime_model)
+                .ok_or_else(|| "当前会话尚未确定具体模型，请先在算力透镜 (⌘M) 选择模型后再调节思考强度".to_owned())?;
             let mut entry = json!({"model":model});
             let provider = p.provider_override.as_deref().or_else(|| {
-                if p.model_override.is_none() {
-                    info["provider"].as_str()
-                } else {
+                if p.model_override.is_some() {
                     None
+                } else if snapshot_model.is_some() {
+                    info["provider"].as_str().filter(|s| !s.trim().is_empty())
+                } else if profile_model.is_some() {
+                    self.profile.provider.as_deref().filter(|s| !s.trim().is_empty())
+                } else {
+                    runtime.as_ref().and_then(|options| options["provider"].as_str())
+                        .filter(|s| !s.trim().is_empty())
                 }
             });
             if let Some(name) = provider {
