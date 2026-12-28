@@ -192,6 +192,8 @@ The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single 
 
 Press `⌘M` or enter `/m provider/keyword` in the composer. Tab and Shift+Tab cycle providers. Use ↑↓ to select a model and ←→ to adjust effort. With a query, use Option or Control plus ←→. Confirm with Enter or click a level. Search models directly in `⌘K`. In Dermes, use Window → Minimize to minimize the window.
 
+Search for `model` or `模型` in `⌘K` to open the same picker. On Gateway, an explicit model pick updates the current session. The chip changes after verification. New drafts apply the selection on first send. Clearing a model override resets that session to the profile default. API connections still specify the model per request.
+
 Your draft choice moves to the conversation on first send. The conversation overrides the expert bot, then the node, then the runtime default. Click the chip to change models, its middle segment to cycle effort, or × to restore inheritance. Manage local bot bindings with `/bots`. Recent choices and preferences are local to each node and bot.
 
 Optional fields inside a `[[profiles]]` entry, before `[profiles.bot_keys]`, include `provider = "openai"`, `reasoning_effort = "high"` and `reasoning_models = ["example-model", "lab-*"]`. Set `model` to a model served by that provider. The allowlist enables effort for IDs with missing metadata and supports a trailing prefix wildcard. Explicit negative capability flags take precedence.

@@ -193,6 +193,27 @@ async fn fetch_context_breakdown(
 }
 
 #[tauri::command]
+async fn switch_session_model(
+    profile_id: String, bot_id: String, session_id: String, request_id: String,
+    model: Option<String>, provider: Option<String>, state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, String> {
+    let _turn = state.gateway.turns.try_write().map_err(|_| "请等待当前操作结束")?;
+    if !state.active_streams.lock().await.is_empty() {
+        return Err("请等待当前回答结束".into());
+    }
+    let (profile, route) = bound_session(&state, &profile_id, &bot_id).await?;
+    let BackendTransport::Gateway(gateway) = route else {
+        return Err("当前连接不支持会话模型切换".into());
+    };
+    gateway.switch_model(&session_id, &request_id, model.as_deref(), provider.as_deref(), || {
+        (state.config_loader)().is_ok_and(|config| {
+            config.active_profile == profile_id
+                && config.profiles.iter().find(|p| p.id == profile_id) == Some(&profile)
+        })
+    }).await
+}
+
+#[tauri::command]
 async fn compact_bot_session(
     profile_id: String,
     bot_id: Option<String>,
@@ -1199,6 +1220,7 @@ pub fn run() {
             resolve_unknown_session_turn,
             respond_pending_approval,
             compact_bot_session,
+            switch_session_model,
             fetch_context_breakdown,
             archive::export_thread_markdown,
             archive::reveal_thread_markdown,
