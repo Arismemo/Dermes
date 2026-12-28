@@ -435,6 +435,30 @@ printf '{{"items":[],"disabled":[],"platform":[]}}'
     assert_eq!(fs::read_to_string(f.0.join("chosen-python")).unwrap(), "-I");
 }
 
+#[tokio::test]
+async fn ssh_system_python_shebang_uses_user_site_fallback() {
+    let f = Fixture::new();
+    let bin = f.0.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("hermes"), "#!/usr/bin/python3\n").unwrap();
+    script(&f.0.join("python3"), &format!(r#"
+printf '%s' "$1" > '{}/python-mode'
+printf '{{"items":[],"disabled":[],"platform":[]}}'
+"#, f.0.display()));
+    script(&f.0.join("ssh"), &format!(r#"
+export HERMES_HOME='{}'
+export HOME="$HERMES_HOME"
+export PATH="$HERMES_HOME:/usr/bin:/bin"
+while [ "$1" != user@mock ]; do shift; done
+[ "$#" = 2 ] && exec /bin/sh -c "$2"
+"#, f.0.display()));
+    let ssh = TunnelManager::with_ssh_program(f.0.join("ssh"))
+        .gateway_ssh("ssh user@mock").unwrap();
+    let result = cli::ssh(&ssh, "coder", json!({})).await.unwrap();
+    assert_eq!(result["items"], json!([]));
+    assert_eq!(fs::read_to_string(f.0.join("python-mode")).unwrap(), "-E");
+}
+
 // Called by the shared WebSocket fixture, with a mock CLI and mock node loader.
 pub(crate) async fn gateway(app: &AppState, action: &str) -> Value {
     let target = Target::bind(

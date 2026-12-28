@@ -168,7 +168,10 @@ if [ -n "$hbin" ] && [ -f "$hbin" ]; then
     '#!'*)
       interp=${{first_line#\#!}}
       interp=${{interp%% *}}
-      case "$interp" in /*python*) [ -x "$interp" ] && py="$interp" ;; esac
+      case "$interp" in
+        /usr/bin/python*|/usr/local/bin/python*|/opt/homebrew/bin/python*) ;;
+        /*python*) [ -x "$interp" ] && py="$interp" ;;
+      esac
       ;;
   esac
 fi
