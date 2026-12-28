@@ -20,6 +20,10 @@ English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 </div>
 
+## 15 seconds to understand Dermes
+
+Dermes is the conversation window. [Hermes Agent](https://hermes-agent.nousresearch.com/) runs the model and tools on your Mac or a server. Bring a running Hermes service or set one up below. This guide covers the **1.0.0 candidate**. Check the version on the release page before looking for these features.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
   <img width="100%" src="assets/screenshots/workspace-light.jpg" alt="Dermes workspace with agents on the left, conversations in the middle and a search performance comparison in the chat">
@@ -28,6 +32,24 @@ English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 Press `⌘B` to open the sidebar. Pick an agent on the left, then reopen its main chat or press `⌘N` for a separate conversation. Each space remembers where you left off. Press `⌘K` to search conversations and commands or check the active connection.
 
 The interface is available in English, Simplified Chinese and Japanese, and follows the system language by default. The screenshots show Dermes in English with sample data from a fictional cycling app and a simulated macOS window frame. Click a screenshot in the tour to enlarge it.
+
+## 60-second quick start
+
+**Download a DMG.** Check Apple menu → About This Mac. An Apple chip such as M1–M4 uses `aarch64.dmg`. An Intel processor uses `x86_64.dmg`. Verify the download against the release checksums before opening it. Drag Dermes to Applications. The app is ad-hoc signed and has no Apple notarization. If macOS blocks a verified download you trust, go to System Settings → Privacy & Security and choose Open Anyway for Dermes.
+
+**Homebrew availability.** The tap is unavailable. Use the [release downloads](https://github.com/Arismemo/Dermes/releases/latest) above. The reference below lists commands for a future tap.
+
+**Connect.** If needed, install [Hermes Agent](https://hermes-agent.nousresearch.com/) and configure a model. On the first offline screen, choose **Start gateway in Terminal** or run `hermes gateway` yourself. Keep the window open. The card closes when the gateway responds. For a server, open `⌘,` → Nodes, add a node and select an SSH alias or enter an HTTP address and key. Save, select the node and run **Test connection**.
+
+## Five workflows in 5 minutes
+
+1. Type `/` to browse commands. Try `/cw` and Tab, then add a project path.
+2. Reference a file with `@` or ask about `@diff`. Check the resolved files before sending.
+3. Use `⌘M` to choose a model. Send another instruction during a reply when steering is available.
+4. Inspect context with `/ctx` and preview a Gateway checkpoint with `/rollback`. Review the affected files before confirming.
+5. Open `/memory` or `/jobs` to try a sample draft on a writable local node. Only Save applies it. Press `⌘/` for the shortcut map.
+
+Select text in an answer and press `⌘'` to quote it. Add comments to individual steps of a completed plan and send them together. Hover over a table to copy TSV or Markdown.
 
 ## Screenshots
 
@@ -78,6 +100,9 @@ Local memory edits check for concurrent changes. Start a new session to use the 
 
 </details>
 
+<details>
+<summary>Advanced reference · protocols, verification, keys and build instructions</summary>
+
 ## Features
 
 - **Conversation history.** Browse local chats and sessions from other clients by source. Branch from a reply, or use `⌘⇧N` for a fresh conversation with the default agent.
@@ -96,7 +121,7 @@ Local memory edits check for concurrent changes. Start a new session to use the 
 
 Open the library from `⌘K`, `/skills`, the bottom of the `@` menu or a bot's **Manage skills** action. The bot shortcut locks the target. Only enabled skills appear in completion. `/skills install <identifier>` prefills a confirmation, and the official Hermes installer runs its security scan. Use a full GitHub path, `official/…`, an HTTPS SKILL.md URL without credentials or a Hermes install link.
 
-Local connections support editing, creating, Finder, opt-out from future bundled sync and explicit Git project trust for both `.hermes/skills` and `.agents/skills`. Only verified Hub and Dermes-created skills can be deleted. SSH Gateway supports installation and toggling with remote Python and PyYAML. Remote HTTP lists enabled skills only. Use `/learn` or hover over a completed reply to append an unsent draft. `/learn <material>`, `/plan` and chained skills go to Hermes. See [protocol and safety notes](docs/13-V05-INTEGRATION.md).
+Local connections support editing, creating, Finder, opt-out from future bundled sync and explicit Git project trust for both `.hermes/skills` and `.agents/skills`. Only verified Hub and Dermes-created skills can be deleted. SSH Gateway supports installation and toggling with remote Python and PyYAML. Remote HTTP lists enabled skills only. Use `/learn` or hover over a completed reply to append an unsent draft. `/learn <material>` and chained skills go to Hermes. See [protocol and safety notes](docs/13-V05-INTEGRATION.md).
 
 ## How it works
 
@@ -109,14 +134,6 @@ Creating a bot copies the skills of the default profile, which takes a moment an
 Gateway and Runs support stop, steer and approvals. With Responses, Esc only closes the local stream. Gateway can resume authorized DESK/TUI sessions in place. Opening history may bind legacy records or refresh server policy. A missing route or unavailable store can still block access. For API read-only history, confirm to copy up to 20 completed exchanges (8,000 characters each) into a new local conversation and send manually. If execution is unknown, check the original session before unlocking or sending again. Remote fork, remote deletion and running a scheduled job immediately require the API.
 
 ## Install
-
-### Homebrew (recommended)
-
-```sh
-brew install --cask arismemo/tap/dermes
-```
-
-This needs a current version of Homebrew. The cask verifies the SHA-256 checksum and clears the quarantine flag, so macOS does not block the first launch.
 
 ### Disk image
 
@@ -145,9 +162,14 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ### Updates
 
-Dermes never contacts GitHub on its own. Use **Check for Updates** at the bottom of the preferences, or tick the box there to check at most once every 7 days. The check asks only `api.github.com` for the latest version. A newer version appears as a small blue dot beside the settings gear. Dermes does not download or replace itself; upgrade with:
+Dermes never contacts GitHub on its own. Use **Check for Updates** at the bottom of the preferences, or tick the box there to check at most once every 7 days. The check asks only `api.github.com` for the latest version. A newer version appears as a small blue dot beside the settings gear. Dermes does not download or replace itself. Download the new DMG when available.
+
+### Homebrew commands for a future tap
+
+Use only after the tap publishes a verified cask.
 
 ```sh
+brew install --cask arismemo/tap/dermes
 brew upgrade --cask arismemo/tap/dermes
 ```
 
@@ -271,6 +293,7 @@ Node settings are written atomically to `~/.config/dermes/config.toml` with mode
 | `Enter` | Send the message by default |
 | `Shift`+`Enter` | Insert a new line |
 | `Esc` | Close the top overlay; otherwise stop the running task |
+| `⌘/` / `⌘?` | Shortcut map |
 | `⌘K`, or `/` followed by Enter | Open the command palette |
 | `↑` `↓`, `Enter` | Move through the palette and run the selected action |
 | `⌘F` | Find in the open conversation |
@@ -292,6 +315,7 @@ Commands typed into the composer
 
 | Command | Action |
 | --- | --- |
+| `/plan`, `⌘⇧P`, `/fast` | Toggle a plan-first instruction. It does not restrict tool permissions. Use `/fast` to turn it off. With arguments, `/plan <task>` goes directly to Hermes. |
 | `/cwd <path>` | Bind the current conversation to a working directory |
 | `⌘M`, `/m`, `/model` | Open Compute Lens with an optional search query |
 | `/e`, `/effort` | Focus the current model or pass a level, `min/l/m/h/xh`, or `default/off/reset` |
@@ -342,6 +366,8 @@ codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Dermes.a
 The [design notes](docs/) are in Chinese. Documents 01–08 cover v0.2–v0.4 and 09–14 cover v0.5. For v0.6 see the [design](docs/15-V06-DESIGN.md) and [implementation guide](docs/16-V06-IMPLEMENTATION.md). The specifications for [v0.7](docs/19-V070-ARCHITECTURE-CI.md), [v0.8](docs/20-V080-NATIVE-EXPERIENCE.md) and [v1.0](docs/21-V100-KEYCHAIN-RELEASE.md) come with [notes on where the code differs](docs/21-V100-INTEGRATION.md).
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the development setup, the checks that CI runs, and the pull request flow. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
+
+</details>
 
 ## License
 

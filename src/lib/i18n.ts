@@ -1,3 +1,5 @@
+import { LEARN } from "./strings/learn.ts";
+import { AGENTIC } from "./strings/agentic.ts";
 import { EDITORIAL } from "./strings/editorial.ts";
 import { createContext, useContext } from "react";
 import type { ResolvedLocale } from "./preferences.ts";
@@ -171,6 +173,8 @@ export const ZH_CN = {
   ...KEYCHAIN.zh,
   ...UPDATES.zh,
   ...EDITORIAL.zh,
+  ...LEARN.zh,
+  ...AGENTIC.zh,
   ...sharedLabels,
   "close": "关闭",
   "shortcut.find": "查找当前对话",
@@ -359,6 +363,8 @@ export const EN_US: Dictionary = {
   ...KEYCHAIN.en,
   ...UPDATES.en,
   ...EDITORIAL.en,
+  ...LEARN.en,
+  ...AGENTIC.en,
   "approval.details": "Details",
   "approval.once": "Allow once",
   "approval.session": "Allow for this session",
@@ -691,6 +697,8 @@ export const JA_JP: Dictionary = {
   ...KEYCHAIN.ja,
   ...UPDATES.ja,
   ...EDITORIAL.ja,
+  ...LEARN.ja,
+  ...AGENTIC.ja,
   ...sharedLabels,
   "close": "閉じる",
   "shortcut.find": "チャット内を検索",

@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Added a first-run connection card, a four-step read-only connection test, explicit foreground Gateway launch on macOS and SSH alias suggestions.
+- Added a leading slash menu, first-turn hints, a shortcut map and local draft templates for empty memories and routines.
+- Reorganized the English, Chinese and Japanese guides around installation, common workflows and a collapsible technical reference.
+- Integrated the Doc 23 milestones into the 1.0.0 candidate. The design's 0.9.0 target predates this baseline, so the package version stays at 1.0.0.
+- Added per-agent and per-conversation indicators for pending decisions, active work and unread results. Session approval history is visible beside the composer.
+- Added a plan-first instruction with bare `/plan`, `⌘⇧P` or the command palette. Use `/fast` to leave it. It changes no permissions and `/plan <task>` still goes to Hermes.
+- Added live reasoning headings, a summary of recorded edits and verification results, TSV and Markdown table copy, and a wide table view.
+- Added selection quotes and inline comments on completed plans. A single follow-up can include four excerpts and twelve comments without expanding file references inside them.
+
 ## 1.0.0 - 2026-12-28
 
 - Added editable paste cards, context warnings, warm paper and serif options, streaming scroll controls, timed traces and isolated question variants.
@@ -15,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added optional storage of node and agent keys in the macOS Keychain, so that `config.toml` can be kept in a dotfiles repository. The default stays the `0600` file, and Dermes never touches the Keychain unless a node uses it. Keys can be moved back at any time.
 - Saving now follows a symlinked `config.toml` instead of replacing the link.
 - Added an update check in the preferences. It contacts GitHub only when you click it or switch on the check every 7 days, and shows a small blue dot beside the settings gear when a newer version exists.
-- Added a Homebrew cask to every release: `brew install --cask arismemo/tap/dermes`.
+- Added Homebrew cask generation to the release workflow. Publishing a tap is a separate step.
 - Added a Japanese README and brought all three README files to the same content.
 
 ## 0.8.0 - 2026-12-28

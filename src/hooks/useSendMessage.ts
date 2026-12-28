@@ -1,4 +1,5 @@
 import { buildSiblingBaseThread, editableTurn, sameThread } from "../lib/turnVariants";
+import { feedbackForTurn } from "../lib/structuredFeedback";
 import { pastedSnippets } from "../lib/pastedSnippets";
 import type { RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -26,6 +27,7 @@ import type { StreamController, StreamState, TurnRequest } from "./useStreamCont
 import type { ThreadStorage } from "./useThreadStorage";
 
 interface Args {
+  onFirstTurn: () => void;
   stream: StreamState;
   storage: ThreadStorage;
   session: SessionDirectories;
@@ -51,6 +53,7 @@ interface Args {
 
 /** 从输入框到一轮回答：校验、绑定或新建会话、展开引用，再交给流式控制器或圆桌 */
 export function useSendMessage({
+  onFirstTurn,
   stream, storage, session, controller, sessionCompute, runRoundtableTurn, nav, navRef, navigate, draft, draftKey,
   skills, workspace, sshTarget, missingSpace, contextOpen, viewKey, latestScope, ignoredProjects, showToast,
 }: Args) {
@@ -85,7 +88,8 @@ export function useSendMessage({
     sendPendingRef.current = pending;
     try {
       // 文本附件的正文跟在消息后面，图片单独走结构化字段
-      const prompt = buildPrompt(text, attachments);
+      const feedback = fromDraft ? feedbackForTurn(text, draft) : undefined;
+      const prompt = buildPrompt(text, attachments) + (feedback?.suffix ?? "");
       const images = imagesOf(attachments);
       const textFiles = attachments.filter((item) => item.kind === "text");
       const now = Date.now();
@@ -110,10 +114,11 @@ export function useSendMessage({
         }
       }
       // 程序触发的续跑不消费输入框。/compact 也只消费命令本身，不清理未提交的附件。
-      const sent = { ...draft, attachments };
+      const sent = { ...draft, attachments, ...(!feedback && { quotes: undefined, planAnnotations: undefined }) };
       let acceptedKey: string | undefined;
       const consume = (key: string) => {
         if (!fromDraft) return;
+        if (text !== "/compact") onFirstTurn();
         acceptedKey = key;
         setDraftsBySlot(prev => consumeDraft(prev, draftKey, sent, key));
       };
@@ -122,7 +127,7 @@ export function useSendMessage({
           : acceptedKey ?? draftKey;
         const hold = kind === "unknown_execution_409" || kind === "admission_queued_503" ? kind : undefined;
         if (acceptedKey || hold) setDraftsBySlot(prev => {
-          const current = prev[key] ?? (variant ? { ...sent, text } : draft);
+          const current = prev[key] ?? (variant ? { ...sent, text, planMode: undefined } : draft);
           const restored = acceptedKey ? returnDraft(current, sent) : current;
           return { ...prev, [key]: { ...restored, hold } };
         });
@@ -154,7 +159,7 @@ export function useSendMessage({
         await runRoundtableTurn(existing, {
           text,
           prompt,
-          textFiles, pastedSnippets: pastedSnippets(attachments),
+          feedback: feedback?.counts, textFiles, pastedSnippets: pastedSnippets(attachments),
           images,
           now,
         }, () => consume(draftKey), restore);
@@ -241,7 +246,7 @@ export function useSendMessage({
       }
 
       const userMessage: ChatMessage = {
-        contextRefs, pastedSnippets: pastedSnippets(attachments),
+        feedback: feedback?.counts, contextRefs, pastedSnippets: pastedSnippets(attachments),
         id: `u_${now}`,
         role: "user",
         content: text,

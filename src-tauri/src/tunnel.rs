@@ -81,6 +81,12 @@ impl TunnelManager {
             && matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)))
     }
 
+    // Diagnostics may borrow an existing matching forward, never start or replace one.
+    pub(crate) fn existing_lease(&mut self, profile: &crate::config::ProfileConfig) -> Option<TunnelLease> {
+        let expected = (profile.id.clone(), profile.ssh_tunnel.as_deref()?.trim().to_owned(), local_endpoint(&profile.base_url));
+        (self.target.as_ref() == Some(&expected) && self.is_running(&profile.id)).then(|| self.lease.clone())
+    }
+
     /// 活跃流及其控制请求共享租约，避免另一节点在同一转发端口接收旧轮次的请求。
     pub async fn acquire(
         &mut self,

@@ -114,6 +114,7 @@ export function skillHintOf(
 }
 
 export type SlashCommand =
+  | { kind: "plan-toggle" | "plan-off" }
   | { kind: "settings" }
   | { kind: "theme"; mode?: "system" | "light" | "dark" | "warm" | "neutral" }
   | { kind: "cwd"; path: string }
@@ -146,6 +147,8 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (trimmed === "/") return { kind: "palette" };
   const [head, ...rest] = trimmed.split(/\s+/);
   const command = head.toLowerCase();
+  if (!rest.length && command === "/plan") return { kind: "plan-toggle" };
+  if (!rest.length && command === "/fast") return { kind: "plan-off" };
   if (!rest.length && (command === "/settings" || command === "/prefs")) return { kind: "settings" };
   if (command === "/theme") {
     if (!rest.length) return { kind: "theme" };

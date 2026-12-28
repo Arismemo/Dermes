@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState, type FormEvent } from "react";
 import type { ProfilePublic } from "../../types";
 import { useI18n } from "../../lib/i18n";
 import { field, icon, note, primary, segment } from "./styles";
@@ -24,6 +25,17 @@ export function NodeForm({ profile, busy, submit, cancel }: {
   const { t } = useI18n();
   const [clearKey, setClearKey] = useState(false);
   const [clearSsh, setClearSsh] = useState(false);
+  const [hosts, setHosts] = useState<string[]>([]);
+  const [ssh, setSsh] = useState("");
+  const [url, setUrl] = useState(profile?.baseUrl ?? "http://127.0.0.1:8642");
+  const [mode, setMode] = useState<string>(profile?.transportMode ?? "auto");
+  useEffect(() => {
+    let live = true;
+    invoke<string[]>("list_ssh_config_hosts").then(names => {
+      if (live && Array.isArray(names)) setHosts(names);
+    }, () => {});
+    return () => { live = false; };
+  }, []);
   const saved = profile?.keychain;
   const savedStore = saved ? "keychain" : "file";
   const [store, setStore] = useState<"file" | "keychain">(savedStore);
@@ -49,11 +61,15 @@ export function NodeForm({ profile, busy, submit, cancel }: {
       <label>{t("settings.nodes.id")}<input name="id" className={field} required pattern="[a-zA-Z0-9_\-]{1,48}"
         disabled={!!profile} defaultValue={profile?.id} placeholder="remote-dev"/></label>
     </div>
-    <div className="grid grid-cols-3 gap-3">
-      <label className="col-span-2">{t("settings.nodes.baseUrl")}<input name="baseUrl" className={field}
-        type="url" required defaultValue={profile?.baseUrl ?? "http://127.0.0.1:8642"}/></label>
-      <label>{t("settings.nodes.transport")}<select name="transport" className={field} defaultValue={profile?.transportMode ?? "auto"}>
-        {["auto","gateway","api","runs","responses"].map(mode => <option key={mode}>{mode}</option>)}
+    <div className="grid gap-3">
+      <label>{t("settings.nodes.baseUrl")}<input name="baseUrl" className={field}
+        type="url" required value={url} onChange={e => setUrl(e.target.value)}/></label>
+      <label>{t("settings.nodes.transport")}<select name="transport" className={field} value={mode} onChange={e => setMode(e.target.value)}>
+        {(["auto", "gateway", "api"] as const).map(key => <option value={key} key={key}>{t(`node.${key}`)} ({key})</option>)}
+        <optgroup label={t("node.advanced")}>
+          <option value="runs">{t("node.runs")}</option>
+          <option value="responses">{t("node.responses")}</option>
+        </optgroup>
       </select></label>
     </div>
     <div>
@@ -63,10 +79,21 @@ export function NodeForm({ profile, busy, submit, cancel }: {
         key={String(clearKey)} disabled={clearKey} placeholder={t(profile?.hasApiKey ? "settings.nodes.apiKeyKeep" : "settings.nodes.apiKeyEmpty")}/></label>
     </div>
     <div>
+      {hosts.length > 0 && <div className="flex items-center gap-1 flex-wrap max-h-24 overflow-y-auto mb-2">
+        <span className={note}>{t("node.hosts")}</span>
+        {hosts.map(host => <button type="button" key={host} data-ssh-alias={host} disabled={busy}
+          className="px-2 py-1 rounded-md bg-zinc-500/10 hover:bg-zinc-500/20 font-mono break-all"
+          aria-pressed={ssh === "ssh " + host} onClick={() => {
+            setClearSsh(false);
+            setSsh("ssh " + host);
+            setMode("gateway");
+            setUrl("http://127.0.0.1:8642");
+          }}>{host}</button>)}
+      </div>}
       {profile?.hasSshTunnel && <label className="float-right flex gap-1"><input type="checkbox"
-        checked={clearSsh} onChange={e => setClearSsh(e.target.checked)}/>{t("settings.nodes.clearSsh")}</label>}
+        checked={clearSsh} onChange={e => { setSsh(""); setClearSsh(e.target.checked); }}/>{t("settings.nodes.clearSsh")}</label>}
       <label>{t("settings.nodes.ssh")}<input name="sshTunnel" type="password" autoComplete="new-password" className={field}
-        key={String(clearSsh)} disabled={clearSsh} placeholder={profile?.hasSshTunnel ? t("settings.nodes.sshKeep") : "ssh -N -L 18642:127.0.0.1:8642 user@remote-host"}/></label>
+        value={ssh} onChange={e => setSsh(e.target.value)} disabled={clearSsh} placeholder={profile?.hasSshTunnel ? t("settings.nodes.sshKeep") : "ssh -N -L 18642:127.0.0.1:8642 user@remote-host"}/></label>
     </div>
     <p className={note}>{t("settings.nodes.credentials")}</p>
     <fieldset disabled={busy} className="space-y-1.5">

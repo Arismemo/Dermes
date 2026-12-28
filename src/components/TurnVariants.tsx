@@ -33,7 +33,7 @@ function RewriteDialog({ actions, index, close }: { actions: VariantActions; ind
       <textarea className="editor-text mt-1 h-24 font-mono" value={s.content}
         onChange={e => setSnippets(snippets.map(a => a === s ? { ...s, content: e.target.value } : a))}/>
     </label>)}
-    {(!!message.attachedFiles?.length || !!message.images?.length || !!message.contextRefs?.length) &&
+    {(!!message.attachedFiles?.length || !!message.images?.length || !!message.contextRefs?.length || !!message.feedback) &&
       <p className="text-xs">{t("variant.attach")}</p>}
     {error && <p role="alert">{t(error)}</p>}
     <div className="text-right"><button className="editor-save" disabled={disabled} onClick={submit}>

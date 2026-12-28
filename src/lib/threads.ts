@@ -92,7 +92,7 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
           ? message.toolCalls.map((call) =>
               call && typeof call === "object"
                 ? call.status === "running"
-                  ? { ...call, status: "done" as const }
+                  ? { ...call, status: "done" as const, unconfirmed: true }
                   : call
                 : call
             )
@@ -286,7 +286,7 @@ export function settleTurn(thread: ChatThread, turn: SettledTurn): ChatThread {
     activities: undefined,
     errorMessage: undefined,
     toolCalls: (message.toolCalls || []).map((call) =>
-      call.status === "running" ? { ...call, status: "done" as const } : call
+      call.status === "running" ? { ...call, status: "done" as const, unconfirmed: true } : call
     ),
     pendingApproval:
       message.pendingApproval && !message.pendingApproval.resolvedChoice

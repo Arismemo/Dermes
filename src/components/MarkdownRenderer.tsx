@@ -1,3 +1,7 @@
+import type { Element } from "hast";
+import type { PlanAnnotationItem } from "../lib/structuredFeedback";
+import { MessageSquarePlus } from "lucide-react";
+import { TableBlock } from "./TableBlock";
 import { placeAdditions } from "../lib/additions";
 import type { Addition } from "../types";
 import React, { useState } from "react";
@@ -109,14 +113,37 @@ const MarkdownImage: React.FC<{ src?: string; alt?: string }> = ({ src, alt }) =
 };
 
 interface MarkdownRendererProps {
+  annotatable?: boolean;
+  annotations?: PlanAnnotationItem[];
+  onRequestAnnotate?: (key: string, excerpt: string, anchor: DOMRect) => void;
   content: string;
   notes?: Addition[];
   renderNote?: (a: Addition) => React.ReactNode;
 }
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
-  content, notes = [], renderNote,
+  content, notes = [], renderNote, annotatable, annotations, onRequestAnnotate,
 }) => {
+  const { t } = useI18n();
+  const block = (Tag: "li" | "h1" | "h2" | "h3" | "h4", className = "") =>
+    ({ node, children }: { node?: Element; children?: React.ReactNode }) => {
+      const start = node?.position?.start.offset, end = node?.position?.end.offset;
+      if (!annotatable || !onRequestAnnotate || start == null || end == null) return <Tag className={className}>{children}</Tag>;
+      const excerpt = content.slice(start, Math.min(end, start + 1200)).trim();
+      const blockKey = Tag + ":" + start;
+      const note = annotations?.find(a => a.blockKey === blockKey && a.excerpt === excerpt);
+      return <Tag className={className + " group/step relative pr-6"}>
+        {children}
+        <button data-annotate={blockKey} title={t("note.add")} aria-label={t("note.add")}
+          onClick={e => onRequestAnnotate(blockKey, excerpt, e.currentTarget.getBoundingClientRect())}
+          className="absolute right-0 top-0.5 rounded-md p-1 text-zinc-500 dark:text-zinc-400 opacity-0 group-hover/step:opacity-100 focus-visible:opacity-100 hover:bg-zinc-500/10">
+          <MessageSquarePlus size={14}/>
+        </button>
+        {note && <span data-annotation className="block w-fit max-w-full break-words mt-1 rounded-lg px-2 py-1 text-xs font-normal bg-amber-500/10 text-amber-800 dark:text-amber-200">
+          ✎ {note.comment}
+        </span>}
+      </Tag>;
+    };
   return (
     <div className="assistant-prose selectable-text chat-prose-scale text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
       <ReactMarkdown
@@ -132,22 +159,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           ol: ({ children }) => (
             <ol className="list-decimal pl-5 my-2 space-y-1">{children}</ol>
           ),
-          li: ({ children }) => <li>{children}</li>,
-          h1: ({ children }) => (
-            <h1 className="text-lg font-semibold mt-4 mb-2 text-zinc-900 dark:text-zinc-100">
-              {children}
-            </h1>
-          ),
-          h2: ({ children }) => (
-            <h2 className="text-base font-semibold mt-4 mb-1.5 text-zinc-900 dark:text-zinc-100">
-              {children}
-            </h2>
-          ),
-          h3: ({ children }) => (
-            <h3 className="text-sm font-semibold mt-3 mb-1 text-zinc-900 dark:text-zinc-100">
-              {children}
-            </h3>
-          ),
+          li: block("li"),
+          h1: block("h1", "text-lg font-semibold mt-4 mb-2 text-zinc-900 dark:text-zinc-100"),
+          h2: block("h2", "text-base font-semibold mt-4 mb-1.5 text-zinc-900 dark:text-zinc-100"),
+          h3: block("h3", "text-sm font-semibold mt-3 mb-1 text-zinc-900 dark:text-zinc-100"),
+          h4: block("h4", "font-semibold"),
           blockquote: ({ children }) => (
             <blockquote className="border-l-2 border-zinc-300 dark:border-zinc-700 pl-3.5 my-2.5 text-zinc-600 dark:text-zinc-400">
               {children}
@@ -173,13 +189,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           img: ({ src, alt }) => (
             <MarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />
           ),
-          table: ({ children }) => (
-            <div className="my-3 overflow-x-auto rounded-lg border border-black/[0.08] dark:border-white/[0.1]">
-              <table className="w-full text-left border-collapse text-xs">
-                {children}
-              </table>
-            </div>
-          ),
+          table: TableBlock,
           thead: ({ children }) => (
             <thead className="bg-black/[0.04] dark:bg-white/[0.05] text-zinc-700 dark:text-zinc-300">
               {children}

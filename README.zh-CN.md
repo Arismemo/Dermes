@@ -20,6 +20,10 @@
 
 </div>
 
+## 15 秒看懂 Dermes
+
+在 Dermes 里发消息、看进度、审查改动。模型和工具由本机或服务器上的 [Hermes Agent](https://hermes-agent.nousresearch.com/) 运行。已有 Hermes 就直接连接，第一次使用可按下文安装。本指南面向 **1.0.0 候选版**，公开下载的版本及功能以发布页为准。
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
   <img width="100%" src="assets/screenshots/workspace-light.jpg" alt="Dermes 工作区，左侧为分身和会话列表，右侧为搜索性能对比报告">
@@ -28,6 +32,24 @@
 按 `⌘B` 打开侧栏，在左边选中分身，再从第二栏回到主对话，或按 `⌘N` 另开一个会话。每个空间会记住上次停留的位置。按 `⌘K` 可以搜会话、找命令，也能查看当前连接方式。
 
 界面支持简体中文、英文和日文，默认跟随系统语言。以下截图使用 Dermes 英文界面、虚构骑行应用的示例数据和模拟的 macOS 窗框。点击下方图片可查看大图。
+
+## 60 秒快速上手
+
+**下载 DMG。** 从苹果菜单打开「关于本机」。Apple 芯片（如 M1–M4）选 `aarch64.dmg`，Intel 处理器选 `x86_64.dmg`。先按发布页校验文件，打开镜像后将 Dermes 拖入「应用程序」。应用采用 ad-hoc 签名，未经 Apple 公证。若首次打开受阻，确认文件可信后，在「系统设置 → 隐私与安全性」找到 Dermes，选择「仍要打开」。
+
+**Homebrew 状态。** tap 暂不可用，请从[发布页](https://github.com/Arismemo/Dermes/releases/latest)下载。下方参考手册保留了将来 tap 上线后的命令。
+
+**连接 Hermes。** 如有需要，先安装 [Hermes Agent](https://hermes-agent.nousresearch.com/) 并配置模型。首启未连接时，点「在终端启动本机网关」或手动执行 `hermes gateway`，保持终端打开。连通后卡片自动消失。连接服务器时按 `⌘,` 进入「节点与高级」，新增节点，点选 SSH 别名或填写 HTTP 地址和密钥，保存后选中节点，运行「四步连接体检」。
+
+## 5 分钟体验五个常用工作流
+
+1. 输入 `/` 浏览指令，试试 `/cw` 加 Tab，再填项目目录。
+2. 用 `@` 引用文件，或请 Hermes 审查 `@diff`。发送前核对文件范围。
+3. 用 `⌘M` 选模型。支持插话时，可以在生成中直接发送补充要求。
+4. 用 `/ctx` 查看上下文，用 `/rollback` 预览网关检查点。确认恢复前先看影响范围。
+5. 在可写本机节点打开 `/memory` 或 `/jobs` 填入示例，手动保存后才生效。按 `⌘/` 查看快捷键地图。
+
+选中回答片段后按 `⌘'` 引用。可为已完成方案逐步添加批注，再一起发送。悬停在表格上可复制 TSV 或 Markdown。
 
 ## 截图
 
@@ -78,6 +100,9 @@
 
 </details>
 
+<details>
+<summary>极客参考手册 · 协议、校验、密钥与构建</summary>
+
 ## 特性
 
 - **跨端历史**　按来源浏览本地和其他客户端的会话，从某条回答创建分支，或按 `⌘⇧N` 回到默认分身新建会话。
@@ -96,7 +121,7 @@
 
 通过 `⌘K`、`/skills`、`@` 菜单底部或分身行的「管理技能」打开技能库。分身入口会锁定目标，补全只列已启用技能。`/skills install <标识>` 仅预填，确认后由 Hermes 官方安装器扫描。可用 GitHub 完整路径、`official/…`、无凭据的 HTTPS SKILL.md 地址或 Hermes 安装链接。
 
-本机可新建、编辑、用 Finder 定位、拒收后续内置同步，以及显式信任 Git 项目的 `.hermes/skills` 与 `.agents/skills`。仅可删除已核实的 Hub 和 Dermes 自建技能。SSH Gateway 通过远端 Python 与 PyYAML 支持安装和启停，远端 HTTP 仅列已启用技能。输入 `/learn` 或悬停已完成回答可追加提炼草稿，手动确认后再发送。`/learn 材料`、`/plan` 和技能串联直通 Hermes。详见[协议与安全边界](docs/13-V05-INTEGRATION.md)。
+本机可新建、编辑、用 Finder 定位、拒收后续内置同步，以及显式信任 Git 项目的 `.hermes/skills` 与 `.agents/skills`。仅可删除已核实的 Hub 和 Dermes 自建技能。SSH Gateway 通过远端 Python 与 PyYAML 支持安装和启停，远端 HTTP 仅列已启用技能。输入 `/learn` 或悬停已完成回答可追加提炼草稿，手动确认后再发送。`/learn 材料` 和技能串联直通 Hermes。详见[协议与安全边界](docs/13-V05-INTEGRATION.md)。
 
 ## 工作原理
 
@@ -109,14 +134,6 @@ Gateway 通过本机或 SSH 运行 `hermes -p <bot> gateway attach --json`，按
 Gateway 和 Runs 支持真停止、插话和审批。Responses 下 Esc 只断开本地流。Gateway 可原地继续获准的 DESK/TUI 会话，打开历史可能触发旧记录绑定或服务端策略刷新，路由缺失或存储不可用仍会被拒。API 只读历史经确认可复制最近 20 轮已完成问答（每轮最多 8,000 字）到新本地会话，再手动发送。执行结果未知时，先核实原会话再解锁或决定是否重发。远端分叉、远端删除及立即运行定时任务需使用 API。
 
 ## 安装
-
-### Homebrew（推荐）
-
-```sh
-brew install --cask arismemo/tap/dermes
-```
-
-需要较新版本的 Homebrew。安装时会校验 SHA-256，并清除隔离标记，首次启动不会被 macOS 拦截。
 
 ### 磁盘镜像
 
@@ -145,9 +162,14 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ### 更新
 
-Dermes 不会自行联系 GitHub。可以在偏好设置底部点「检查更新」，或勾选那里的选项，每 7 天最多检查一次。检查时只向 `api.github.com` 查询最新版本。有新版本时，设置齿轮旁会出现一个小蓝点。Dermes 不会自己下载或替换，请这样升级：
+Dermes 不会自行联系 GitHub。可以在偏好设置底部点「检查更新」，或勾选那里的选项，每 7 天最多检查一次。检查时只向 `api.github.com` 查询最新版本。有新版本时，设置齿轮旁会出现一个小蓝点。Dermes 不会自己下载或替换。请从发布页下载新版 DMG。
+
+### Homebrew 命令预览
+
+仅在 tap 发布可验证的 Cask 后使用。
 
 ```sh
+brew install --cask arismemo/tap/dermes
 brew upgrade --cask arismemo/tap/dermes
 ```
 
@@ -278,6 +300,7 @@ reasoning_models = ["example-model", "lab-*"]
 | `Enter` | 默认发送消息 |
 | `Shift`+`Enter` | 换行 |
 | `Esc` | 关闭最上层的浮层；没有浮层时停止正在运行的任务 |
+| `⌘/` / `⌘?` | 快捷键地图 |
 | `⌘K` 或输入 `/` 后回车 | 打开命令面板 |
 | `↑` `↓`、`Enter` | 在面板里移动并执行选中的操作 |
 | `⌘F` | 查找当前对话 |
@@ -299,6 +322,7 @@ reasoning_models = ["example-model", "lab-*"]
 
 | 命令 | 作用 |
 | --- | --- |
+| `/plan`, `⌘⇧P`, `/fast` | 切换先出方案提示，不改变工具权限。`/fast` 退出。带参数的 `/plan <任务>` 原样发给 Hermes。 |
 | `/cwd <路径>` | 把当前对话绑定到指定的工作目录 |
 | `⌘M`、`/m`、`/model` | 打开算力透镜，命令可带搜索词 |
 | `/e`、`/effort` | 定位当前模型。带 `min/l/m/h/xh` 或完整档位名直接改档，`default/off/reset` 恢复默认 |
@@ -349,6 +373,8 @@ codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Dermes.a
 [设计与实现记录](docs/)中，01–08 对应 v0.2 至 v0.4，09–14 对应 v0.5。v0.6 见[设计文档](docs/15-V06-DESIGN.md)和[实施指南](docs/16-V06-IMPLEMENTATION.md)。[v0.7](docs/19-V070-ARCHITECTURE-CI.md)、[v0.8](docs/20-V080-NATIVE-EXPERIENCE.md) 和 [v1.0](docs/21-V100-KEYCHAIN-RELEASE.md) 的规格书另附[与代码的差异说明](docs/21-V100-INTEGRATION.md)。
 
 [CONTRIBUTING.md](CONTRIBUTING.md) 说明了开发环境、CI 跑的检查和提交流程，[CHANGELOG.md](CHANGELOG.md) 记录每个版本的改动。这两份文档是英文的。
+
+</details>
 
 ## 许可证
 

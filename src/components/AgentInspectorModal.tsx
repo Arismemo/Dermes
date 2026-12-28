@@ -136,7 +136,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
               onCount={setSkillCount} onInsert={onInsert} onChanged={onChanged} onNotify={onNotify}/>}
             {tab === "memory" && <MemoryTab profileId={profile.id} baseUrl={profile.baseUrl} botId={id} isLocal={local}/>}
             {tab === "routines" && (jobsAvailable ?
-              <RoutinesTab profileId={profile.id} botId={id} bots={bots} native={scope.transport === "gateway"} onCount={setRoutineCount}/> :
+              <RoutinesTab local={local} canEdit={jobsAvailable} profileId={profile.id} botId={id} bots={bots} native={scope.transport === "gateway"} onCount={setRoutineCount}/> :
               <p className="p-5 text-zinc-500">当前节点未提供例行任务接口。</p>)}
           </div>
         </InspectorContext.Provider>

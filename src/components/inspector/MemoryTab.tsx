@@ -89,6 +89,12 @@ export function MemoryTab({ profileId, baseUrl, botId, isLocal }: Props) {
     </div>
     {error && <p role="alert" className="text-rose-600 dark:text-rose-400 selectable-text">{error}</p>}
     {editor ? <>
+      {isLocal && !saving && !editor.content && !text && <button data-memory-template
+        className="self-start text-xs rounded-lg px-2.5 py-1.5 bg-zinc-500/10 hover:bg-zinc-500/15"
+        onClick={() => {
+          setSaved(false);
+          setEditors({ ...editors, [kind]: { ...editor, text: t(kind === "user" ? "learn.user" : "learn.agent") } });
+        }}>{t("learn.template")}</button>}
       <textarea value={text} aria-label={files[kind]} readOnly={saving}
         placeholder={editor.exists ? "此文件为空" : "文件尚不存在，保存时创建"}
         spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"

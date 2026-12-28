@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState, type RefObject } from "react";
+import { extractLatestThinkingHeadline, thinkingWindow } from "../lib/agenticDigest";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ChatMessage, ChatThread, ModelOption, PendingApproval, StreamEvent } from "../types";
 import { makeAnchor, markUndelivered, updateAddition } from "../lib/additions";
@@ -221,25 +222,23 @@ export function useStreamController({
   const handleDecideApproval = useCallback(
     async (approval: PendingApproval, choice: ApprovalChoice) => {
       if (approval.choices && !approval.choices.includes(choice)) return;
-      const markResolved = (resolvedChoice: string | undefined) =>
+      const originId = streamingThreadIdRef.current;
+      if (!originId || approval.requestId !== activeRequestIdRef.current) return;
+      const markResolved = (resolvedChoice: string | undefined, sending = false) =>
         setThreads((prev) =>
-          prev.map((thread) => ({
-            ...thread,
-            messages: thread.messages.map((message) =>
-              message.pendingApproval?.requestId === approval.requestId &&
-              message.pendingApproval?.approvalId === approval.approvalId
-                ? {
-                    ...message,
-                    pendingApproval: message.pendingApproval
-                      ? { ...message.pendingApproval, resolvedChoice }
-                      : undefined,
-                  }
-                : message
-            ),
-          }))
+          prev.map(thread => {
+            if (thread.id !== originId || thread.profileId !== activeProfileId) return thread;
+            const mark = (record: PendingApproval) => record.requestId === approval.requestId &&
+              record.runId === approval.runId && record.approvalId === approval.approvalId
+              ? { ...record, resolvedChoice, sending, grantThreadId: thread.id, grantSessionId: thread.remoteSessionId } : record;
+            return { ...thread, messages: thread.messages.map(message => ({
+              ...message, pendingApproval: message.pendingApproval && mark(message.pendingApproval),
+              approvalHistory: message.approvalHistory?.map(mark),
+            })) };
+          })
         );
       // 先把卡片收起来，同一次审批不会被点第二下；服务端拒收时再放出来
-      markResolved(choice);
+      markResolved(choice, true);
       try {
         await invoke("respond_approval", {
           runId: approval.runId,
@@ -247,12 +246,13 @@ export function useStreamController({
           choice,
           requestId: approval.requestId,
         });
+        markResolved(choice);
       } catch (err) {
         markResolved(undefined);
         showToast(`审批没有送达：${errorText(err)}`);
       }
     },
-    [showToast]
+    [showToast, activeProfileId]
   );
 
   // 发起一轮流式回答并等它结束。用户消息由调用方先追加进对话，
@@ -296,6 +296,7 @@ export function useStreamController({
             }
       );
 
+    const reasoningWindow = thinkingWindow();
     let thinkingStartedAtMs: number | undefined;
     let thinkingDurationMs: number | undefined;
     const freezeThinking = () => {
@@ -311,6 +312,7 @@ export function useStreamController({
       const textChunk = pendingTextRef.current;
       const reasoningChunk = pendingReasoningRef.current;
       if (!textChunk && !reasoningChunk) return;
+      const thinkingHeadline = reasoningChunk ? extractLatestThinkingHeadline(reasoningWindow(reasoningChunk)) : null;
       pendingTextRef.current = "";
       pendingReasoningRef.current = "";
       setThreads((prev) =>
@@ -318,7 +320,7 @@ export function useStreamController({
           ...message,
           queued: false,
           content: message.content + textChunk,
-          thinkingStartedAtMs,
+          thinkingStartedAtMs, thinkingHeadline,
           reasoning: (message.reasoning || "") + reasoningChunk,
         }))
       );
@@ -497,7 +499,7 @@ export function useStreamController({
                   status: "running",
                 });
               }
-              return { ...message, toolCalls: list };
+              return { ...message, thinkingHeadline: null, toolCalls: list };
             })
           );
           break;

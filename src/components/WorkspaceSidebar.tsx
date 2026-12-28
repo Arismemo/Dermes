@@ -1,6 +1,7 @@
 import { useI18n } from "../lib/i18n";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { ChevronLeft, PanelLeft, Plus, RefreshCw, Settings, SlidersHorizontal, Archive, ArchiveRestore, Users } from "lucide-react";
+import type { AttentionLevel } from "../lib/inboxAttention";
+import { Loader2, ChevronLeft, PanelLeft, Plus, RefreshCw, Settings, SlidersHorizontal, Archive, ArchiveRestore, Users } from "lucide-react";
 import { botAccentHex } from "../lib/bots";
 import { accessDenied, type Directory } from "../lib/sessionDirectory";
 import { spaceForBot, type Widths, type WorkspaceNavState, workspaceLayout } from "../lib/workspaceNav";
@@ -18,6 +19,9 @@ interface Props {
   layout: ReturnType<typeof workspaceLayout>;
   mode: "pinned" | "floating";
   bots: BotSummary[];
+  mountedReadOnlyId?: string;
+  attentionBySpace?: Record<string, AttentionLevel>;
+  attentionByThread?: Record<string, AttentionLevel>;
   streamingBotId?: string | null;
   roundtables: number;
   spaceName: string;
@@ -74,22 +78,30 @@ function Column({ width, label, onResize, children }: {
   </div>;
 }
 
-function Spaces({ bots, streamingBotId, nav, layout: { compact, narrow }, mode, roundtables, onToggle,
+function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact, narrow }, mode, roundtables, onToggle,
   onSelectSpace, onCreateBot, onOpenSettings }: Props) {
   const { t } = useI18n();
   const toggle = <button className={icon} title={t("sidebar.collapse")} onClick={onToggle}><PanelLeft size={16}/></button>;
   function space(id: string, name: string, hint: string, badge: ReactNode) {
     const round = id === "roundtables";
+    const level = attentionBySpace?.[id];
+    const unread = level === "unread" && <span aria-label={t("inbox.unread")} className="size-1.5 shrink-0 rounded-full bg-sky-500"/>;
     return <button key={id} title={round ? name : `${name} (@${id === "bot:roundtables" ? "roundtables" : id}) · ${t("sidebar.view")}`}
-      aria-current={nav.activeSpaceId === id} data-space={id} onClick={() => onSelectSpace(id)}
+      aria-current={nav.activeSpaceId === id} data-space={id} data-attention={level} onClick={() => onSelectSpace(id)}
       className={item + (compact ? " justify-center py-1.5" : " px-2.5 py-2")}>
-      {badge}
-      {!compact && <><span className="truncate flex-1">{name}</span>
+      <span className="relative flex shrink-0">
+        {badge}
+        {level === "blocked" && <span aria-label={t("inbox.blocked")} className="absolute -top-1 -right-1 size-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-zinc-900"/>}
+        {compact && unread && <span className="absolute right-0 top-0 flex">{unread}</span>}
+        {round && level === "running" && <span aria-label={t("sidebar.busy")} className="absolute -inset-1 rounded-full border-2 motion-safe:animate-pulse"/>}
+      </span>
+      {!compact && <><span className="truncate flex-1">{name}</span>{unread}
         <span className="text-[10px] text-zinc-500 dark:text-zinc-400">{hint}</span></>}
     </button>;
   }
   const botRow = (bot: BotSummary, i: number) => {
-    const busy = bot.busy || streamingBotId === bot.id;
+    const level = attentionBySpace?.[spaceForBot(bot.id)];
+    const busy = level ? level === "running" : bot.busy || streamingBotId === bot.id;
     const color = botAccentHex(bot.id);
     return space(spaceForBot(bot.id), bot.name, i < 9 ? `⌘${i + 1}` : "",
       <span className={"relative shrink-0 rounded-full " + (compact
@@ -140,7 +152,7 @@ function sourceLabel(source?: string | null) {
   return source.toUpperCase().slice(0, 4);
 }
 
-function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
+function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
   onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete, archive, onArchive }: Props) {
   const { t, locale } = useI18n();
   const labels = threadLabels[locale];
@@ -166,11 +178,12 @@ function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, en
   const round = nav.activeSpaceId === "roundtables";
   const pinned = mode === "pinned";
   const row = (thread: ChatThread, canonical = false) => {
+    const level = attentionByThread?.[thread.id];
     const source = sourceLabel(thread.source);
     const action = archived(thread) ? labels.restore : labels.archive;
     const open = (el: HTMLElement, x: number, y: number) =>
       setTarget({ key: archiveKey(thread), x, y, origin: el.querySelector("button") ?? el });
-    return <div key={thread.id} data-thread={thread.id} aria-current={nav.activeThreadId === thread.id}
+    return <div key={thread.id} data-thread={thread.id} data-attention={level} aria-current={nav.activeThreadId === thread.id}
       onContextMenu={e => {
         if (canonical) return;
         e.preventDefault();
@@ -186,8 +199,11 @@ function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, en
       <button className="flex-1 min-w-0 py-2 flex items-center gap-1.5 text-left" title={thread.title} onClick={() => onOpen(thread)}>
         <span className="truncate">{canonical ? t("sidebar.botChat") : thread.title || t("sidebar.untitled")}</span>
         {denied && (!canonical || thread.messages.length > 0) && <span className="text-[10px] shrink-0">{t("sidebar.cachedOnly")}</span>}
-        {thread.readOnly && <span className="shrink-0 text-[10px]">{t("sidebar.readOnly")}</span>}
+        {(thread.readOnly || mountedReadOnlyId === thread.id) && <span className="shrink-0 text-[10px]">{t("sidebar.readOnly")}</span>}
         {!canonical && source && <span className="shrink-0 ml-auto text-[10px] font-mono text-zinc-500 dark:text-zinc-400">{source}</span>}
+        {level === "blocked" && <span className="ml-auto shrink-0 rounded-md bg-amber-500/15 px-1 text-[10px] text-amber-800 dark:text-amber-300">{t("inbox.blocked")}</span>}
+        {level === "running" && <Loader2 aria-label={t("sidebar.busy")} size={12} className="ml-auto shrink-0 motion-safe:animate-spin"/>}
+        {level === "unread" && <span aria-label={t("inbox.unread")} className="ml-auto shrink-0 size-1.5 rounded-full bg-sky-500"/>}
       </button>
       {!canonical && (thread.archived
         ? <span className="max-w-[42%] truncate text-[10px] text-zinc-500 dark:text-zinc-400" title={labels.server}>{labels.server}</span>

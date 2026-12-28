@@ -196,6 +196,9 @@ export interface PendingApproval {
   commandPreview: string;
   detail: string;
   resolvedChoice?: string;
+  sending?: boolean;
+  grantThreadId?: string;
+  grantSessionId?: string | null;
 }
 
 export interface TokenUsage {
@@ -274,6 +277,7 @@ export type StreamEvent =
   | { type: "error"; message: string; status?: number | null; code?: string | null };
 
 export interface ToolCallItem {
+  unconfirmed?: boolean;
   callId: string;
   name: string;
   arguments: string;
@@ -290,6 +294,7 @@ export interface Addition {
 }
 
 export interface ChatMessage {
+  thinkingHeadline?: string | null;
   thinkingStartedAtMs?: number;
   thinkingDurationMs?: number;
   id: string;
@@ -300,6 +305,7 @@ export interface ChatMessage {
   authorBotName?: string;
   images?: string[];
   attachedFiles?: string[];
+  feedback?: import("./lib/structuredFeedback").FeedbackCounts;
   contextRefs?: string[];
   pastedSnippets?: import("./lib/pastedSnippets").PastedSnippetMeta[];
   steer?: boolean;

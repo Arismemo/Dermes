@@ -1,3 +1,4 @@
+import { splitFeedback } from "./structuredFeedback.ts";
 import { makeSnippet, toStoredPastedSnippets, validatePaste } from "./pastedSnippets.ts";
 import { isSecretFile } from "./attachments.ts";
 import type { MentionCandidate, WorkspacePathCandidate } from "../types.ts";
@@ -67,6 +68,12 @@ export function mergeMentions(primary: MentionCandidate[], query: string, paths:
 // The API persists its input. Strip even a partially returned tail before
 // building local history, a fork, a copied message, or a restored draft.
 export function visibleUserMessage(input: string) {
+  const { text, feedback } = splitFeedback(input);
+  const message = visibleBody(text);
+  return feedback ? { ...message, feedback } : message;
+}
+
+function visibleBody(input: string) {
   const content = input.replaceAll("@\u2060", "@");
   const start = content.indexOf("\n\n<context_ref dermes=");
   const visible = start < 0 ? content : content.slice(0, start);

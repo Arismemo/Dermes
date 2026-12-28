@@ -1,3 +1,5 @@
+import { isAnnotatablePlanMessage, type PlanAnnotationItem } from "../lib/structuredFeedback";
+import { PlanAnnotationPopover } from "./PlanAnnotationPopover";
 import { TurnVariants, type VariantActions } from "./TurnVariants";
 import { useI18n } from "../lib/i18n";
 import type { ChildScope } from "../lib/subagents";
@@ -15,12 +17,19 @@ import {
 } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
 import { botAccentHex } from "../lib/bots";
+import { WalkthroughCard } from "./WalkthroughCard";
+import { extractWalkthroughDigest } from "../lib/agenticDigest";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
 import { ArtifactBar, type ArtifactScope } from "./ArtifactBar";
 
+export interface ReviewActions {
+  annotations?: PlanAnnotationItem[];
+  onAnnotate: (item: PlanAnnotationItem) => void;
+}
 interface MessageItemProps {
+  review?: ReviewActions;
   artifactScope?: ArtifactScope | null;
   onResize?: () => void;
   autoExpandTrace?: boolean;
@@ -40,8 +49,9 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, review, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
     const { t } = useI18n();
+    const walkthrough = React.useMemo(() => extractWalkthroughDigest(message), [message]);
     const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
@@ -80,6 +90,10 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               ))}
             </div>
           )}
+          {!!message.feedback?.quotes && <span data-quoted-count className="text-xs text-zinc-500 dark:text-zinc-400">
+            ↳ {t("quote.sent", { n: message.feedback.quotes })}</span>}
+          {!!message.feedback?.annotations && <span data-annotated-count className="text-xs text-zinc-500 dark:text-zinc-400">
+            ✎ {t("note.sent", { n: message.feedback.annotations })}</span>}
           {!!message.contextRefs?.length && (
             <div className="flex flex-wrap justify-end gap-1 max-w-[80%]">
               {message.contextRefs.map(label => <span key={label} className="rounded-md bg-zinc-500/10 px-2 py-0.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 break-all">@{label}</span>)}
@@ -148,6 +162,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           onOpenContext={onOpenContext}
           childScope={childScope}
           subagents={childScope === null ? undefined : message.subagents}
+          thinkingHeadline={message.thinkingHeadline}
           thinkingStartedAtMs={message.thinkingStartedAtMs}
           thinkingDurationMs={message.thinkingDurationMs}
           reasoning={message.reasoning}
@@ -159,6 +174,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           isStreaming={message.status === "streaming"}
         />
 
+        {walkthrough && <WalkthroughCard digest={walkthrough} onRollback={onRollback}/>}
         {message.pendingApproval && onDecideApproval && (
           <ApprovalBanner
             approval={message.pendingApproval}
@@ -167,7 +183,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         )}
 
         {message.content || inline.length ? (
-          <MarkdownRenderer content={message.content} notes={inline} renderNote={renderNote} />
+          <AnswerBody message={message} review={review} inline={inline} renderNote={renderNote}/>
         ) : message.status === "streaming" &&
           !hasTrace &&
           !message.pendingApproval ? (
@@ -268,3 +284,31 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     );
   }
 );
+
+// Keep completed Markdown nodes stable during unrelated deltas. Replacing the
+// DOM while the user is dragging a selection destroys the browser Range.
+function AnswerBody({ message, review, inline, renderNote }: {
+  message: ChatMessage; review?: ReviewActions; inline: Addition[]; renderNote: (note: Addition) => React.ReactNode;
+}) {
+  const [editing, setEditing] = useState<{ item: PlanAnnotationItem; anchor: DOMRect }>();
+  const plan = React.useMemo(() => !!review && message.role === "assistant" &&
+    isAnnotatablePlanMessage(message.content, message.status), [!!review, message.role, message.content, message.status]);
+  const annotations = review?.annotations;
+  const body = React.useMemo(() => (
+    <MarkdownRenderer content={message.content} notes={inline} renderNote={renderNote}
+        annotatable={plan} annotations={annotations?.filter(a => a.messageId === message.id)}
+        onRequestAnnotate={(blockKey, excerpt, anchor) => {
+          const existing = annotations?.find(a => a.messageId === message.id && a.blockKey === blockKey);
+          const item = existing?.excerpt === excerpt ? existing : {
+            id: crypto.randomUUID(), messageId: message.id, blockKey, excerpt, comment: "",
+          };
+          setEditing({ item, anchor });
+        }}/>
+  ), [message, plan, annotations]);
+  return <>
+    {editing && review && plan && <PlanAnnotationPopover anchor={editing.anchor} item={editing.item}
+      onClose={() => setEditing(undefined)}
+      onSave={item => { review.onAnnotate(item); setEditing(undefined); }}/>}
+    {body}
+  </>;
+}

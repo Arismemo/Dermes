@@ -1,3 +1,6 @@
+import { SlashPopover } from "./SlashPopover";
+import { useSlashMenu } from "../hooks/useSlashMenu";
+import type { SlashCatalogItem } from "../lib/slashCatalog";
 import { PastedSnippetModal } from "./PastedSnippetModal";
 import { evaluatePlainTextPaste, formatByteSize, makeSnippet } from "../lib/pastedSnippets";
 import { ContextPressurePill } from "./ContextPressurePill";
@@ -7,7 +10,7 @@ import type { SendKeyMode, ThemePreference } from "../lib/preferences";
 import { ComputeCapsule } from "./ComputeCapsule";
 import { parseEffortAlias, formatEffortLabel, type EffectiveCompute } from "../lib/computeLens";
 import React, { useState, useRef, useEffect, useMemo } from "react";
-import { ArrowUp, FileText, Folder, Square, X } from "lucide-react";
+import { ClipboardList, ShieldCheck, ArrowUp, FileText, Folder, Square, X } from "lucide-react";
 import type {
   BotSummary,
   ComposerAttachment,
@@ -33,12 +36,14 @@ const MAX_IMAGES = 6;
 
 export interface ComposerProps {
   centered: boolean;
+  isGateway?: boolean;
   pressure?: ContextPressureState | null;
   draftKey: string;
   draft: ComposerDraft;
   onDraftChange: (change: (draft: ComposerDraft) => ComposerDraft) => void;
   visible: boolean;
   readOnly?: boolean;
+  sessionGrantedTools?: string[];
   isStreaming: boolean;
   /** 这会儿发不出去（比如正在读服务端会话的历史）。输入框照常可以打字，只是先不发送 */
   sendBlocked?: boolean;
@@ -95,12 +100,12 @@ function dirLabel(dir: string): string {
 }
 
 export const Composer: React.FC<ComposerProps> = ({
-  centered, pressure,
+  centered, pressure, isGateway = false,
   draftKey,
   draft,
   onDraftChange: update,
   visible,
-  readOnly,
+  readOnly, sessionGrantedTools = [],
   isStreaming,
   sendBlocked = false,
   canSteer,
@@ -178,6 +183,8 @@ export const Composer: React.FC<ComposerProps> = ({
     return mergeMentions(primary, query, completion?.key === lookup ? completion.paths : [], known);
   }, [query, skills, bots, activeBotId, completion, lookup]);
   const popoverOpen = matchedMentions.length > 0;
+  const slash = useSlashMenu(input, visible && !isStreaming && !readOnly && !skillToken,
+    draftKey, isGateway, bots.length, isCanonicalBotChat);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -216,6 +223,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
+    slash.sync(el);
     const caret = el.selectionStart ?? el.value.length;
     caretRef.current = caret;
     setInput(el.value);
@@ -224,6 +232,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const syncCaret = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
+    slash.sync(el);
     caretRef.current = el.selectionStart ?? el.value.length;
     trackSkillToken(el.value, caretRef.current);
   };
@@ -307,6 +316,10 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const runCommand = (command: SlashCommand) => {
     switch (command.kind) {
+      case "plan-toggle":
+      case "plan-off":
+        update(d => ({ ...d, planMode: command.kind === "plan-toggle" && !d.planMode }));
+        break;
       case "settings":
         onOpenSettings?.();
         break;
@@ -378,8 +391,9 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
-  const submit = () => {
-    const trimmed = input.trim();
+  const feedback = !!(draft.planAnnotations?.length || draft.quotes?.length);
+  const submit = (selected?: string) => {
+    const trimmed = (selected ?? input).trim();
     const command = trimmed ? parseSlashCommand(trimmed) : null;
     if (readOnly || (sendBlocked && command?.kind !== "theme" && command?.kind !== "settings")) return;
     if (/^\/compact\s/i.test(trimmed)) {
@@ -394,6 +408,11 @@ export const Composer: React.FC<ComposerProps> = ({
       runCommand(command);
       if (command.kind !== "new-or-reset" || !isCanonicalBotChat) setInput("");
       setMention(null);
+      return;
+    }
+    if (feedback && isStreaming) { onNotify(t("note.wait")); return; }
+    if (!trimmed && feedback) {
+      onSend(t(draft.planAnnotations?.length ? "note.prompt" : "quote.prompt"), attachments, null, true);
       return;
     }
     if (!trimmed) {
@@ -417,6 +436,19 @@ export const Composer: React.FC<ComposerProps> = ({
     setMention(null);
   };
 
+  const selectSlash = (item: SlashCatalogItem) => {
+    if (item.disabledReason) { onNotify(item.disabledReason); return; }
+    if (item.argPlaceholder) {
+      const next = item.command + " ";
+      caretAfterRenderRef.current = next.length;
+      setInput(next);
+      slash.close();
+      textareaRef.current?.focus();
+      return;
+    }
+    submit(item.command);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     directPaste.current = e.shiftKey && (e.metaKey || e.ctrlKey) && (e.code === "KeyV" || e.key.toLowerCase() === "v");
     if (directPaste.current && navigator.clipboard?.readText && e.nativeEvent.isTrusted) {
@@ -435,9 +467,12 @@ export const Composer: React.FC<ComposerProps> = ({
       }).catch(() => { /* Clipboard permission declined. Native paste remains available. */ });
     }
     // 铁律：拦截 macOS 中文输入法候选词上屏回车
-    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+    if (slash.composing || e.nativeEvent.isComposing || e.keyCode === 229) {
       return;
     }
+
+    const enter = !e.shiftKey && (sendKeyMode === "enter" || e.metaKey || e.ctrlKey);
+    if (slash.handle(e, enter, selectSlash)) return;
 
     if (popoverOpen || (skillToken && e.key === "Escape")) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -469,7 +504,7 @@ export const Composer: React.FC<ComposerProps> = ({
       }
     }
 
-    if (e.key === "Enter" && !e.shiftKey && (sendKeyMode === "enter" || e.metaKey || e.ctrlKey)) {
+    if (e.key === "Enter" && enter) {
       e.preventDefault();
       submit();
     }
@@ -478,7 +513,7 @@ export const Composer: React.FC<ComposerProps> = ({
   // 生成期间：能插话的节点保留输入，敲了字按钮就变成插话；不能插话的节点只给停止按钮
   const steerMode = isStreaming && canSteer;
   const showStop = isStreaming && !(steerMode && input.trim());
-  const canSubmit = input.trim().length > 0 || attachments.length > 0;
+  const canSubmit = feedback || input.trim().length > 0 || attachments.length > 0;
   const buttonTitle = showStop
     ? t("composer.stop")
     : steerMode
@@ -509,6 +544,28 @@ export const Composer: React.FC<ComposerProps> = ({
               } else setAttachments(prev => prev.map(a => a.id === card.id ? makeSnippet(value, a.id) : a));
               setEditing(undefined);
             }}/>}
+          {!!draft.quotes?.length && <div className="flex flex-wrap gap-1.5 pb-2">
+            {draft.quotes.map(q => <button key={q.id} data-draft-quote title={t("composer.remove") + " · " + q.text}
+              className="inline-flex items-center gap-1 max-w-[16rem] rounded-lg bg-sky-500/10 px-2 py-1 text-xs text-sky-800 dark:text-sky-200"
+              onClick={() => update(d => ({ ...d, quotes: d.quotes?.filter(other => other.id !== q.id) }))}>
+              <span className="truncate">❝ {q.text}</span><X size={12} className="shrink-0"/>
+            </button>)}
+          </div>}
+          {!!draft.planAnnotations?.length && <div data-review-summary className="mb-2 p-2 rounded-xl bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200">
+            <div className="flex justify-between font-medium mb-1">
+              {t("note.pending", { n: draft.planAnnotations.length })}
+              <button onClick={() => update(d => ({ ...d, planAnnotations: [] }))}>{t("note.clear")}</button>
+            </div>
+            <ol className="space-y-1 max-h-24 overflow-auto">
+              {draft.planAnnotations.map(a => <li key={a.id} className="flex items-center gap-1">
+                <span className="truncate max-w-[40%]" title={a.excerpt}>{a.excerpt}</span> →
+                <span className="truncate flex-1" title={a.comment}>{a.comment}</span>
+                <button title={t("composer.remove")} onClick={() => update(d => ({
+                  ...d, planAnnotations: d.planAnnotations?.filter(other => other.id !== a.id),
+                }))}><X size={12}/></button>
+              </li>)}
+            </ol>
+          </div>}
           {/* 附件栏：有附件才长出来，平时不占一个像素 */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap items-end gap-2 pb-2.5">
@@ -551,10 +608,15 @@ export const Composer: React.FC<ComposerProps> = ({
               ref={textareaRef}
               rows={1}
               value={input}
+              aria-controls={slash.items.length ? "slash-options" : undefined}
+              aria-activedescendant={slash.items.length ? "slash-" + slash.index : undefined}
+              onCompositionStart={() => slash.setComposing(true)}
+              onCompositionEnd={e => { slash.setComposing(false); slash.sync(e.currentTarget); }}
+              onSelect={e => slash.sync(e.currentTarget)}
               onChange={handleChange}
               onKeyDown={handleKeyDown}
               onKeyUp={e => { directPaste.current = false; syncCaret(e); }}
-              onBlur={() => { ++pasteGesture.current; directPaste.current = false; }}
+              onBlur={() => { slash.close(); ++pasteGesture.current; directPaste.current = false; }}
               onClick={syncCaret}
               onPaste={handlePaste}
               disabled={readOnly}
@@ -578,7 +640,7 @@ export const Composer: React.FC<ComposerProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={submit}
+                onClick={() => submit()}
                 disabled={!canSubmit || sendBlocked || readOnly}
                 title={buttonTitle}
                 className={`w-7 h-7 rounded-xl text-white flex items-center justify-center shrink-0 disabled:opacity-20 transition-colors ${
@@ -592,8 +654,8 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
           </div>
 
-          {/* 上下文微胶囊：只有本对话设了工作目录或覆盖了模型才出现，点 × 即恢复默认 */}
-          {(workingDir || compute?.hasSessionOverride || pressure) && (
+          {/* Only active context, planning or approval history adds a row. */}
+          {(workingDir || compute?.hasSessionOverride || pressure || draft.planMode || sessionGrantedTools.length > 0) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {workingDir && (
                 <span
@@ -614,10 +676,24 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
               {compute && <ComputeCapsule compute={compute} onOpen={() => onOpenCompute("")}
                 onChangeEffort={onChangeEffort} onClear={onClearCompute}/>}
+              {draft.planMode && <button type="button" data-plan-mode title={t("plan.hint")}
+                onClick={() => update(d => ({ ...d, planMode: false }))}
+                className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 px-2 py-1 text-[11px]">
+                <ClipboardList size={12}/>{t("plan.label")}<X size={11}/>
+              </button>}
+              {sessionGrantedTools.length > 0 && <details key={draftKey} data-session-grants
+                className="max-w-full rounded-xl bg-black/5 px-2 py-1 text-[11px] text-zinc-600 dark:bg-white/10 dark:text-zinc-300">
+                <summary className="flex cursor-pointer items-center gap-1" title={t("grant.hint") + "\n" + sessionGrantedTools.join(", ")}>
+                  <ShieldCheck size={12}/><span className="truncate">{t("grant.label")}: {sessionGrantedTools[0]}</span>
+                  {sessionGrantedTools.length > 1 && <span>(+{sessionGrantedTools.length - 1})</span>}
+                </summary>
+                <p className="max-h-20 overflow-auto break-all">{t("grant.hint")} · {sessionGrantedTools.join(", ")}</p>
+              </details>}
               {pressure && <ContextPressurePill pressure={pressure} onOpen={onOpenContext}/>}
             </div>
           )}
 
+          {!!slash.items.length && <SlashPopover items={slash.items} selectedIndex={slash.index} onSelect={selectSlash}/>}
           <SkillPopover
             onOpenSkills={skillToken ? () => {
               dismissedTokenRef.current = skillToken.start;

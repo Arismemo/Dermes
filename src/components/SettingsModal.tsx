@@ -1,3 +1,4 @@
+import { DoctorPanel } from "./OnboardingSetupCard";
 import { useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, ExternalLink, FolderOpen, Monitor, Moon, Pencil, Plus, RefreshCw, Sun, Trash2, X } from "lucide-react";
@@ -192,6 +193,7 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
                 <Plus size={14}/>{t("settings.nodes.add")}
               </button>
             </div>
+            <DoctorPanel key={activeProfileId} profileId={activeProfileId} busy={busy}/>
             <div className="space-y-1.5">{profiles.map(p => {
               const active = p.id === activeProfileId;
               const confirming = confirm === p.id;

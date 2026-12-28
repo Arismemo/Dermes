@@ -10,7 +10,8 @@ type JobAction = "run" | "pause" | "resume" | "delete";
 const jobKey = (job: CronJobItem) => JSON.stringify([job.botId, job.id]);
 const button = "rounded-lg px-2.5 py-1.5 aria-pressed:bg-black/[.07] dark:aria-pressed:bg-white/10 hover:bg-black/5 dark:hover:bg-white/5";
 
-export function RoutinesTab({ profileId, botId, bots, native, onCount }: {
+export function RoutinesTab({ local, canEdit, profileId, botId, bots, native, onCount }: {
+  local: boolean; canEdit: boolean;
   profileId: string; botId: string; bots: BotSummary[]; native: boolean; onCount: (count: number) => void;
 }) {
   const { t } = useI18n();
@@ -111,6 +112,9 @@ export function RoutinesTab({ profileId, botId, bots, native, onCount }: {
     {error && <p role="alert" className="px-4 py-2 text-rose-600 dark:text-rose-400 whitespace-pre-wrap">{error}</p>}
     <div className="p-2 space-y-1">
       {!jobs.length && !error && <p className="py-8 text-center text-zinc-500">{loading ? t("routines.loading") : t("routines.empty")}</p>}
+      {local && canEdit && !loading && !busy && !jobs.length && !error && !creating && !all &&
+        <button type="button" data-job-template className={button + " block mx-auto bg-zinc-500/10"}
+          onClick={() => { setSchedule("0 9 * * 1"); setPrompt(t("learn.job")); setCreating(true); }}>{t("learn.template")}</button>}
       {jobs.map(job => <JobRow key={jobKey(job)} job={job} native={native} confirming={confirm === jobKey(job)}
         onAction={handleAction} onDelete={() => confirm === jobKey(job) ? handleAction(job, "delete") : setConfirm(jobKey(job))}/>)}
     </div>

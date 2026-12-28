@@ -43,6 +43,8 @@ SUITES = [
     "keychain_browser.py",
     "updates_browser.py",
     "editorial_craft_browser.py",
+    "onboarding_browser.py",
+    "agentic_ux_browser.py",
     "showcase_browser.py",
 ]
 

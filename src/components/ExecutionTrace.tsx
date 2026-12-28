@@ -1,3 +1,4 @@
+import { extractLatestThinkingHeadline } from "../lib/agenticDigest";
 import { useI18n } from "../lib/i18n";
 import { SubagentTree } from "./SubagentTree";
 import { collaboration } from "../lib/subagents";
@@ -14,6 +15,7 @@ interface ExecutionTraceProps {
   childScope?: ChildScope | null;
   subagents?: SubagentItem[];
   reasoning?: string;
+  thinkingHeadline?: string | null;
   thinkingStartedAtMs?: number;
   thinkingDurationMs?: number;
   toolCalls?: ToolCallItem[];
@@ -114,7 +116,7 @@ function summarizeArgs(rawArgs: string): string {
 }
 
 export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
-  thinkingStartedAtMs, thinkingDurationMs,
+  thinkingHeadline, thinkingStartedAtMs, thinkingDurationMs,
   defaultExpanded = false, onOpenContext, subagents, childScope, reasoning,
   toolCalls,
   steeredNotes,
@@ -146,7 +148,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
 
   const tools = toolCalls || [];
   const steers = steeredNotes || [];
-  const hasReasoning = Boolean(reasoning && reasoning.trim().length > 0);
+  const hasReasoning = Boolean(reasoning);
   // 审批有了结论、卡片收起之后，结论留在这里：归档过的那几条加上当前这条
   const decisions = approvalRecordsOf(approvalHistory, approval);
   const hasDecisions = decisions.length > 0;
@@ -204,6 +206,10 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     summaryLabel = clock + (subagents?.length || runningTool ? " · " + summaryLabel
       : tools.length ? " · " + t("trace.actions", { count: tools.length }) : "");
   }
+  if (!listOpen && isStreaming && !runningTool) {
+    const headline = thinkingHeadline === undefined && thinking ? extractLatestThinkingHeadline(reasoning) : thinkingHeadline;
+    if (headline) summaryLabel += " · " + headline;
+  }
   if (steers.length) summaryLabel += " · " + t(steers.length === 1 ? "trace.steer" : "trace.steers", { count: steers.length });
 
   const isActivelyWorking =
@@ -229,7 +235,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
             }`}
           />
         )}
-        <span className="truncate font-mono text-[11.5px]">{summaryLabel}</span>
+        <span data-trace-summary className="min-w-0 truncate font-mono text-[11.5px]">{summaryLabel}</span>
       </button>
 
       <div className="trace-collapse-grid" data-expanded={listOpen}

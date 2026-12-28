@@ -28,12 +28,14 @@ function approvalChoiceForKey(key: string): ApprovalChoice | null {
 
 /** 快捷键要调用的动作。都从 ref 里现取，监听器只注册一次 */
 export interface ShortcutActions {
+  toggleShortcuts: () => void;
   cancel: () => void;
   newChat: () => void;
   defaultChat: () => void;
   openIdentity: () => void;
   selectNumber: (n: number) => void;
   toggleSidebar: () => void;
+  togglePlan: () => void;
   openSettings: () => void;
   openConfig: () => void;
   openPalette: (query?: string, mode?: "root" | "compute") => void;
@@ -47,6 +49,7 @@ export interface ShortcutActions {
 
 /** 当前开着哪些浮层。只看真假，命令面板另外要知道在哪一页 */
 export interface OverlayState {
+  shortcutsOpen: boolean;
   settingsOpen: boolean;
   inspector: unknown;
   confirmCopy: unknown;
@@ -110,6 +113,19 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeReques
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      const layers = overlaysRef.current;
+      if (e.metaKey && !e.altKey && !e.ctrlKey && (e.key === "/" || e.key === "?" || e.code === "Slash")) {
+        e.preventDefault();
+        if (!e.repeat && (layers.shortcutsOpen || (!layers.settingsOpen && !layers.inspector && !layers.contextOpen &&
+          !layers.rollbackOpen && !layers.paletteOpen && !layers.confirmCopy && !layers.roundtableOpen &&
+          !document.querySelector("dialog[open]")))) keysRef.current.toggleShortcuts();
+        return;
+      }
+      if (layers.shortcutsOpen) {
+        if (e.key === "Escape" && !e.repeat) { e.preventDefault(); keysRef.current.toggleShortcuts(); }
+        return;
+      }
+      if (document.querySelector("dialog[open]")) return;
       if (e.metaKey && !e.altKey && !e.ctrlKey && (e.code === "Comma" || e.key === "," || (e.shiftKey && e.key === "<"))) {
         e.preventDefault();
         if (!e.repeat) e.shiftKey ? nativeConfig() : nativeSettings();
@@ -123,7 +139,10 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeReques
       if (overlaysRef.current.confirmCopy) { if (e.key === "Escape") keysRef.current.closeConfirmCopy(); return; }
       if (e.metaKey || e.ctrlKey) {
         const key = e.key.toLowerCase();
-        if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && key === "e") {
+        if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && key === "p") {
+          e.preventDefault();
+          if (!e.repeat && !overlaysRef.current.paletteOpen && !document.activeElement?.closest("[data-subagents]")) keysRef.current.togglePlan();
+        } else if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && key === "e") {
           e.preventDefault();
           if (!e.repeat && !overlaysRef.current.paletteOpen && !document.activeElement?.closest("[data-subagents]")) keysRef.current.exportChat();
         } else if (e.metaKey && !e.altKey && !e.shiftKey && (key === "k" || key === "m")) {
@@ -164,6 +183,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeReques
       keysRef.current.decide(approval, choice);
     };
     const onMenuAction = ({ kind, key, shift }: MenuAction) => {
+      if (document.querySelector("dialog[open]") && !(overlaysRef.current.shortcutsOpen && key === "/")) return;
       if (kind === "settings") nativeSettings();
       else if (kind === "config") nativeConfig();
       else if (kind === "compute") nativeCompute();

@@ -72,6 +72,7 @@ interface CommandPaletteProps {
   onApplyComputeOverride: (model: ModelOption | null, effort: string | null) => void;
   onSelectThread: (id: string) => void;
   onOpenContext?: () => void;
+  onTogglePlan?: (off?: boolean) => void;
   onExport?: () => void;
   onRollback?: () => void;
   onForkCurrentThread: () => void;
@@ -143,7 +144,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectProfile,
   onApplyComputeOverride,
   onSelectThread,
-  onExport, onOpenContext, onRollback, onForkCurrentThread,
+  onTogglePlan, onExport, onOpenContext, onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onRefreshHealth,
   onOpenConfig, onOpenSettings, onCycleTheme,
@@ -347,6 +348,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     };
 
+    const planning: PaletteAction[] = onTogglePlan ? [{
+      id: "plan", label: t("plan.toggle"), hint: "/plan · /fast · ⌘⇧P", icon: "☷",
+      run: () => { onClose(); onTogglePlan(slashKind === "plan-off"); },
+    }] : [];
+    if (slashKind === "plan-toggle" || slashKind === "plan-off") return planning;
     const context: PaletteAction[] = onOpenContext ? [{
       id: "context", label: t("palette.context"), hint: "/ctx · /context", icon: "◒",
       run: () => { onClose(); onOpenContext(); },
@@ -455,7 +461,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
-      ...context, ...archive, ...rollback,
+      ...context, ...archive, ...rollback, ...planning,
       ...(canFork ? [forkAction] : []),
       ...profiles.map((p) => ({
         id: `profile-${p.id}`,
@@ -500,7 +506,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectProfile,
     onApplyComputeOverride,
     onSelectThread,
-    onExport, onOpenContext, onRollback, onForkCurrentThread,
+    onTogglePlan, onExport, onOpenContext, onRollback, onForkCurrentThread,
     onSetWorkingDir,
     onRefreshHealth,
     onOpenConfig, onOpenSettings, onCycleTheme, t,

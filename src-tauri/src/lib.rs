@@ -3,6 +3,7 @@ pub mod bots;
 pub mod config;
 mod delegation;
 mod diagnostics;
+mod onboarding;
 mod archive;
 mod artifacts;
 pub mod hermes;
@@ -1391,6 +1392,7 @@ struct MenuAction {
 fn menu_action(id: &str) -> Option<MenuAction> {
     let plain = |kind| Some(MenuAction { kind, key: None, shift: false });
     match id {
+        "dermes-shortcuts" => Some(MenuAction { kind: "shortcut", key: Some("/".into()), shift: false }),
         "dermes-compute" => plain("compute"),
         "dermes-settings" => plain("settings"),
         "dermes-config" => plain("config"),
@@ -1420,6 +1422,7 @@ mod menu_action_tests {
             ("dermes-compute", json!({"kind": "compute", "key": null, "shift": false})),
             ("dermes-settings", json!({"kind": "settings", "key": null, "shift": false})),
             ("dermes-config", json!({"kind": "config", "key": null, "shift": false})),
+            ("dermes-shortcuts", json!({"kind": "shortcut", "key": "/", "shift": false})),
             ("dermes-key-B", json!({"kind": "shortcut", "key": "B", "shift": false})),
             ("dermes-key-F", json!({"kind": "shortcut", "key": "F", "shift": false})),
             ("dermes-key-9", json!({"kind": "shortcut", "key": "9", "shift": false})),
@@ -1462,6 +1465,7 @@ pub fn run() {
         if let Some(item) = menu.get(WINDOW_SUBMENU_ID) {
             if let Some(window) = item.as_submenu() {
                 window.remove_at(0)?;
+                window.append(&MenuItem::with_id(app, "dermes-shortcuts", "快捷键速查", true, Some("Cmd+Slash"))?)?;
                 for (key, title) in [("B", "切换侧栏"), ("I", "智能体档案台"),
                     ("N", "新建对话"), ("Shift+N", "新建默认 Hermes 对话"),
                     ("Shift+E", "导出当前对话为 Markdown")] {
@@ -1518,6 +1522,9 @@ pub fn run() {
             prepare_ssh_workspace,
             get_bootstrap_state,
             check_health,
+            onboarding::run_connection_doctor,
+            onboarding::list_ssh_config_hosts,
+            onboarding::launch_local_gateway_in_terminal,
             diagnostics::diagnose_active_node,
             native_events::notify_background_event,
             native_events::take_pending_deep_links,

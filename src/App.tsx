@@ -1,3 +1,5 @@
+import { ShortcutSheetModal } from "./components/ShortcutSheetModal";
+import { OnboardingSetupCard } from "./components/OnboardingSetupCard";
 import { collapseSiblingThreadsForSidebar, sameGroup } from "./lib/turnVariants";
 import { skillHintOf } from "./lib/composerInput";
 import { useContextPressure } from "./components/ContextPressurePill";
@@ -38,6 +40,9 @@ import { CommandPalette } from "./components/CommandPalette";
 import { NoticeJump } from "./components/NoticeJump";
 import { RoundtableModal } from "./components/RoundtableModal";
 import { errorText, useLatest } from "./hooks/shared";
+import { reviewActions, scopedReview } from "./lib/reviewDraft";
+import { extractSessionGrantedTools } from "./lib/agenticDigest";
+import { useInbox } from "./hooks/useInbox";
 import { useBackgroundNotices } from "./hooks/useBackgroundNotices";
 import { useCheckpointRollback } from "./hooks/useCheckpointRollback";
 import { useDeepLinks } from "./hooks/useDeepLinks";
@@ -61,6 +66,10 @@ function storedWidths() {
 }
 
 export const App: React.FC = () => {
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [onboarded, setOnboarded] = useState(() => {
+    try { return localStorage.getItem("dermes_onboarded_v1") === "1"; } catch { return false; }
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [preferences, setPreferences] = useState(() => loadUiPreferences());
@@ -232,13 +241,14 @@ export const App: React.FC = () => {
   const canUnlockHistoryNav = narrow ? sidebarReachable : sidebarPinned ? !hasL1 : sidebarReachable;
   const jobsAvailable = native || Boolean(connection?.capabilities?.supportsJobsApi);
   const draftKey = draftSlotKeyOf(nav);
-  const draft = draftsBySlot[draftKey] ?? {
+  const reviewScope = JSON.stringify([activeProfileId, nav.activeSpaceId, activeThreadId, currentThread?.remoteSessionId]);
+  const draft = scopedReview(draftsBySlot[draftKey] ?? {
     ...emptyDraft(currentThread), ...legacyEffort(activeProfileId, activeBotId, activeThreadId ?? ""),
-  };
+  }, reviewScope);
   const updateDraft = (change: (current: ComposerDraft) => ComposerDraft) => {
     // 首发已消费并删除原槽后，晚读完的附件应落入空槽，不能复活旧快照。
     const fallback = draftsBySlot[draftKey] ? emptyDraft(currentThread) : draft;
-    setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(prev[draftKey] ?? fallback) }));
+    setDraftsBySlot(prev => ({ ...prev, [draftKey]: change(scopedReview(prev[draftKey] ?? fallback, reviewScope)) }));
   };
   const activeWorkingDir = draft.workingDir;
   const activeProfile = profiles.find(p => p.id === activeProfileId);
@@ -246,21 +256,22 @@ export const App: React.FC = () => {
     stream, storage, session, navRef, draft, draftKey, updateDraft, activeProfile, activeBot, showToast,
   });
   const { compute, computeScope, checkingCompute, applyCompute, changeEffort } = sessionCompute;
+  const inbox = useInbox(session, stream, showChat, notices.notify);
   const controller = useStreamController({
     stream, storage, session, navRef, draftKey, updateDraft, showToast,
-    onSkillsChanged: () => setSkillRevision(v => v + 1), notify: notices.notify,
+    onSkillsChanged: () => setSkillRevision(v => v + 1), notify: inbox.onEvent,
   });
   const { activeRequestId, activeRequestIdRef, streamingThreadIdRef, pendingApprovalRef, handleDecideApproval } = controller;
   const roundtable = useRoundtableRunner({
     stream, storage, session, controller, navRef, navigate, draft, activeProfile,
-    activeModelOverride: sessionCompute.activeModelOverride, showToast, notify: notices.notify,
+    activeModelOverride: sessionCompute.activeModelOverride, showToast, notify: inbox.onEvent,
   });
   const { roundtableOpen, setRoundtableOpen, openRoundtable } = roundtable;
   const { auditKey, audit, target, canRollback, openRollback, restoreCheckpoint } = useCheckpointRollback({
     stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
   });
 
-  const dialogOpen = settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || roundtableOpen || !!confirmCopy;
+  const dialogOpen = shortcutsOpen || settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || roundtableOpen || !!confirmCopy;
   const sessionId = currentThread?.remoteSessionId;
   const parent = controller.childScope.current;
   const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
@@ -270,6 +281,7 @@ export const App: React.FC = () => {
       parent.botId === activeBotId && sessionId === parent.sessionId && !currentThread.readOnly)
     ? parent : undefined;
 
+  const [dismissedSetup, setDismissedSetup] = useState<string>();
   const showStageZero = !audit.length && !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
   const messageListRef = useRef<HTMLDivElement>(null);
   const findRef = useRef<FindHandle>(null);
@@ -324,6 +336,11 @@ export const App: React.FC = () => {
     stream, storage, session, controller, sessionCompute, runRoundtableTurn: roundtable.runRoundtableTurn,
     nav, navRef, navigate, draft, draftKey, skills, workspace, sshTarget, missingSpace, contextOpen,
     viewKey, latestScope, ignoredProjects, showToast,
+    onFirstTurn: () => {
+      if (onboarded) return;
+      setOnboarded(true);
+      try { localStorage.setItem("dermes_onboarded_v1", "1"); } catch { /* in-memory only */ }
+    },
   });
   const {
     canCopy, askToCopy, continueHere, handleArchiveThread, handleDeleteThread, handleForkFromHere, handleForkCurrentThread, exportChat,
@@ -332,7 +349,13 @@ export const App: React.FC = () => {
     missingSpace, confirmCopy, setConfirmCopy, viewKey, latestScope, showToast,
   });
 
+  const canPlan = showChat && !currentThread?.readOnly && !denied && !missingSpace && !reading && !readError;
+  const togglePlan = (off = false) => {
+    if (canPlan) updateDraft(d => ({ ...d, planMode: !off && !d.planMode }));
+  };
   const keysRef = useLatest({
+    toggleShortcuts: () => setShortcutsOpen(open => !open),
+    togglePlan,
     cancel: () => void controller.handleCancelStream(),
     newChat: handleNewChat, defaultChat: handleDefaultChat, openIdentity,
     selectNumber: (n: number) => {
@@ -349,6 +372,7 @@ export const App: React.FC = () => {
     closeConfirmCopy: () => setConfirmCopy(null), closeSidebarPeek: () => setSidebarPeekOpen(false),
   });
   const overlaysRef = useLatest({
+    shortcutsOpen,
     settingsOpen, inspector, confirmCopy, contextOpen, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
   });
   useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeRequestIdRef, pendingApprovalRef });
@@ -368,10 +392,12 @@ export const App: React.FC = () => {
     [botsWorkspace?.isLocalGateway, activeProfileId, activeWorkingDir]);
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
+    sessionGrantedTools: currentThread && !denied && !reading && !readError && !round
+      ? extractSessionGrantedTools(currentMessages, currentThread.id, sessionId) : [],
     focusVersion, onOpenSkills: openSkills,
     pressure, onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
     onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode,
-    visible: showChat && !dialogOpen,
+    visible: showChat && !dialogOpen, isGateway: native,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
     sendBlocked: session.switchingProfileRef.current || missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
@@ -398,6 +424,8 @@ export const App: React.FC = () => {
   const pinnedChat = main && collapsed.find(t => sameGroup(t, main));
   const sidebar = (mode: "pinned" | "floating") => (
     <WorkspaceSidebar mode={mode} bots={bots} nav={nav} layout={layout} streamingBotId={controller.streamingBotId}
+      mountedReadOnlyId={currentThread?.readOnly ? currentThread.id : undefined}
+      attentionBySpace={inbox.bySpace} attentionByThread={inbox.byThread}
       onOpenSettings={openSettings}
       spaceName={round ? i18n.t("sidebar.roundtables") : activeBot?.name ?? activeBotId} roundtables={roundtables.length}
       rows={collapsed.filter(t => t !== pinnedChat)} main={pinnedChat} entry={listing}
@@ -502,7 +530,12 @@ export const App: React.FC = () => {
             /* Stage 1+：沉浸阅读 */
             <MessageList autoExpandTrace={preferences.autoExpandTrace}
               artifactScope={artifactScope} scrollRef={messageListRef}
-              key={activeThreadId}
+              key={viewKey}
+              review={showChat && !dialogOpen && currentThread && !composerProps.sendBlocked && !!connection?.ok &&
+                !currentThread.archived && currentThread.profileId === activeProfileId &&
+                (round || (currentThread.botId ?? "default") === activeBotId) ?
+                reviewActions(draft, reviewScope, updateDraft, () => setFocusVersion(v => v + 1), showToast, i18n.t)
+                : undefined}
               messages={currentMessages}
               variants={currentThread && !round && !denied && !missingSpace ? {
                 thread: currentThread, rows, onOpen: openThread,
@@ -557,7 +590,13 @@ export const App: React.FC = () => {
           {draft.reasoningEffort && !compute.hasEffortOverride && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{checkingCompute ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
           {activeWorkingDir && botsWorkspace?.isLocalGateway && !currentThread?.participantBotIds &&
             <ProjectSkillsTrustBar key={skillKey} slot={draftKey} scope={skillScope} ignored={ignoredProjects} onChanged={refreshSkills}/>}
+          {showStageZero && !checkingHealth && connection && !connection.ok && !visibleThreads.length &&
+            activeProfileId !== dismissedSetup && <OnboardingSetupCard key={activeProfileId} profileId={activeProfileId}
+              paused={settingsOpen || !!inspector || !!activeRequestId} retry={refreshHealth} notify={showToast}
+              dismiss={() => setDismissedSetup(activeProfileId)} settings={() => showSettings("nodes")}/>}
           <Composer centered={showStageZero} {...composerProps} />
+          {showStageZero && connection?.ok && !visibleThreads.length && !onboarded &&
+            <p data-onboarding-hint className="mt-3 text-center text-[11.5px] text-zinc-500 dark:text-zinc-400">{i18n.t("learn.hint")}</p>}
         </div>
       </main>
 
@@ -573,6 +612,7 @@ export const App: React.FC = () => {
           if (!result) throw Error();
           return result;
         } : undefined} />}
+      {shortcutsOpen && <ShortcutSheetModal close={() => setShortcutsOpen(false)}/>}
       {settingsOpen && <SettingsModal initialTab={settingsTab}
         preferences={preferences} onUpdatePreferences={updatePreferences}
         systemLocale={resolveUiLocale("system", systemLocale)}
@@ -583,7 +623,7 @@ export const App: React.FC = () => {
         onSelectProfile={handleSelectProfile} onRefreshHealth={() => void refreshHealth()}
         onProfilesChanged={session.profilesChanged} onOpenConfigInEditor={handleOpenConfig}
       />}
-      <CommandPalette onOpenSettings={openSettings} onCycleTheme={cycleTheme}
+      <CommandPalette onTogglePlan={canPlan ? togglePlan : undefined} onOpenSettings={openSettings} onCycleTheme={cycleTheme}
         onOpenContext={openContext} onExport={exportChat}
         onRollback={canRollback ? openRollback : undefined}
         onOpenSkills={openSkills}

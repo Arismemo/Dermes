@@ -5,9 +5,11 @@ import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
 import type { ArtifactScope } from "./ArtifactBar";
-import { MessageItem } from "./MessageItem";
+import { SelectionQuoteToolbar } from "./SelectionQuoteToolbar";
+import { MessageItem, type ReviewActions } from "./MessageItem";
 
 interface MessageListProps {
+  review?: ReviewActions & { onQuote: (text: string) => void };
   /** 指向滚动容器，页内查找用它限定范围 */
   scrollRef?: React.RefObject<HTMLDivElement | null>;
   /** 本机直连节点才有值；为空时不探测本地产物 */
@@ -29,7 +31,7 @@ interface MessageListProps {
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
-  messages, variants, autoExpandTrace, scrollRef, artifactScope,
+  messages, review, variants, autoExpandTrace, scrollRef, artifactScope,
   onDecideApproval,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
@@ -141,7 +143,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         <div className="max-w-2xl mx-auto pb-4">
           {messages.flatMap((msg, index) => [
             ...notesUntil(msg.createdAt),
-            <MessageItem autoExpandTrace={autoExpandTrace}
+            <MessageItem review={msg.role === "assistant" ? review : undefined} autoExpandTrace={autoExpandTrace}
               key={msg.id}
               message={msg} index={index} variants={msg.role === "user" ? variants : undefined}
               artifactScope={artifactScope}
@@ -159,6 +161,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         </div>
       </div>
 
+      {review && <SelectionQuoteToolbar root={containerRef} onQuote={review.onQuote}/>}
       {userScrolledUp && (
         <button
           type="button"
