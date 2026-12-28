@@ -21,6 +21,9 @@ jobs:
     name: Type check, tests and Rust checks
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      PLAYWRIGHT_VERSION: "1.58.0"
+      PYYAML_VERSION: "6.0.5"
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -59,3 +62,38 @@ jobs:
       - name: Run Rust tests
         working-directory: src-tauri
         run: cargo test
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # The Playwright version decides which Chromium it needs, so the cache key follows it.
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
+
+      - name: Install Playwright and PyYAML
+        run: python3 -m pip install "playwright==$PLAYWRIGHT_VERSION" "pyyaml==$PYYAML_VERSION"
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: python3 -m playwright install chromium
+
+      # Pinned to Playwright's Chromium, so an update of the runner's Chrome cannot change the result.
+      - name: Run the SSH and browser suites
+        env:
+          DERMES_BROWSER_CHANNEL: chromium
+          DERMES_SCREENSHOTS: ${{ runner.temp }}/dermes-browser-suites
+        run: python3 tests/run_all.py
+
+      - name: Upload screenshots and logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-suites
+          path: ${{ runner.temp }}/dermes-browser-suites
+          if-no-files-found: ignore
