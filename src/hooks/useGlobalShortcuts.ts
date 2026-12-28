@@ -2,11 +2,14 @@ import { useEffect, type RefObject } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { PendingApproval } from "../types";
 import type { ApprovalChoice } from "../lib/threads";
+import type { FindHandle } from "../components/ConversationFindBar";
 import { MENU_ACTION_EVENT, subscribeMenuActions, type MenuAction } from "./menuAction";
 
 /** 焦点在一个有内容的输入框里时，字母键是在打字，不能当成审批快捷键 */
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
+  // 查找条还空着时敲的第一个字母也是关键词
+  if (target.closest("[data-find-bar]")) return true;
   if (target.isContentEditable) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
     return target.value.length > 0;
@@ -58,14 +61,15 @@ export interface OverlayState {
 interface Args {
   overlaysRef: RefObject<OverlayState>;
   keysRef: RefObject<ShortcutActions>;
+  findRef: RefObject<FindHandle | null>;
   activeRequestIdRef: RefObject<string | null>;
   pendingApprovalRef: RefObject<PendingApproval | null>;
 }
 
-// 全局快捷键：⌘K 命令面板、⌘B 切换侧边栏、⌘N 新对话、⌘, 偏好设置、⌘⇧, 编辑配置、
+// 全局快捷键：⌘K 命令面板、⌘F 查找当前对话、⌘B 切换侧边栏、⌘N 新对话、⌘, 偏好设置、⌘⇧, 编辑配置、
 // Esc 停止生成，以及审批卡片上的 Y / S / A / N
 // 原生菜单走 dermes://menu-action；同名的 window 事件留作兜底
-export function useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, pendingApprovalRef }: Args) {
+export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeRequestIdRef, pendingApprovalRef }: Args) {
   useEffect(() => {
     const togglePalette = (mode: "compute" | "root") => {
       if (overlaysRef.current.settingsOpen || overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
@@ -85,6 +89,24 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, p
     };
     const nativeCompute = () => {
       if (!document.activeElement?.closest("[data-subagents]")) togglePalette("compute");
+    };
+    // 查找条的按键在捕获阶段处理：焦点在 @ 补全或子代理输入框里时，它们会拦下 Esc，
+    // 但查找条开着就该先关它。盖在上面的浮层仍然优先
+    const onFindKey = (e: KeyboardEvent) => {
+      const find = findRef.current;
+      if (!find || e.isComposing || e.keyCode === 229) return;
+      const o = overlaysRef.current;
+      if (o.settingsOpen || o.inspector || o.confirmCopy || o.contextOpen || o.rollbackOpen || o.paletteOpen || o.roundtableOpen) return;
+      const key = e.key.toLowerCase();
+      const command = e.metaKey && !e.ctrlKey && !e.altKey;
+      let action: (() => void) | undefined;
+      if (command && key === "f" && !e.shiftKey) action = find.open;
+      else if (find.isOpen() && command && key === "g") action = () => find.step(e.shiftKey ? -1 : 1);
+      else if (find.isOpen() && key === "escape" && !e.metaKey && !e.ctrlKey && !e.altKey) action = find.close;
+      if (!action) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat || key === "g") action();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
@@ -122,6 +144,8 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, p
       if (e.key === "Escape") {
         // 命令面板自己处理 Esc；其余的浮层从上往下，一下关一层
         if (overlaysRef.current.paletteOpen) return;
+        // 按住不放的 Esc 刚关掉一层，不能接着把生成也停了
+        if (e.repeat) return;
         if (activeRequestIdRef.current) {
           e.preventDefault();
           keysRef.current.cancel();
@@ -148,6 +172,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, p
         window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, shiftKey: shift }));
       }
     };
+    window.addEventListener("keydown", onFindKey, true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("dermes-compute", nativeCompute);
     window.addEventListener("dermes-settings", nativeSettings);
@@ -158,11 +183,12 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, p
       ? subscribeMenuActions(handler => listen<MenuAction>(MENU_ACTION_EVENT, handler), onMenuAction)
       : undefined;
     return () => {
+      window.removeEventListener("keydown", onFindKey, true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("dermes-compute", nativeCompute);
       window.removeEventListener("dermes-settings", nativeSettings);
       window.removeEventListener("dermes-config", nativeConfig);
       stopMenuActions?.();
     };
-  }, [keysRef, overlaysRef, activeRequestIdRef, pendingApprovalRef]);
+  }, [keysRef, overlaysRef, findRef, activeRequestIdRef, pendingApprovalRef]);
 }

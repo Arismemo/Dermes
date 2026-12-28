@@ -21,6 +21,8 @@ interface TitleBarProps {
   totalBotsCount?: number;
   onNewChat: () => void;
   onOpenCommandPalette: () => void;
+  /** 断连胶囊：直接打开设置里的节点页，看原因和下一步 */
+  onOpenNodeDiagnostics: () => void;
   onOpenIdentity?: () => void;
 }
 
@@ -38,6 +40,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   totalBotsCount = 0,
   onNewChat,
   onOpenCommandPalette,
+  onOpenNodeDiagnostics,
   onOpenIdentity,
 }) => {
   const { t } = useI18n();
@@ -78,7 +81,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {hasConnectionError ? (
           <button
             type="button"
-            onClick={onOpenCommandPalette}
+            onClick={onOpenNodeDiagnostics}
             title={connection?.error || t("title.disconnected")}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 transition-colors"
           >

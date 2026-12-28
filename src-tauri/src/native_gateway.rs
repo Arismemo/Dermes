@@ -45,6 +45,11 @@ pub(crate) enum ConnectError {
 }
 
 impl ConnectError {
+    /// 网关在，但不给授权或票据
+    pub(crate) fn is_denied(&self) -> bool {
+        matches!(self, Refused(DENIED))
+    }
+
     pub(crate) fn message(self) -> String {
         match self {
             Self::Absent => "未找到 Hermes CLI 或共享网关未运行",
@@ -81,7 +86,7 @@ impl GatewayRuntime {
         self.exit.closed().await;
     }
 
-    fn local_cli(&self) -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn local_cli(&self) -> Option<(PathBuf, PathBuf)> {
         #[cfg(test)]
         {
             self.mock_cli.clone()

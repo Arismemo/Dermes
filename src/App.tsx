@@ -1,4 +1,5 @@
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { ConversationFindBar, type FindHandle } from "./components/ConversationFindBar";
 import { I18nContext, translate, type TranslationKey } from "./lib/i18n";
 import {
   applyPreferencesToDom, cycleThemePreference, loadUiPreferences, resolveUiLocale,
@@ -54,6 +55,7 @@ function storedWidths() {
 
 export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [preferences, setPreferences] = useState(() => loadUiPreferences());
   const [systemLocale, setSystemLocale] = useState<string | null>();
   const locale = resolveUiLocale(preferences.language, systemLocale);
@@ -193,12 +195,14 @@ export const App: React.FC = () => {
     await invoke("open_config_in_editor").catch(err => showToast(errorText(err)));
   }, [showToast]);
 
-  const openSettings = () => {
+  const showSettings = (tab: SettingsTab) => {
     if (inspector || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
     setPaletteOpen(false);
     setSidebarPeekOpen(false);
+    setSettingsTab(tab);
     setSettingsOpen(true);
   };
+  const openSettings = () => showSettings("appearance");
 
   const openPalette = useCallback((query = "", mode: "root" | "compute" = "root") => {
     setPaletteMode(mode);
@@ -256,6 +260,8 @@ export const App: React.FC = () => {
     ? parent : undefined;
 
   const showStageZero = !audit.length && !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
+  const messageListRef = useRef<HTMLDivElement>(null);
+  const findRef = useRef<FindHandle>(null);
   const viewKey = JSON.stringify([activeProfileId, activeBotId, activeThreadId, sessionId, native, denied, missingSpace, connection?.ok]);
   const latestScope = useRef(viewKey);
   React.useLayoutEffect(() => {
@@ -333,7 +339,7 @@ export const App: React.FC = () => {
   const overlaysRef = useLatest({
     settingsOpen, inspector, confirmCopy, contextOpen, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
   });
-  useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, pendingApprovalRef });
+  useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeRequestIdRef, pendingApprovalRef });
 
   const artifactScope = useMemo(
     () => botsWorkspace?.isLocalGateway && activeProfileId ? { profileId: activeProfileId, workingDir: activeWorkingDir || undefined } : null,
@@ -407,8 +413,11 @@ export const App: React.FC = () => {
           totalBotsCount={bots.length}
           onNewChat={handleNewChat}
           onOpenCommandPalette={() => openPalette()}
+          onOpenNodeDiagnostics={() => showSettings("nodes")}
           onOpenIdentity={openIdentity}
         />
+        <ConversationFindBar handleRef={findRef} listRef={messageListRef}
+          available={showChat && !readError && !!currentMessages.length} />
 
         {/* 整个应用只有这一个输入框实例。空状态、读取中和对话状态之间切换时它不卸载，
             正在写的草稿和贴了一半的附件都不会丢 */}
@@ -468,7 +477,7 @@ export const App: React.FC = () => {
           ) : (
             /* Stage 1+：沉浸阅读 */
             <MessageList autoExpandTrace={preferences.autoExpandTrace}
-              artifactScope={artifactScope}
+              artifactScope={artifactScope} scrollRef={messageListRef}
               key={activeThreadId}
               messages={currentMessages}
               childScope={native ? childTarget : null}
@@ -534,7 +543,7 @@ export const App: React.FC = () => {
           if (!result) throw Error();
           return result;
         } : undefined} />}
-      {settingsOpen && <SettingsModal
+      {settingsOpen && <SettingsModal initialTab={settingsTab}
         preferences={preferences} onUpdatePreferences={updatePreferences}
         systemLocale={resolveUiLocale("system", systemLocale)}
         onClose={() => setSettingsOpen(false)}

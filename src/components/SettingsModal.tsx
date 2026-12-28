@@ -3,9 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, ExternalLink, FolderOpen, Monitor, Moon, Pencil, Plus, RefreshCw, Sun, Trash2, X } from "lucide-react";
 import type { BootstrapState, ConnectionStatus, ProfilePublic } from "../types";
 import { useI18n, type TranslationKey } from "../lib/i18n";
+import { NodeDiagnosisCard } from "./NodeDiagnosisCard";
 import type { LanguagePreference, UiPreferences, ResolvedLocale } from "../lib/preferences";
 
+export type SettingsTab = typeof tabs[number];
+
 interface Props {
+  initialTab?: SettingsTab;
   onClose: () => void;
   preferences: UiPreferences;
   systemLocale: ResolvedLocale;
@@ -27,7 +31,7 @@ const languages = { "zh-CN": "简体中文", en: "English", ja: "日本語" };
 const shortcuts: [string, TranslationKey][] = [
   ["⌘K", "shortcut.commands"], ["⌘M", "shortcut.compute"],
   ["⌘I", "shortcut.inspector"], ["⌘B", "shortcut.sidebar"],
-  ["⌘N", "shortcut.new"], ["⌘⇧N", "palette.defaultChat"],
+  ["⌘F", "shortcut.find"], ["⌘N", "shortcut.new"], ["⌘⇧N", "palette.defaultChat"],
   ["⌘1–9", "shortcut.switch"], ["⌘⇧E", "shortcut.export"],
   ["⌘,", "app.settings"], ["⌘⇧,", "shortcut.config"],
 ];
@@ -93,12 +97,12 @@ function NodeForm({ profile, busy, submit, cancel }: {
   </form>;
 }
 
-export function SettingsModal({ onClose, preferences: prefs, systemLocale, onUpdatePreferences: update,
+export function SettingsModal({ initialTab = "appearance", onClose, preferences: prefs, systemLocale, onUpdatePreferences: update,
   profiles, activeProfileId, connection, checkingHealth, isStreaming, isLocalGateway, onSelectProfile,
   onRefreshHealth, onProfilesChanged, onOpenConfigInEditor }: Props) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState<typeof tabs[number]>("appearance");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   // undefined shows the list, null opens a blank form, otherwise freeze the public edit snapshot.
   const [editing, setEditing] = useState<ProfilePublic | null>();
   const [confirm, setConfirm] = useState<string>();
@@ -213,6 +217,9 @@ export function SettingsModal({ onClose, preferences: prefs, systemLocale, onUpd
             </div>
           </section>
         </>}
+        {/* 正在编辑别的节点时不显示，免得把当前节点的问题看成它的 */}
+        {tab === "nodes" && connection && !connection.ok && (editing === undefined || editing?.id === activeProfileId) &&
+          <NodeDiagnosisCard key={activeProfileId} profileId={activeProfileId} connection={connection} checking={checkingHealth}/>}
         {tab === "nodes" && (editing !== undefined
           ? <NodeForm profile={editing} busy={busy} cancel={reset} submit={(input,id) => void mutate(id,input)}/>
           : <>

@@ -75,6 +75,12 @@ impl TunnelManager {
         self.current_profile_id = None;
     }
 
+    /// 该节点的转发进程是否还活着。只查看，不会拉起。
+    pub(crate) fn is_running(&mut self, profile_id: &str) -> bool {
+        self.current_profile_id.as_deref() == Some(profile_id)
+            && matches!(self.child.as_mut().map(Child::try_wait), Some(Ok(None)))
+    }
+
     /// 活跃流及其控制请求共享租约，避免另一节点在同一转发端口接收旧轮次的请求。
     pub async fn acquire(
         &mut self,
@@ -123,10 +129,8 @@ impl TunnelManager {
         };
 
         // 同一节点的隧道进程还活着就不重复拉起
-        if self.current_profile_id.as_deref() == Some(profile_id) {
-            if let Some(Ok(None)) = self.child.as_mut().map(Child::try_wait) {
-                return Ok(());
-            }
+        if self.is_running(profile_id) {
+            return Ok(());
         }
 
         self.stop().await;
