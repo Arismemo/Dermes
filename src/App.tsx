@@ -37,6 +37,7 @@ import { RoundtableModal } from "./components/RoundtableModal";
 import { errorText, useLatest } from "./hooks/shared";
 import { useBackgroundNotices } from "./hooks/useBackgroundNotices";
 import { useCheckpointRollback } from "./hooks/useCheckpointRollback";
+import { useDeepLinks } from "./hooks/useDeepLinks";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useNoticeJump } from "./hooks/useNoticeJump";
 import { useRoundtableRunner } from "./hooks/useRoundtableRunner";
@@ -346,6 +347,11 @@ export const App: React.FC = () => {
   });
   useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeRequestIdRef, pendingApprovalRef });
 
+  useDeepLinks({
+    nav, navRef, navigate, session, stream, ready: !!activeProfile, dialogOpen, settingsOpen, updateDraft, openSettings,
+    openInstall: installTarget => openSkills({ installTarget }), focusComposer: () => setFocusVersion(v => v + 1),
+    showToast, t: i18n.t,
+  });
   const offer = useNoticeJump({
     notices, session, storage, nav, navRef, navigate, profiles, showChat, dialogOpen,
     onGone: () => showToast(i18n.t("notice.gone")),
