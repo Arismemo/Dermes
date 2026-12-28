@@ -54,6 +54,25 @@ test("untrusted HTML, code fences, private keys and data URLs cannot escape into
   assert.match(md,/before.*after.*last/s);
 });
 
+test("an addition inside a redacted field cannot split the following paragraph", () => {
+  const md = serializeThreadToMarkdown({ title: "test", messages: [{
+    role: "assistant", status: "done", content: "Authorization: PRIVATE\nNext paragraph",
+    additions: [{ text: "update", status: "accepted", anchor: makeAnchor("Authorization") }],
+  }] });
+  assert.match(md, /\[已隐藏敏感内容\].*update.*Next paragraph/s);
+  assert.doesNotMatch(md, /PRIVATE/);
+});
+
+test("a note inside a PEM header stays before text following the closing marker", () => {
+  const md = serializeThreadToMarkdown({ title: "test", messages: [{
+    role: "assistant", status: "done",
+    content: "Intro -----BEGIN PRIVATE KEY-----\nPRIVATE\n-----END PRIVATE KEY-----after",
+    additions: [{ text: "update", status: "accepted", anchor: makeAnchor("Intro -----BEGIN") }],
+  }] });
+  assert.match(md, /Intro \[已隐藏私钥\].*update.*after/s);
+  assert.doesNotMatch(md, /PRIVATE/);
+});
+
 test("an inline note cannot split a PEM into unfiltered fragments", () => {
   const prefix = "-----BEGIN PRIVATE KEY-----\nPRIVATE";
   const md = serializeThreadToMarkdown({ title: "safe", messages: [{role: "assistant",status: "done",

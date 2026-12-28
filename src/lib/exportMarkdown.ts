@@ -9,10 +9,24 @@ function visible(text: string) {
 }
 
 const secret = /(?:authorization|cookie|passwd|password|api[_-]?key|secret|access[_-]?key|token|private[_-]?key|missed_steer|output_tail|tool_trace|live_transcript)["'\s]*[:=]|bearer\s+|sk-[\w-]{6,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|:\/\/[^/\s]+:[^/\s]+@|steer\s+did\s+not\s+land|data:[^\s,]*;base64,/i;
+function cleanAt(text: string, offset = 0) {
+  // Map a UTF-16 boundary through each pass. Inside a replacement, follow its label.
+  function replace(pattern: RegExp, replacement: string, sensitiveOnly = false) {
+    const original = offset;
+    text = text.replace(pattern, (match, start: number) => {
+      if (sensitiveOnly && !secret.test(match)) return match;
+      if (start < original) offset += replacement.length - Math.min(match.length, original - start);
+      return replacement;
+    });
+  }
+  replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, "[已隐藏私钥]");
+  replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "");
+  replace(/[^\n]+/g, "[已隐藏敏感内容]", true);
+  return { text, offset };
+}
+
 function clean(text: string) {
-  return visible(text).replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/gi, "[已隐藏私钥]")
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "")
-    .split("\n").map(line => secret.test(line) ? "[已隐藏敏感内容]" : line).join("\n");
+  return cleanAt(visible(text)).text;
 }
 
 export function archiveTitle(text: string) {
@@ -70,7 +84,7 @@ export function serializeThreadToMarkdown(thread: ChatThread, exportedAt = new D
         summary.push(note);
         continue;
       }
-      const offset = raw === content ? note.anchor.offset : clean(raw.slice(0, note.anchor.offset)).length;
+      const offset = raw === content ? note.anchor.offset : cleanAt(raw, note.anchor.offset).offset;
       out.push(body(content.slice(cursor, offset)));
       append(note);
       previous = note.anchor.offset;
