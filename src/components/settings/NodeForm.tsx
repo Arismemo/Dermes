@@ -1,11 +1,18 @@
 import { useState, type FormEvent } from "react";
 import type { ProfilePublic } from "../../types";
 import { useI18n } from "../../lib/i18n";
-import { field, icon, note, primary } from "./styles";
+import { field, icon, note, primary, segment } from "./styles";
 
 /** 节点行里的状态徽标 */
-export function NodeBadges(_: { profile: ProfilePublic }) {
-  return null;
+export function NodeBadges({ profile }: { profile: ProfilePublic }) {
+  const { t } = useI18n();
+  if (!profile.keychain) return null;
+  const { status } = profile.keychain;
+  const problem = status === "denied" || status === "missing";
+  return <span data-keychain-badge={status}
+    className={"shrink-0 text-[10px] " + (problem ? "text-amber-600 dark:text-amber-400" : "text-zinc-500 dark:text-zinc-400")}>
+    {t(problem ? `keychain.badge.${status}` : "keychain.badge")}
+  </span>;
 }
 
 export function NodeForm({ profile, busy, submit, cancel }: {
@@ -17,6 +24,9 @@ export function NodeForm({ profile, busy, submit, cancel }: {
   const { t } = useI18n();
   const [clearKey, setClearKey] = useState(false);
   const [clearSsh, setClearSsh] = useState(false);
+  const saved = profile?.keychain;
+  const savedStore = saved ? "keychain" : "file";
+  const [store, setStore] = useState<"file" | "keychain">(savedStore);
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -29,6 +39,8 @@ export function NodeForm({ profile, busy, submit, cancel }: {
       transport: text("transport") === "auto" ? null : text("transport"),
       apiKey: text("apiKey") || null, clearApiKey: clearKey,
       sshTunnel: text("sshTunnel") || null, clearSshTunnel: clearSsh,
+      // 没动过就不传，免得把别处刚改的存放位置又改回来
+      credentialStore: store === savedStore ? null : store,
     }, id);
   }
   return <form onSubmit={save} autoComplete="off" className="space-y-3">
@@ -57,6 +69,21 @@ export function NodeForm({ profile, busy, submit, cancel }: {
         key={String(clearSsh)} disabled={clearSsh} placeholder={profile?.hasSshTunnel ? t("settings.nodes.sshKeep") : "ssh -N -L 18642:127.0.0.1:8642 user@remote-host"}/></label>
     </div>
     <p className={note}>{t("settings.nodes.credentials")}</p>
+    <fieldset disabled={busy} className="space-y-1.5">
+      <legend className="mb-1">{t("keychain.label")}</legend>
+      <div className="flex gap-2">{(["file","keychain"] as const).map(option =>
+        <button key={option} type="button" data-credential-option={option} className={segment}
+          aria-pressed={store === option} onClick={() => setStore(option)}>{t(`keychain.${option}`)}</button>)}</div>
+      <p className={note}>{t(store === "file" ? "keychain.fileNote" : "keychain.keychainNote")}</p>
+      {profile && store !== savedStore && <p className={note}>{t(store === "keychain" ? "keychain.moveIn" : "keychain.moveOut")}</p>}
+      {saved && store === "keychain" && <div className="space-y-1.5 text-[11px] leading-relaxed text-amber-600 dark:text-amber-400">
+        {saved.status === "denied" && <p role="status">{t("keychain.denied")}{" "}
+          <button type="submit" className="underline font-medium">{t("keychain.retry")}</button></p>}
+        {saved.status === "missing" && !profile.hasApiKey && <p role="status">{t("keychain.missing")}</p>}
+        {saved.missingBots.length > 0 && <p role="status">{t("keychain.missingBots", { bots: saved.missingBots.join(", ") })}</p>}
+        {saved.plaintextInFile && <p role="status">{t("keychain.plaintext")}</p>}
+      </div>}
+    </fieldset>
     <div className="flex justify-end gap-2">
       <button type="button" disabled={busy} className={icon} onClick={cancel}>{t("settings.nodes.cancel")}</button>
       <button type="submit" disabled={busy} className={primary}>{t("settings.nodes.save")}</button>
