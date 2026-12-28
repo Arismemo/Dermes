@@ -10,12 +10,12 @@ export interface MenuAction {
 type Unlisten = () => unknown;
 
 /**
- * 订阅菜单事件，返回退订函数。订阅失败就当没有这个通道，window 事件照常可用。
+ * 订阅一个原生事件，返回退订函数。订阅失败就当没有这个通道，window 事件照常可用。
  * 登记完成之前就退订的话，等它登记好马上撤掉，期间到达的事件也不处理
  */
-export function subscribeMenuActions(
-  listen: (handler: (event: { payload: MenuAction }) => void) => Promise<Unlisten>,
-  route: (action: MenuAction) => void
+export function subscribeNativeEvent<T>(
+  listen: (handler: (event: { payload: T }) => void) => Promise<Unlisten>,
+  route: (payload: T) => void
 ): () => void {
   let live = true;
   let unlisten: Unlisten | undefined;
@@ -36,3 +36,5 @@ export function subscribeMenuActions(
     unlisten = undefined;
   };
 }
+
+export const subscribeMenuActions = subscribeNativeEvent<MenuAction>;

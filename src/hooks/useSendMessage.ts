@@ -294,6 +294,7 @@ export function useSendMessage({
 
       const stream = streamTurn({
         requestId: newRequestId(),
+        submittedAt: now,
         threadId: targetThreadId,
         assistantMessage,
         prompt, workspaceContext, sshRefs,
