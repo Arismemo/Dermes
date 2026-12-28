@@ -70,7 +70,20 @@ export function serializeThreadToMarkdown(thread: ChatThread, exportedAt = new D
         summary.push(note);
         continue;
       }
-      const offset = raw === content ? note.anchor.offset : clean(raw.slice(0, note.anchor.offset)).length;
+      let offset = note.anchor.offset;
+      if (raw !== content) {
+        const prefix = clean(raw.slice(0, offset));
+        if (content.startsWith(prefix)) {
+          offset = prefix.length;
+        } else {
+          // A partial field or PEM header may only be redacted in the full reply.
+          // Keep the note after the replacement on the first differing line.
+          let start = 0;
+          while (start < prefix.length && prefix[start] === content[start]) start++;
+          const end = content.indexOf("\n", start);
+          offset = end < 0 ? content.length : end;
+        }
+      }
       out.push(body(content.slice(cursor, offset)));
       append(note);
       previous = note.anchor.offset;
