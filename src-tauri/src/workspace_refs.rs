@@ -66,10 +66,14 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 fn protected(component: &str) -> bool {
+    IGNORED_DIRS.contains(&component.trim().to_lowercase().as_str()) || is_secret_name(component)
+}
+
+/// 单看名字就知道是凭据。不含 `build`、`.hermes` 这类只是不参与引用的目录。
+pub(crate) fn is_secret_name(component: &str) -> bool {
     let name = component.trim().to_lowercase();
     let name = name.as_str();
-    IGNORED_DIRS.contains(&name)
-        || SECRET_NAMES.contains(&name)
+    SECRET_NAMES.contains(&name)
         || (name.starts_with(".env.")
             && !matches!(name, ".env.example" | ".env.sample" | ".env.template"))
         || matches!(
