@@ -9,6 +9,7 @@ import { resolveEffectiveCompute } from "../lib/computeLens";
 import type { ComposerDraft } from "../lib/drafts";
 import { sessionKeyOf } from "../lib/threads";
 import type { WorkspaceNavState, WorkspaceNavAction } from "../lib/workspaceNav";
+import type { NotifyBackground } from "./useBackgroundNotices";
 import type { SessionDirectories } from "./useSessionDirectories";
 import type { StreamController, StreamState } from "./useStreamController";
 import type { ThreadStorage } from "./useThreadStorage";
@@ -35,11 +36,12 @@ interface Args {
   activeProfile: ProfilePublic | undefined;
   activeModelOverride: ModelOption | null;
   showToast: (text: string, path?: string) => void;
+  notify: NotifyBackground;
 }
 
 /** 多专家圆桌：发起、串行接力、点名、静默跳过和全场中止 */
 export function useRoundtableRunner({
-  stream, storage, session, controller, navRef, navigate, draft, activeProfile, activeModelOverride, showToast,
+  stream, storage, session, controller, navRef, navigate, draft, activeProfile, activeModelOverride, showToast, notify,
 }: Args) {
   const { activeRequestIdRef, sendPendingRef, roundtableRef } = stream;
   const { setThreads } = storage;
@@ -140,6 +142,8 @@ export function useRoundtableRunner({
     // 已经请了几位发言，也用来给这一场的消息和请求编号
     let turn = 0;
     let lastRequestId: string | null = null;
+    // 出错和用户叫停都会让 roundtable.cancelled 变真，只有出错才要提醒
+    let failed = false;
     // 正在发言的这一位的占位气泡
     let bubble: { botId: string; messageId: string } | null = null;
 
@@ -213,6 +217,7 @@ export function useRoundtableRunner({
       const outcome = await streamTurn(
         {
           requestId,
+          submittedAt: input.now,
           threadId,
           assistantMessage: speakerMessage,
           prompt: promptFor(botId),
@@ -238,6 +243,7 @@ export function useRoundtableRunner({
       if (outcome.error !== null) {
         // 这一位没答出来，讨论接不下去：后面的人不再发言。出错的那条发言留在对话里
         roundtable.cancelled = true;
+        failed = true;
         return null;
       }
       roundtable.transcript.push({
@@ -272,6 +278,10 @@ export function useRoundtableRunner({
       // 按 Esc 的时候已经放开过了。用户要是已经开了别的对话并发了消息，那一轮还在跑，不能动它
       const current = activeRequestIdRef.current;
       if (current === null || current === lastRequestId) releaseStream();
+    }
+    if (failed || reason !== "cancelled") {
+      notify({ kind: failed ? "failed" : "finished", botId: null, elapsedMs: Date.now() - input.now },
+        { profileId: activeProfileId, spaceId: "roundtables", threadId });
     }
     if (reason === "turn_cap") {
       showToast("这场圆桌到了发言上限，先讨论到这里");

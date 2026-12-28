@@ -6,8 +6,9 @@ import { apiFailure, failureNotice, type ApiFailureKind } from "../lib/apiErrors
 import type { ComposerDraft } from "../lib/drafts";
 import { mergeChild, type ChildScope } from "../lib/subagents";
 import { settleTurn, withRequestedApproval, type ApprovalChoice, type HistoryTurn } from "../lib/threads";
-import { botForSpace, draftSlotKeyOf, type WorkspaceNavState } from "../lib/workspaceNav";
+import { botForSpace, draftSlotKeyOf, spaceForBot, type WorkspaceNavState } from "../lib/workspaceNav";
 import { errorText } from "./shared";
+import type { NotifyBackground } from "./useBackgroundNotices";
 import type { SessionDirectories } from "./useSessionDirectories";
 import type { ThreadStorage } from "./useThreadStorage";
 
@@ -16,6 +17,8 @@ export interface TurnRequest {
   workspaceContext?: string;
   sshRefs?: { target: string; filePaths: string[]; includeGitDiff: boolean };
   requestId: string;
+  /** 用户按下发送的时刻，包括发送前的准备。后台通知按它算耗时 */
+  submittedAt: number;
   threadId: string;
   /** 已经追加进对话的占位回答，事件到达后往它上面写 */
   assistantMessage: ChatMessage;
@@ -89,11 +92,12 @@ interface Args {
   updateDraft: (change: (current: ComposerDraft) => ComposerDraft) => void;
   showToast: (text: string, path?: string) => void;
   onSkillsChanged: () => void;
+  notify: NotifyBackground;
 }
 
 /** 单轮流式回答：发起、逐帧合并增量、停止、插话、审批，以及结果未知时的解锁 */
 export function useStreamController({
-  stream, storage, session, navRef, draftKey, updateDraft, showToast, onSkillsChanged,
+  stream, storage, session, navRef, draftKey, updateDraft, showToast, onSkillsChanged, notify,
 }: Args) {
   const {
     setActiveRequestId, setStreamingBotId, setAdmitted, streamingRef, streamJustEndedRef,
@@ -314,6 +318,16 @@ export function useStreamController({
       }
     };
 
+    const noticeTarget = {
+      profileId: activeProfileId, threadId,
+      spaceId: options.speaker ? "roundtables" : spaceForBot(request.botId),
+    };
+    // 圆桌由发起方在散场时提醒一次，各位成员说完不单独提醒
+    const notifyEnd = (kind: "finished" | "failed") => {
+      if (options.speaker) return;
+      notify({ kind, botId: request.botId ?? "default", elapsedMs: Date.now() - request.submittedAt }, noticeTarget);
+    };
+
     // 这一轮到此为止。completed、error 和取消只会生效一次
     let settled = false;
     const finish = () => {
@@ -350,6 +364,7 @@ export function useStreamController({
         }))
       );
       options.onFailure?.(errorMessage, kind);
+      notifyEnd("failed");
     };
 
     const onEvent = new Channel<StreamEvent>();
@@ -498,6 +513,10 @@ export function useStreamController({
         }
         case "approval_requested": {
           flushPendingDeltas();
+          notify({
+            kind: "approval", botId: request.botId ?? "default", toolName: ev.toolName,
+            key: JSON.stringify([requestId, ev.runId, ev.approvalId]),
+          }, noticeTarget);
           setThreads((prev) =>
             patchMessage(prev, (message) =>
               withRequestedApproval(message, {
@@ -551,6 +570,7 @@ export function useStreamController({
         }
         case "completed": {
           if (!finish()) return;
+          if (!ev.cancelled) notifyEnd(ev.incomplete ? "failed" : "finished");
           if (mayChangeSkills && navRef.current.activeProfileId === activeProfileId &&
               (botForSpace(navRef.current.activeSpaceId) ?? "default") === (request.botId ?? "default")) onSkillsChanged();
           setThreads((prev) =>

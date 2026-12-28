@@ -32,10 +32,13 @@ import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
 import { Composer, type ComposerProps } from "./components/Composer";
 import { CommandPalette } from "./components/CommandPalette";
+import { NoticeJump } from "./components/NoticeJump";
 import { RoundtableModal } from "./components/RoundtableModal";
 import { errorText, useLatest } from "./hooks/shared";
+import { useBackgroundNotices } from "./hooks/useBackgroundNotices";
 import { useCheckpointRollback } from "./hooks/useCheckpointRollback";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { useNoticeJump } from "./hooks/useNoticeJump";
 import { useRoundtableRunner } from "./hooks/useRoundtableRunner";
 import { useSendMessage } from "./hooks/useSendMessage";
 import { useSessionCompute } from "./hooks/useSessionCompute";
@@ -111,6 +114,8 @@ export const App: React.FC = () => {
     toastTimerRef.current = window.setTimeout(() => setToast(null), path ? 6500 : TOAST_MS);
   }, []);
   const clearToast = useCallback(() => setToast(null), []);
+
+  const notices = useBackgroundNotices(preferences.notifications, i18n.t);
 
   // 先建好各领域都要读的状态，再依次装配：存储 → 目录 → 算力 → 流式 → 圆桌 → 发送
   const stream = useStreamState();
@@ -237,24 +242,24 @@ export const App: React.FC = () => {
   const { compute, computeScope, checkingCompute, applyCompute, changeEffort } = sessionCompute;
   const controller = useStreamController({
     stream, storage, session, navRef, draftKey, updateDraft, showToast,
-    onSkillsChanged: () => setSkillRevision(v => v + 1),
+    onSkillsChanged: () => setSkillRevision(v => v + 1), notify: notices.notify,
   });
   const { activeRequestId, activeRequestIdRef, streamingThreadIdRef, pendingApprovalRef, handleDecideApproval } = controller;
   const roundtable = useRoundtableRunner({
     stream, storage, session, controller, navRef, navigate, draft, activeProfile,
-    activeModelOverride: sessionCompute.activeModelOverride, showToast,
+    activeModelOverride: sessionCompute.activeModelOverride, showToast, notify: notices.notify,
   });
   const { roundtableOpen, setRoundtableOpen, openRoundtable } = roundtable;
   const { auditKey, audit, target, canRollback, openRollback, restoreCheckpoint } = useCheckpointRollback({
     stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
   });
 
+  const dialogOpen = settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || roundtableOpen || !!confirmCopy;
   const sessionId = currentThread?.remoteSessionId;
   const parent = controller.childScope.current;
   const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
     parent.profileId === activeProfileId && liveThread?.id === activeThreadId && liveMessage?.runId === parent.runId &&
-    currentThread?.profileId === parent.profileId && showChat && !reading && !denied && !missingSpace &&
-    !settingsOpen && !contextOpen && !rollbackOpen && !paletteOpen && !inspector && !roundtableOpen && !confirmCopy &&
+    currentThread?.profileId === parent.profileId && showChat && !reading && !denied && !missingSpace && !dialogOpen &&
     (round ? liveMessage.authorBotId === parent.botId :
       parent.botId === activeBotId && sessionId === parent.sessionId && !currentThread.readOnly)
     ? parent : undefined;
@@ -341,6 +346,11 @@ export const App: React.FC = () => {
   });
   useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeRequestIdRef, pendingApprovalRef });
 
+  const offer = useNoticeJump({
+    notices, session, storage, nav, navRef, navigate, profiles, showChat, dialogOpen,
+    onGone: () => showToast(i18n.t("notice.gone")),
+  });
+
   const artifactScope = useMemo(
     () => botsWorkspace?.isLocalGateway && activeProfileId ? { profileId: activeProfileId, workingDir: activeWorkingDir || undefined } : null,
     [botsWorkspace?.isLocalGateway, activeProfileId, activeWorkingDir]);
@@ -349,7 +359,7 @@ export const App: React.FC = () => {
     focusVersion, onOpenSkills: openSkills,
     onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
     onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode,
-    visible: showChat && !settingsOpen && !contextOpen && !rollbackOpen && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
+    visible: showChat && !dialogOpen,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
     sendBlocked: session.switchingProfileRef.current || missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
@@ -615,6 +625,7 @@ export const App: React.FC = () => {
         onStartRoundtable={roundtable.handleStartRoundtable}
       />
 
+      {offer && <NoticeJump node={offer.node} belowToast={!!toast} onJump={offer.jump} onDismiss={offer.dismiss} />}
       {/* 轻提示：插话送达、分支派生、请求没送达之类的一句话 */}
       {toast && (
         <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-32px)] px-3.5 py-1.5 rounded-full bg-zinc-900/90 dark:bg-zinc-100/95 text-white dark:text-zinc-900 text-xs text-center leading-relaxed shadow-lg select-none pointer-events-none">
