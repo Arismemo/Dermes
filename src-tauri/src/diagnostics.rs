@@ -85,7 +85,12 @@ async fn diagnose(state: &AppState, profile: &ProfileConfig) -> NodeDiagnosticKi
     if ssh.is_some() && !state.tunnel.lock().await.is_running(&profile.id) {
         return SshTunnelFailed;
     }
+    // 密钥在钥匙串里却拿不到：说"密钥不对"会误导，直接显示连接错误里的原因
+    if profile.credential_error().is_some() {
+        return Unknown;
+    }
     match hermes::probe_node(&state.http_client, profile).await {
+        Err((NodeFailure::AuthRejected, _)) if profile.lacks_primary_key() => Unknown,
         Err((NodeFailure::AuthRejected, _)) if profile.api_key.trim() == PLACEHOLDER_KEY => {
             PlaceholderApiKey
         }
@@ -174,6 +179,7 @@ mod tests {
                 reasoning_effort: None,
                 reasoning_models: vec![],
                 bot_keys: Default::default(),
+                credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                 model: "mock".into(),
                 ssh_tunnel: None,
                 transport: None,
@@ -233,6 +239,18 @@ mod tests {
             assert_eq!(f.kind(None).await, PlaceholderApiKey);
             f.profile.api_key.clear();
             assert_eq!(f.kind(Some("api")).await, AuthRejected);
+        }
+    }
+
+    #[tokio::test]
+    async fn keychain_problems_are_not_reported_as_a_wrong_key() {
+        use crate::config::CredentialIssue;
+        for issue in [CredentialIssue::Denied("没有授权".into()), CredentialIssue::Missing { primary: true, bots: vec![] }] {
+            let mut f = Fixture::new();
+            f.api(200, 401).await;
+            f.profile.api_key.clear();
+            f.profile.credential_state.issue = issue;
+            assert_eq!(f.kind(Some("api")).await, Unknown);
         }
     }
 

@@ -979,6 +979,7 @@ JSON"#
                 api_key: String::new(),
                 provider: None, reasoning_effort: None, reasoning_models: vec![],
                 bot_keys: Default::default(),
+                credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                 model: "mock".into(),
                 ssh_tunnel: None,
                 transport: Some("gateway".into()),

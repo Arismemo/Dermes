@@ -172,6 +172,10 @@ impl TransportRouter<'_> {
                 .map_err(ConnectError::message),
             ResolvedEngine::Api => {
                 let profile = bots::scoped_profile_for_bot(p, Some(bot))?;
+                // 网关连接不用密钥，只有走 HTTP 才需要。明知拿不到就不发一个注定被拒的请求
+                if let Some(error) = profile.credential_error() {
+                    return Err(error);
+                }
                 let lease = self.0.tunnel.lock().await.acquire(p).await?;
                 Ok(BackendTransport::Api(ApiServerTransport {
                     client: self.0.http_client.clone(),
@@ -244,7 +248,12 @@ impl TransportRouter<'_> {
                 }
             }
             Ok(BackendTransport::Api(api)) => {
-                let status = hermes::check_node_health(&api.client, &api.profile).await;
+                let mut status = hermes::check_node_health(&api.client, &api.profile).await;
+                if profile.lacks_primary_key() {
+                    if let Some(error) = &mut status.error {
+                        error.push_str("。本机钥匙串里没有该节点的密钥，请编辑节点并填写");
+                    }
+                }
                 // 旧探活晚到也只能写回它自己的握手快照。
                 if status.ok {
                     let _ = api.capabilities.set(status.capabilities.clone());
@@ -603,6 +612,7 @@ mod tests {
             api_key: "node-test".into(),
             provider: None, reasoning_effort: None, reasoning_models: vec![],
             bot_keys: [("coder".into(), "bot-test".into())].into(),
+            credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: "test".into(),
             ssh_tunnel: None,
             transport: Some(mode.into()),
@@ -796,6 +806,30 @@ mod tests {
         assert!(
             matches!(crate::workspace_backend(&app,"one",Some("coder"),"api",None).await, Err(e) if e.contains("远端"))
         );
+    }
+
+    #[tokio::test]
+    async fn unreadable_keychain_key_is_explained_and_missing_key_is_hinted() {
+        use crate::config::CredentialIssue;
+        let state = state();
+        let router = TransportRouter(&state);
+        let (mut p, log) = mock("api").await;
+        p.api_key.clear();
+        p.credential_store = Some("keychain".into());
+        p.credential_state.issue = CredentialIssue::Denied("没有授权".into());
+        let status = serde_json::to_value(router.health(&p).await).unwrap();
+        assert_eq!((&status["ok"], &status["error"]), (&json!(false), &json!("没有授权")));
+        assert!(router.backend(&p, None).await.is_err());
+        assert!(log.lock().await.is_empty(), "没有密钥就不该发请求");
+        // 分身自己的密钥读到了，不受节点密钥影响
+        assert!(router.backend(&p, Some("coder")).await.is_ok());
+
+        // 服务端可能不要密钥，所以没有条目时照常请求，失败了才提示
+        p.credential_state.issue = CredentialIssue::Missing { primary: true, bots: vec![] };
+        assert_eq!(serde_json::to_value(router.health(&p).await).unwrap()["ok"], true);
+        p.base_url = format!("http://127.0.0.1:{}", crate::test_support::unique_port());
+        let status = serde_json::to_value(router.health(&p).await).unwrap();
+        assert!(status["error"].as_str().unwrap().contains("钥匙串里没有该节点的密钥"), "{status}");
     }
 
     #[tokio::test]

@@ -9,6 +9,13 @@ export interface ProfilePublic {
   hasApiKey?: boolean;
   transportMode?: "auto" | "gateway" | "api" | "runs" | "responses";
   workspaceSshTarget?: string;
+  /** 只在密钥存放于 macOS 钥匙串时出现 */
+  keychain?: {
+    /** unread：不是当前节点，本次运行还没有读过 */
+    status: "ready" | "unread" | "denied" | "missing";
+    missingBots: string[];
+    plaintextInFile: boolean;
+  };
 }
 
 export interface BootstrapState {

@@ -1,6 +1,54 @@
 /** 由 i18n.ts 并入总字典。en 与 ja 必须覆盖 zh 的每个键 */
-const zh = {} as const;
+const zh = {
+  "keychain.label": "凭据存储方式",
+  "keychain.file": "配置文件 (0600)",
+  "keychain.keychain": "macOS 钥匙串",
+  "keychain.fileNote": "密钥保存在 config.toml，只有你的账户可以读取。不会访问系统钥匙串。",
+  "keychain.keychainNote": "节点密钥和分身密钥存进登录钥匙串，config.toml 里不再有密钥，适合放进 dotfiles。SSH 隧道命令仍留在 config.toml，分享前请确认其中没有敏感内容。更新 Dermes 后，系统可能再次询问是否允许访问。",
+  "keychain.moveIn": "保存后移入钥匙串。如果 config.toml 曾经提交到仓库，旧密钥还在历史记录里，请更换密钥。",
+  "keychain.moveOut": "保存后密钥写回 config.toml，并从钥匙串删除。",
+  "keychain.badge": "钥匙串",
+  "keychain.badge.denied": "钥匙串未授权",
+  "keychain.badge.missing": "钥匙串缺少密钥",
+  "keychain.denied": "没能从钥匙串读取密钥，访问可能被拒绝或取消了。点击“重新读取”，并在系统询问时选择允许。",
+  "keychain.retry": "重新读取",
+  "keychain.missing": "这台 Mac 的钥匙串里没有该节点的密钥。请在上方填写 API 密钥；节点不需要密钥时可以忽略。",
+  "keychain.missingBots": "这台 Mac 的钥匙串里缺少这些分身的密钥：{bots}。请写进 config.toml 的 [profiles.bot_keys]，再保存一次该节点。",
+  "keychain.plaintext": "config.toml 里有该节点的明文密钥，目前以它为准。保存节点会把它移入钥匙串。",
+} as const;
 type Strings = Record<keyof typeof zh, string>;
-const en: Strings = {};
-const ja: Strings = {};
+const en: Strings = {
+  "keychain.label": "Credential Storage",
+  "keychain.file": "Config file (0600)",
+  "keychain.keychain": "macOS Keychain",
+  "keychain.fileNote": "Keys are stored in config.toml, readable only by your account. The system Keychain is never accessed.",
+  "keychain.keychainNote": "The node key and agent keys go into your login Keychain and config.toml no longer contains them, so it suits dotfiles. The SSH tunnel command stays in config.toml: check it for anything sensitive before sharing the file. macOS may ask for access again after Dermes is updated.",
+  "keychain.moveIn": "Saving moves the keys into the Keychain. If config.toml was ever committed to a repository, the old keys are still in its history, so replace them.",
+  "keychain.moveOut": "Saving writes the keys back to config.toml and deletes them from the Keychain.",
+  "keychain.badge": "Keychain",
+  "keychain.badge.denied": "Keychain access denied",
+  "keychain.badge.missing": "Key not in Keychain",
+  "keychain.denied": "The keys could not be read from the Keychain. Access may have been denied or cancelled. Click “Read Again” and allow access when macOS asks.",
+  "keychain.retry": "Read Again",
+  "keychain.missing": "This Mac's Keychain has no key for this node. Enter the API key above, or ignore this if the node needs none.",
+  "keychain.missingBots": "This Mac's Keychain has no key for these agents: {bots}. Add them to [profiles.bot_keys] in config.toml, then save this node again.",
+  "keychain.plaintext": "config.toml contains a plain text key for this node, which is used for now. Saving the node moves it into the Keychain.",
+};
+const ja: Strings = {
+  "keychain.label": "認証情報の保存先",
+  "keychain.file": "設定ファイル (0600)",
+  "keychain.keychain": "macOS キーチェーン",
+  "keychain.fileNote": "キーは config.toml に保存され、あなたのアカウントだけが読めます。システムのキーチェーンにはアクセスしません。",
+  "keychain.keychainNote": "ノードのキーと個別キーをログインキーチェーンに保存し、config.toml には残しません。dotfiles での管理に適しています。SSH トンネルコマンドは config.toml に残るため、共有する前に機密情報がないか確認してください。Dermes の更新後、macOS がアクセス許可を再度求めることがあります。",
+  "keychain.moveIn": "保存するとキーチェーンに移します。config.toml をリポジトリにコミットしたことがある場合、古いキーが履歴に残っているため、キーを変更してください。",
+  "keychain.moveOut": "保存するとキーを config.toml に書き戻し、キーチェーンから削除します。",
+  "keychain.badge": "キーチェーン",
+  "keychain.badge.denied": "キーチェーン未許可",
+  "keychain.badge.missing": "キーチェーンにキーなし",
+  "keychain.denied": "キーチェーンからキーを読み取れませんでした。アクセスが拒否またはキャンセルされた可能性があります。「再読み取り」をクリックし、macOS の確認で許可してください。",
+  "keychain.retry": "再読み取り",
+  "keychain.missing": "この Mac のキーチェーンに、このノードのキーがありません。上に API キーを入力してください。キーが不要なノードなら無視できます。",
+  "keychain.missingBots": "この Mac のキーチェーンに、次のエージェントのキーがありません：{bots}。config.toml の [profiles.bot_keys] に追加し、このノードをもう一度保存してください。",
+  "keychain.plaintext": "config.toml にこのノードの平文キーがあり、現在はそれを使用しています。ノードを保存するとキーチェーンに移します。",
+};
 export const KEYCHAIN = { zh, en, ja };
