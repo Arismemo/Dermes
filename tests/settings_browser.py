@@ -147,7 +147,7 @@ def appearance(page):
     shot(page, "settings-dark-ja")
     page.wait_for_function("syncs.at(-1).theme==='dark'")
     # With the module blocked, only the synchronous head script can set the first paint.
-    page.route("**/*.js", lambda route: route.abort())
+    page.route("**/assets/*.js", lambda route: route.abort())
     page.reload()
     expect(page.locator("#root")).to_be_empty()
     expect(page.locator("html")).to_have_css("color-scheme", "dark")
