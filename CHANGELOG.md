@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 0.8.0 - 2026-12-28
+
+- Added find in the open conversation with `⌘F`, including matches inside highlighted code. `Esc` closes the find bar before it stops a reply.
+- Added a read-only diagnosis for a node that cannot be reached. The disconnected pill now opens the node settings with the cause and the next step.
+- Added Quick Look and Finder buttons below finished answers that mention existing local files. Only regular, non-sensitive files on a directly connected local node are offered.
+- Added macOS notifications for waiting approvals and for tasks of 15 seconds or more, sent only while the window is in the background. They never contain commands or message text, and can be limited or turned off in the settings.
+- Added `dermes://` and `hermes://` links that open the settings, prefill a draft or prepare a skill installation. A link never sends a message or installs anything by itself.
+
 ## 0.7.0 - 2026-12-28
 
 - Enabled a strict content security policy for the web view. Scripts load only from the app itself, and the native menu now sends typed events instead of evaluating scripts.
