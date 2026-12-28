@@ -1,10 +1,16 @@
 import { createContext, useContext } from "react";
 import type { ResolvedLocale } from "./preferences.ts";
+import { KEYCHAIN } from "./strings/keychain.ts";
+import { NATIVE_EVENTS } from "./strings/nativeEvents.ts";
+import { UPDATES } from "./strings/updates.ts";
 
 /**
  * 以 zh-CN 为基准字典类型，TypeScript 编译期强制要求 en 与 ja 覆盖 100% 相同键集合，漏翻直接报错。
  */
 export const ZH_CN = {
+  ...NATIVE_EVENTS.zh,
+  ...KEYCHAIN.zh,
+  ...UPDATES.zh,
   "close": "关闭",
   "shortcut.find": "查找当前对话",
   "find.placeholder": "查找当前对话…",
@@ -188,6 +194,9 @@ export type TranslationKey = keyof typeof ZH_CN;
 type Dictionary = Record<TranslationKey, string>;
 
 export const EN_US: Dictionary = {
+  ...NATIVE_EVENTS.en,
+  ...KEYCHAIN.en,
+  ...UPDATES.en,
   "close": "Close",
   "shortcut.find": "Find in Chat",
   "find.placeholder": "Find in chat…",
@@ -361,6 +370,9 @@ export const EN_US: Dictionary = {
 };
 
 export const JA_JP: Dictionary = {
+  ...NATIVE_EVENTS.ja,
+  ...KEYCHAIN.ja,
+  ...UPDATES.ja,
   "close": "閉じる",
   "shortcut.find": "チャット内を検索",
   "find.placeholder": "チャット内を検索…",

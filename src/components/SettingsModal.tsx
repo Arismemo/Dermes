@@ -1,9 +1,13 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, ExternalLink, FolderOpen, Monitor, Moon, Pencil, Plus, RefreshCw, Sun, Trash2, X } from "lucide-react";
 import type { BootstrapState, ConnectionStatus, ProfilePublic } from "../types";
 import { useI18n, type TranslationKey } from "../lib/i18n";
 import { NodeDiagnosisCard } from "./NodeDiagnosisCard";
+import { NodeBadges, NodeForm } from "./settings/NodeForm";
+import { NotificationOptions } from "./settings/NotificationOptions";
+import { UpdateFooter } from "./settings/UpdateFooter";
+import { field, icon, note, primary, segment } from "./settings/styles";
 import type { LanguagePreference, UiPreferences, ResolvedLocale } from "../lib/preferences";
 
 export type SettingsTab = typeof tabs[number];
@@ -35,67 +39,6 @@ const shortcuts: [string, TranslationKey][] = [
   ["⌘1–9", "shortcut.switch"], ["⌘⇧E", "shortcut.export"],
   ["⌘,", "app.settings"], ["⌘⇧,", "shortcut.config"],
 ];
-const icon = "rounded-lg p-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-500/10 hover:text-current disabled:opacity-40";
-const primary = "inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium disabled:opacity-40";
-const field = "block mt-1 w-full rounded-lg px-2.5 py-2 border border-zinc-500/20 bg-white dark:bg-zinc-950 disabled:opacity-50 selectable-text";
-const note = "text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400";
-const segment = "inline-flex items-center justify-center gap-1.5 flex-1 rounded-xl px-2 py-2 font-medium bg-zinc-500/5 hover:bg-zinc-500/10 aria-pressed:bg-zinc-900 aria-pressed:text-white dark:aria-pressed:bg-zinc-100 dark:aria-pressed:text-zinc-900";
-
-function NodeForm({ profile, busy, submit, cancel }: {
-  profile: ProfilePublic | null;
-  busy: boolean;
-  submit: (input: Record<string, unknown>, id: string) => void;
-  cancel: () => void;
-}) {
-  const { t } = useI18n();
-  const [clearKey, setClearKey] = useState(false);
-  const [clearSsh, setClearSsh] = useState(false);
-  function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const data = new FormData(event.currentTarget);
-    const text = (key: string) => String(data.get(key) ?? "").trim();
-    const id = profile?.id ?? text("id");
-    submit({
-      isNew: !profile, id, name: text("name"), baseUrl: text("baseUrl"),
-      expectedBaseUrl: profile?.baseUrl, expectedSshTarget: profile?.workspaceSshTarget,
-      transport: text("transport") === "auto" ? null : text("transport"),
-      apiKey: text("apiKey") || null, clearApiKey: clearKey,
-      sshTunnel: text("sshTunnel") || null, clearSshTunnel: clearSsh,
-    }, id);
-  }
-  return <form onSubmit={save} autoComplete="off" className="space-y-3">
-    <div className="grid grid-cols-2 gap-3">
-      <label>{t("settings.nodes.name")}<input name="name" className={field} required defaultValue={profile?.name}/></label>
-      <label>{t("settings.nodes.id")}<input name="id" className={field} required pattern="[a-zA-Z0-9_\-]{1,48}"
-        disabled={!!profile} defaultValue={profile?.id} placeholder="remote-dev"/></label>
-    </div>
-    <div className="grid grid-cols-3 gap-3">
-      <label className="col-span-2">{t("settings.nodes.baseUrl")}<input name="baseUrl" className={field}
-        type="url" required defaultValue={profile?.baseUrl ?? "http://127.0.0.1:8642"}/></label>
-      <label>{t("settings.nodes.transport")}<select name="transport" className={field} defaultValue={profile?.transportMode ?? "auto"}>
-        {["auto","gateway","api","runs","responses"].map(mode => <option key={mode}>{mode}</option>)}
-      </select></label>
-    </div>
-    <div>
-      {profile?.hasApiKey && <label className="float-right flex gap-1"><input type="checkbox"
-        checked={clearKey} onChange={e => setClearKey(e.target.checked)}/>{t("settings.nodes.clearKey")}</label>}
-      <label>{t("settings.nodes.apiKey")}<input name="apiKey" type="password" autoComplete="new-password" className={field}
-        key={String(clearKey)} disabled={clearKey} placeholder={t(profile?.hasApiKey ? "settings.nodes.apiKeyKeep" : "settings.nodes.apiKeyEmpty")}/></label>
-    </div>
-    <div>
-      {profile?.hasSshTunnel && <label className="float-right flex gap-1"><input type="checkbox"
-        checked={clearSsh} onChange={e => setClearSsh(e.target.checked)}/>{t("settings.nodes.clearSsh")}</label>}
-      <label>{t("settings.nodes.ssh")}<input name="sshTunnel" type="password" autoComplete="new-password" className={field}
-        key={String(clearSsh)} disabled={clearSsh} placeholder={profile?.hasSshTunnel ? t("settings.nodes.sshKeep") : "ssh -N -L 18642:127.0.0.1:8642 user@remote-host"}/></label>
-    </div>
-    <p className={note}>{t("settings.nodes.credentials")}</p>
-    <div className="flex justify-end gap-2">
-      <button type="button" disabled={busy} className={icon} onClick={cancel}>{t("settings.nodes.cancel")}</button>
-      <button type="submit" disabled={busy} className={primary}>{t("settings.nodes.save")}</button>
-    </div>
-  </form>;
-}
 
 export function SettingsModal({ initialTab = "appearance", onClose, preferences: prefs, systemLocale, onUpdatePreferences: update,
   profiles, activeProfileId, connection, checkingHealth, isStreaming, isLocalGateway, onSelectProfile,
@@ -208,6 +151,7 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
               <button key={String(autoExpandTrace)} className={segment} aria-pressed={prefs.autoExpandTrace === autoExpandTrace}
                 onClick={() => update({autoExpandTrace})}>{t(autoExpandTrace ? "settings.trace.expanded" : "settings.trace.collapsed")}</button>)}</div>
           </fieldset>
+          <NotificationOptions preferences={prefs} onUpdate={update}/>
           <section className="border-t border-zinc-500/15 pt-3">
             <h3 className="font-medium mb-2">{t("settings.shortcuts.title")}</h3>
             <div className="grid grid-cols-2 gap-x-5 gap-y-1.5 text-[11px] text-zinc-600 dark:text-zinc-300">
@@ -242,6 +186,7 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
                     <span className="font-medium truncate">{p.name}</span>
                     <span className="truncate text-zinc-500">({p.id})</span>
                     {p.hasSshTunnel && <span className="font-mono text-[10px]">SSH</span>}
+                    <NodeBadges profile={p}/>
                     {active && <span className="ml-auto shrink-0 text-[11px]">{t("settings.nodes.active")} · {status}</span>}
                   </span>
                   <span className={note + " block truncate font-mono mt-1"}>{p.baseUrl}</span>
@@ -265,6 +210,7 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
             </div>
           </>)}
       </div>
+      <UpdateFooter/>
     </div>
   </dialog>;
 }

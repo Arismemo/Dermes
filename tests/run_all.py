@@ -37,6 +37,9 @@ SUITES = [
     "settings_browser.py",
     "find_browser.py",
     "artifacts_browser.py",
+    "native_experience_browser.py",
+    "keychain_browser.py",
+    "updates_browser.py",
 ]
 
 

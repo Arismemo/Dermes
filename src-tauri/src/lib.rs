@@ -7,11 +7,13 @@ mod archive;
 mod artifacts;
 pub mod hermes;
 pub mod management;
+mod native_events;
 mod native_gateway;
 mod rollback;
 mod skills;
 mod memories;
 mod transport;
+mod updater;
 mod workspace_refs;
 pub mod tunnel;
 use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
@@ -1352,6 +1354,7 @@ pub fn run() {
         }
     });
     builder
+        .plugin(tauri_plugin_notification::init())
         .manage(Arc::new(AppState {
             // 启动时留空，首次用到配置时再从磁盘读
             config: Mutex::new(AppConfig {
@@ -1377,6 +1380,9 @@ pub fn run() {
             get_bootstrap_state,
             check_health,
             diagnostics::diagnose_active_node,
+            native_events::notify_background_event,
+            native_events::take_pending_deep_links,
+            updater::check_app_update,
             switch_profile,
             upsert_profile_config,
             delete_profile_config,
@@ -1446,6 +1452,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Opened { urls } = &event {
+                native_events::opened(app, urls.clone());
+            }
             if let RunEvent::Exit = event {
                 // 先掐断所有还在跑的响应流：它们可能正占着隧道，直接等隧道锁会卡住退出
                 let state = app.state::<Arc<AppState>>();
