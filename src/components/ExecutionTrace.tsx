@@ -1,13 +1,23 @@
+import { SubagentTree } from "./SubagentTree";
+import { collaboration } from "../lib/subagents";
+import type { SubagentItem } from "../types";
+import type { ChildScope } from "../lib/subagents";
 import React, { useState } from "react";
-import { ChevronRight, Check, Loader2, Terminal, X } from "lucide-react";
+import { ChevronRight, Check, Loader2, Terminal, Users, X } from "lucide-react";
 import { PendingApproval, TokenUsage, ToolCallItem } from "../types";
+import { approvalRecordsOf } from "../lib/threads";
 
 interface ExecutionTraceProps {
+  onOpenContext?: () => void;
+  childScope?: ChildScope | null;
+  subagents?: SubagentItem[];
   reasoning?: string;
   toolCalls?: ToolCallItem[];
   steeredNotes?: string[];
   usage?: TokenUsage;
   approval?: PendingApproval;
+  /** 同一轮里已经处理完、从卡片收进轨迹的那些审批 */
+  approvalHistory?: PendingApproval[];
   isStreaming: boolean;
 }
 
@@ -25,9 +35,56 @@ function describeDecision(choice: string): string {
     case "aborted":
     case "cancelled":
       return "随任务中断，未执行";
+    case "ended":
+      return "任务已结束，未作决定";
     default:
       return `审批已处理（${choice}）`;
   }
+}
+
+const GRANTED_DECISIONS = new Set(["once", "session", "always"]);
+
+/** 放行了画对勾，拒绝了画叉；随任务中断的不算数，用灰色的叉 */
+function DecisionIcon({ choice }: { choice: string }) {
+  if (GRANTED_DECISIONS.has(choice)) {
+    return <Check className="w-3 h-3 text-emerald-500 shrink-0" />;
+  }
+  return (
+    <X
+      className={`w-3 h-3 shrink-0 ${
+        choice === "deny" ? "text-rose-500" : "text-zinc-400 dark:text-zinc-500"
+      }`}
+    />
+  );
+}
+
+/** 一轮里先后处理过的审批，逐条列出。同一轮来了多次审批时每一条都在 */
+export const ApprovalRecords: React.FC<{ records: PendingApproval[] }> = ({
+  records,
+}) => (
+  <>
+    {records.map((item, index) => (
+      <div
+        key={`${item.approvalId}_${index}`}
+        className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400"
+      >
+        <DecisionIcon choice={item.resolvedChoice ?? ""} />
+        <span className="shrink-0">
+          {describeDecision(item.resolvedChoice ?? "")}：{item.toolName}
+        </span>
+        {item.commandPreview && (
+          <span className="font-mono text-zinc-400 dark:text-zinc-500 truncate">
+            · {item.commandPreview}
+          </span>
+        )}
+      </div>
+    ))}
+  </>
+);
+
+/** 把任务转交给另一位专家分身的工具：轨迹里画成协作，不是普通的命令 */
+function isBotHandoff(toolName: string): boolean {
+  return toolName === "message_agent" || toolName === "delegate_task";
 }
 
 function summarizeArgs(rawArgs: string): string {
@@ -41,6 +98,7 @@ function summarizeArgs(rawArgs: string): string {
       parsed.file_path ||
       parsed.query ||
       parsed.url ||
+      parsed.target ||
       Object.values(parsed).find((v) => typeof v === "string");
     if (typeof candidate === "string") {
       return candidate.replace(/\s+/g, " ").slice(0, 68);
@@ -52,11 +110,12 @@ function summarizeArgs(rawArgs: string): string {
 }
 
 export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
-  reasoning,
+  onOpenContext, subagents, childScope, reasoning,
   toolCalls,
   steeredNotes,
   usage,
   approval,
+  approvalHistory,
   isStreaming,
 }) => {
   const [listOpen, setListOpen] = useState(false);
@@ -67,11 +126,17 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   const tools = toolCalls || [];
   const steers = steeredNotes || [];
   const hasReasoning = Boolean(reasoning && reasoning.trim().length > 0);
-  // 审批有了结论、卡片收起之后，结论留在这里
-  const decision = approval?.resolvedChoice
-    ? describeDecision(approval.resolvedChoice)
-    : "";
-  if (!hasReasoning && tools.length === 0 && steers.length === 0 && !decision && !usage) {
+  // 审批有了结论、卡片收起之后，结论留在这里：归档过的那几条加上当前这条
+  const decisions = approvalRecordsOf(approvalHistory, approval);
+  const hasDecisions = decisions.length > 0;
+  if (
+    !subagents?.length &&
+    !hasReasoning &&
+    tools.length === 0 &&
+    steers.length === 0 &&
+    !hasDecisions &&
+    !usage
+  ) {
     return null;
   }
 
@@ -82,11 +147,22 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   };
 
   let summaryLabel = "";
-  if (runningTool) {
+  if (subagents?.length) {
+    summaryLabel = collaboration(subagents, isStreaming);
+  } else if (runningTool) {
     const argPreview = summarizeArgs(runningTool.arguments);
-    summaryLabel = argPreview
-      ? `正在执行 ${runningTool.name} · ${argPreview}`
-      : `正在执行 ${runningTool.name}...`;
+    if (runningTool.name === "delegate_task" && childScope === null) {
+      summaryLabel = argPreview ? `正在调用 delegate_task · ${argPreview}` : "正在调用 delegate_task…";
+    } else if (isBotHandoff(runningTool.name)) {
+      // 转交给哪位分身比工具名重要：摘要写“协作”，后面跟目标分身
+      summaryLabel = argPreview
+        ? `正在与专家分身协作 · ${argPreview}`
+        : "正在与专家分身协作...";
+    } else {
+      summaryLabel = argPreview
+        ? `正在执行 ${runningTool.name} · ${argPreview}`
+        : `正在执行 ${runningTool.name}...`;
+    }
   } else if (isStreaming && hasReasoning && tools.length === 0) {
     summaryLabel = "正在思考...";
   } else if (tools.length > 0 && hasReasoning) {
@@ -95,19 +171,22 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     summaryLabel = `已执行 ${tools.length} 项操作`;
   } else if (hasReasoning) {
     summaryLabel = "思考过程";
-  } else if (decision) {
+  } else if (hasDecisions) {
     summaryLabel = "审批记录";
   } else {
     summaryLabel = "执行记录";
   }
 
+  if (steers.length) summaryLabel += ` · ${steers.length} 条插话`;
+
   const isActivelyWorking =
-    Boolean(runningTool) || (isStreaming && hasReasoning && tools.length === 0);
+    (isStreaming && subagents?.some(s => s.status === "running")) || Boolean(runningTool) || (isStreaming && hasReasoning && tools.length === 0);
 
   return (
     <div className="mb-2 select-none">
       <button
         type="button"
+        aria-expanded={listOpen}
         onClick={() => setListOpen((v) => !v)}
         className="inline-flex items-center gap-1.5 py-0.5 text-xs text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300 transition-colors max-w-full"
       >
@@ -125,24 +204,17 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
 
       {listOpen && (
         <div className="mt-1.5 ml-1.5 pl-3 border-l border-black/[0.08] dark:border-white/[0.1] space-y-1.5">
+          {!!subagents?.length && <SubagentTree rows={subagents} scope={childScope ?? undefined} streaming={isStreaming} />}
           {hasReasoning && (
             <div className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400 whitespace-pre-wrap selectable-text py-0.5">
               {reasoning}
             </div>
           )}
 
-          {steers.map((note, idx) => (
-            <div
-              key={idx}
-              className="text-[11px] font-mono text-amber-600 dark:text-amber-400"
-            >
-              ↳ 插话纠偏：{note}
-            </div>
-          ))}
-
           {tools.map((tool) => {
             const detailOpen = Boolean(expandedToolIds[tool.callId]);
             const brief = summarizeArgs(tool.arguments);
+            const handoff = isBotHandoff(tool.name);
             return (
               <div key={tool.callId} className="text-xs">
                 <button
@@ -155,7 +227,11 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
                   ) : (
                     <Check className="w-3 h-3 text-emerald-500 shrink-0" />
                   )}
-                  <Terminal className="w-3 h-3 opacity-60 shrink-0" />
+                  {handoff ? (
+                    <Users className="w-3 h-3 text-indigo-500 shrink-0" />
+                  ) : (
+                    <Terminal className="w-3 h-3 opacity-60 shrink-0" />
+                  )}
                   <span className="font-mono font-medium shrink-0">
                     {tool.name}
                   </span>
@@ -189,7 +265,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
                           Output
                         </div>
                         <pre className="font-mono text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400 whitespace-pre-wrap break-all max-h-56 overflow-y-auto">
-                          {tool.output || "(empty output)"}
+                          {tool.output || (tool.name === "delegate_task" ? "未提供结果摘要" : "(empty output)")}
                         </pre>
                       </div>
                     )}
@@ -199,28 +275,13 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
             );
           })}
 
-          {decision && (
-            <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              {approval?.resolvedChoice === "deny" ? (
-                <X className="w-3 h-3 text-rose-500 shrink-0" />
-              ) : (
-                <Check className="w-3 h-3 text-emerald-500 shrink-0" />
-              )}
-              <span className="shrink-0">
-                {decision}：{approval?.toolName}
-              </span>
-              {approval?.commandPreview && (
-                <span className="font-mono text-zinc-400 dark:text-zinc-500 truncate">
-                  · {approval.commandPreview}
-                </span>
-              )}
-            </div>
-          )}
+          {hasDecisions && <ApprovalRecords records={decisions} />}
 
           {usage && (
-            <div className="pt-0.5 font-mono text-[10.5px] text-zinc-400">
-              Tokens: {usage.inputTokens} in · {usage.outputTokens} out
-            </div>
+            <button type="button" disabled={!onOpenContext} title="查看当前会话上下文构成" onClick={onOpenContext}
+              className="pt-0.5 font-mono text-[10.5px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200">
+              Tokens: {usage.inputTokens} in · {usage.outputTokens} out{usage.sessionTotal && "（会话累计）"}
+            </button>
           )}
         </div>
       )}

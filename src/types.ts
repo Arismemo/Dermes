@@ -1,9 +1,12 @@
 export interface ProfilePublic {
+  provider?: string | null;
+  reasoningEffort?: string | null;
   id: string;
   name: string;
   baseUrl: string;
   model: string;
   hasSshTunnel: boolean;
+  workspaceSshTarget?: string;
 }
 
 export interface BootstrapState {
@@ -21,11 +24,58 @@ export interface NodeCapabilities {
 }
 
 export interface ConnectionStatus {
+  readonly activeTransport?: "gateway" | "api";
   ok: boolean;
   latencyMs: number | null;
   activeModel: string;
   error: string | null;
   capabilities?: NodeCapabilities;
+}
+
+/**
+ * 节点上的一位专家分身（Hermes Profile）。`id` 是代号，同时也是 `/p/<id>/` 路由里的那一段；
+ * `default` 是主分身。
+ */
+export interface BotSummary {
+  provider?: string | null;
+  reasoningEffort?: string | null;
+  id: string;
+  name: string;
+  description: string;
+  model?: string | null;
+  isDefault: boolean;
+  hasSoul: boolean;
+  busy: boolean;
+}
+
+export interface BotsWorkspaceState {
+  canonicalSessions?: Record<string, string>;
+  bots: BotSummary[];
+  /** 当前节点是不是本机直连的网关：只有这种节点能在这里建分身、改 SOUL.md */
+  isLocalGateway: boolean;
+  /** 网关有没有在按 `/p/<分身>/` 路由各分身 */
+  multiplexEnabled: boolean;
+  unauthorizedBot?: string;
+}
+
+export interface CreateBotInput {
+  provider?: string | null;
+  reasoningEffort?: string | null;
+  id: string;
+  name: string;
+  description: string;
+  model: string | null;
+  soul: string;
+}
+
+export interface UpdateBotInput {
+  provider?: string | null;
+  reasoningEffort?: string | null;
+  id: string;
+  name: string;
+  description: string;
+  model?: string | null;
+  soul: string;
 }
 
 export interface SkillSummary {
@@ -34,13 +84,32 @@ export interface SkillSummary {
   category: string;
 }
 
+export interface WorkspacePathCandidate {
+  relativePath: string;
+  isDir: boolean;
+}
+
+export interface MentionCandidate {
+  kind: "bot" | "skill" | "diff" | "file";
+  isDir?: boolean;
+  name: string;
+  label: string;
+  description: string;
+  accentHex?: string;
+}
+
 export interface ModelOption {
+  supportsReasoning?: boolean;
+  reasoningEfforts?: string[];
   id: string;
   label: string;
   provider?: string | null;
 }
 
+export type ModelOverride = ModelOption | string;
+
 export interface RemoteSessionSummary {
+  archived?: boolean;
   id: string;
   title: string;
   source: string;
@@ -50,6 +119,7 @@ export interface RemoteSessionSummary {
 }
 
 export interface RemoteMessageItem {
+  steer?: boolean;
   id: string;
   role: string;
   content: string;
@@ -57,6 +127,8 @@ export interface RemoteMessageItem {
 }
 
 export interface WorkspaceCatalog {
+  runtimeModel?: string;
+  runtimeProvider?: string;
   skills: SkillSummary[];
   models: ModelOption[];
   remoteSessions: RemoteSessionSummary[];
@@ -69,6 +141,11 @@ export interface CronJobItem {
   prompt: string;
   paused: boolean;
   lastRunAt?: string | null;
+  /**
+   * 这条任务存在哪个分身的任务表里（合并各分身的列表时由前端记下）。
+   * 暂停、恢复、删除要回到同一个分身下去做。
+   */
+  botId?: string | null;
 }
 
 export interface ComposerAttachment {
@@ -79,7 +156,27 @@ export interface ComposerAttachment {
   textContent?: string;
 }
 
+export interface PausedUnknown {
+  sessionId: string;
+  admissionId: string;
+  executionGeneration: number;
+}
+
+export interface LoadedSessionDetail {
+  messages: RemoteMessageItem[];
+  sessionId?: string | null;
+  pausedUnknown?: PausedUnknown | null;
+  approvals?: RecoveredApproval[];
+  readOnly?: boolean | null;
+  model?: string | null;
+  provider?: string | null;
+}
+
+export type RecoveredApproval = Omit<PendingApproval, "runId"> & { executionGeneration: number };
+
 export interface PendingApproval {
+  choices?: string[];
+  requestId?: string;
   runId: string;
   approvalId: string;
   toolName: string;
@@ -89,12 +186,36 @@ export interface PendingApproval {
 }
 
 export interface TokenUsage {
+  sessionTotal?: boolean;
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
 }
 
+export type Activity = { name: "compact" | "memory" | "skill_manage"; running: boolean; failed: boolean };
+
+export interface SubagentItem {
+  key: string;
+  subagentId: string | null;
+  title: string;
+  model: string | null;
+  activeTool: string | null;
+  status: keyof typeof import("./lib/subagents").statusLabel;
+  summary: string | null;
+  durationMs: number | null;
+  depth: number;
+  verified: boolean;
+  acceptingSteer: boolean;
+  missedSteer: boolean;
+}
+
 export type StreamEvent =
+  | { type: "subagent_updated"; subagent: SubagentItem }
+  | { type: "paused_unknown"; admission: PausedUnknown }
+  | ({ type: "activity" } & Activity)
+  | { type: "queue_state"; queued: boolean }
+  | { type: "workspace_resolved"; labels: string[]; notice?: string | null }
+  | { type: "pending_steer"; text: string }
   | {
       type: "started";
       responseId: string;
@@ -113,6 +234,7 @@ export type StreamEvent =
   | { type: "tool_call_finished"; callId: string; output: string }
   | {
       type: "approval_requested";
+      choices?: string[];
       runId: string;
       approvalId: string;
       toolName: string;
@@ -121,7 +243,7 @@ export type StreamEvent =
     }
   | { type: "approval_resolved"; approvalId: string; choice: string }
   | {
-      type: "usage";
+      type: "usage" | "session_usage";
       inputTokens: number;
       outputTokens: number;
       totalTokens: number;
@@ -130,9 +252,13 @@ export type StreamEvent =
       type: "completed";
       responseId: string;
       runId?: string | null;
+      /** Runs 模式下任务排队时要到收尾才拿得到的会话 id */
+      sessionId?: string | null;
       incomplete: boolean;
+      /** 在 CLI 或别处被取消的任务：这一轮没答完 */
+      cancelled?: boolean;
     }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; status?: number | null; code?: string | null };
 
 export interface ToolCallItem {
   callId: string;
@@ -142,16 +268,35 @@ export interface ToolCallItem {
   status: "running" | "done";
 }
 
+export interface Addition {
+  id: string;
+  text: string;
+  status: "pending" | "accepted" | "failed" | "undelivered";
+  error?: string;
+  anchor?: { offset: number; prefixHash: number };
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  /** 多专家圆桌里，这条回答出自哪位专家分身 */
+  authorBotId?: string;
+  authorBotName?: string;
   images?: string[];
   attachedFiles?: string[];
+  contextRefs?: string[];
+  steer?: boolean;
   steeredNotes?: string[];
+  additions?: Addition[];
+  queued?: boolean;
+  activities?: Activity[];
   reasoning?: string;
   toolCalls?: ToolCallItem[];
+  subagents?: SubagentItem[];
   pendingApproval?: PendingApproval;
+  /** 同一轮里已经处理完的审批，按先后排列。单轮多次审批时每一条都留在这里 */
+  approvalHistory?: PendingApproval[];
   usage?: TokenUsage;
   responseId?: string;
   runId?: string;
@@ -161,15 +306,93 @@ export interface ChatMessage {
 }
 
 export interface ChatThread {
+  pausedUnknown?: PausedUnknown | null;
+  recoveredApprovals?: RecoveredApproval[];
+  sessionProvider?: string | null;
+  readOnly?: boolean;
+  sessionModel?: string | null;
+  archived?: boolean;
   id: string;
   title: string;
   profileId: string;
+  /** 这段对话发给哪个专家分身（缺省为 "default"）。`profileId` 指的是机器连接，两者不是一回事 */
+  botId?: string;
+  /** 该分身唯一的置顶永久对话（Canonical "Bot Chat"） */
+  isCanonicalBotChat?: boolean;
+  /** 多专家圆桌：参与讨论的 2 到 4 位分身 */
+  participantBotIds?: string[];
   sessionKey: string;
   remoteSessionId?: string | null;
+  /**
+   * 本地派生出来的分支，第一轮发言要带上分支点之前的历史。
+   * 服务端没接住这一轮之前一直是 true，任何一轮答完就关掉
+   */
+  seedHistoryOnce?: boolean;
   source?: string;
   workingDir?: string | null;
-  modelOverride?: string | null;
+  modelOverride?: ModelOverride | null;
   lastResponseId: string | null;
   messages: ChatMessage[];
   updatedAt: number;
+}
+
+export interface SessionsPageResult {
+  status: "ok" | "unauthorized" | "unrouted" | "unsupported" | "error";
+  sessions: RemoteSessionSummary[];
+  hasMore: boolean;
+  nextOffset: number;
+  nextCursor?: string;
+  canonicalSessionId?: string;
+  error?: string | null;
+}
+
+export type SkillSourceKind = "bundled" | "hub" | "custom" | "external" | "remote" | "unknown";
+
+export interface ManagedSkillItem {
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  toggleBlock?: string | null;
+  revision?: string;
+  enabled: boolean;
+  sourceKind: SkillSourceKind;
+  /** 本机可定位时的相对路径，如 "devops/github/SKILL.md" */
+  relativePath?: string | null;
+  /** 是否包含 references/、templates/ 或 scripts/ 等附属资源目录 */
+  hasSupportFiles?: boolean;
+}
+
+export interface SkillsWorkspaceState {
+  botId: string;
+  skills: ManagedSkillItem[];
+  /** 当前分身是否开启了 .no-bundled-skills 净空标记 */
+  bundledOptedOut: boolean;
+  /** 能力裁剪位（前端据此诚实隐藏不支持的写按钮，严守铁律 S5） */
+  warning?: string;
+  canToggle: boolean;
+  canEditFiles: boolean;
+  canCliInstall: boolean;
+  canRevealInFinder: boolean;
+}
+
+export interface SaveSkillMarkdownInput {
+  original?: string;
+  /** 新建时传期望的分类与技能代号；编辑已有技能时传原 relativePath */
+  category: string;
+  name: string;
+  relativePath?: string | null;
+  content: string;
+}
+
+export interface InstallSkillResult {
+  installedName?: string | null;
+  warning?: string;
+}
+
+export interface ProjectSkillsProbe {
+  workingDir: string;
+  root: string;
+  skillNames: string[];
+  needsTrust: boolean;
 }

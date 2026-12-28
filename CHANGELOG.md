@@ -6,6 +6,71 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 0.6.0 - 2026-12-28
+
+- Added on-demand context estimates via `/ctx`, `/context`, the token row and the command palette. Idle Gateway sessions can compress with revision and generation checks.
+- Added local Markdown export via `/export`, `⌘⇧E` and the command palette, with private exclusive file creation in Downloads and Finder reveal.
+- Added bounded workspace references and `@diff` for local API and eligible Gateway workspaces, including SSH.
+- Blocked workspace references in known managed Gateway sessions before submission, preserving drafts and attachments.
+
+- Added an inline Gateway subagent trace with on-demand logs, individual steering and interruption. HTTP connections show the available delegation tool input and output only.
+
+- Added Gateway checkpoint review with `/rollback`, a directory timeline, bounded unified diffs, two-step restore and local audit notes. Restoring can affect disk files and the latest chat turn.
+
+## 0.5.0
+
+- Unified identity spaces and conversation history, including roundtables, responsive navigation, scoped drafts, and a clean default title bar. `⌘N` now stays in the current space. `⌘⇧N` starts a default conversation.
+- Added one agent inspector (`⌘I`) for identity and compute, the skill library, local memory and routines. Local memory writes use a lock, snapshot checks and private atomic replacement. Native Gateway routines support scoped management except immediate execution.
+
+- Added a bot-scoped skill library, official scanned installs, local editing and project trust, Gateway refresh, enabled-only completion and unsent `/learn` drafts.
+
+- Added Compute Lens (`⌘M`, `/m`, `/e`) to the command palette. Draft and conversation overrides inherit bot, node and runtime settings. Provider-aware results search up to 2,000 models, with 60 rows displayed. The Window menu retains Minimize.
+- Unified Gateway and HTTP model capability parsing, added opt-in model allowlists and reversible local bot bindings.
+- Placed in-flight steers beside the corresponding reply segments. Saved anchors support reopening and history reconciliation. Older notes appear in a turn summary.
+
+- Added native Hermes 1.1.1 Gateway over local or SSH CLI tickets, authorized DESK/TUI continuation, approvals, steering, cancellation by admission, explicit unknown-turn recovery and receipt-checked compression via `session.mutate`. Remote forks, remote deletion and jobs remain API features.
+- Set `transport` per profile to `auto` (default), `gateway`, `api`, `runs` or `responses`. Auto can choose API during discovery when Gateway is absent. Authentication failures and in-flight errors never trigger cross-engine replay.
+- To roll back, configure the API endpoint, `api_key` and optional `[profiles.bot_keys]`, set `transport = "api"`, save and refocus the window. Check `⌘K` for the engine. Active turns retain their connection and local drafts and history stay in place. Dermes no longer reads bot keys from Hermes `.env` files.
+- Separated bot navigation from send targets and isolated drafts by node, bot and thread. Added paged history, confirmed read-only continuation, provider-aware model selection and reasoning effort. Restored rejected steer text and recovered missing SSE suffixes from complete output.
+
+## [0.4.0] - 2026-12-27
+
+Adds Bot Mode: the Hermes profiles of a node appear as expert bots. The nine defects from the v0.3 review, planned as 0.3.1, are part of this release; there is no separate 0.3.1 release.
+
+### Added
+
+- Expert bots. The Hermes profiles of a node appear as bots, each with its own `SOUL.md`, model, and memory. On a node with the default profile alone nothing changes, except that the bots panel is available from the command palette.
+- Bot roster and scoped routing. From the second bot on, a compact roster sits at the top of the sidebar and the title bar shows which bot a conversation goes to. Requests for a bot are sent to `/p/<bot_id>/` on the same node, through the same SSH tunnel, and the gateway checks them against the bot's own `API_SERVER_KEY`.
+- Permanent Bot Chat. Clicking a bot opens its permanent conversation, bound to the server session titled "Bot Chat" that Hermes gives the bot roster and the `message_agent` tool. `/new` and `/reset` inside it send `/compact`, so the context is compressed without starting over. `⌘N` opens a regular conversation under the same bot.
+- Bots panel (`/bots`) to create, edit, and delete bots: id, name, one-line description, model, and `SOUL.md`. Creating and deleting need a local gateway and go through `hermes profile create <id> --clone-from default` and `hermes profile delete <id>`. Existing files are edited line by line, so the rest of a bot's `profile.yaml` and `config.yaml` is kept. When a local gateway does not route its bots, the panel can write `gateway.multiplex_profiles: true` into `~/.hermes/config.yaml`; the gateway has to be restarted to pick it up.
+- `@` completion for bots. With two or more bots, `@` lists the other bots above the skills.
+- Roundtable discussions (`/group`). Pick 2 to 4 bots to discuss one question. They speak one after another, for at most 2 rounds and 6 speeches in total. A bot with nothing to add answers `[PASS]` and leaves no bubble; a bot that mentions another bot with `@id` sends it back in the next round. `Esc` stops the whole discussion.
+- Cron jobs per bot. With two or more bots, the cron panel gets a filter chip for each bot. Jobs are stored per bot, and a job created under a bot gets the `[bot:<id>]` name prefix, the same convention as the Hermes desktop app.
+- `/new` and `/reset` in the input box start a new conversation.
+- The design and implementation notes for v0.3.1 and v0.4 (`docs/07`, `docs/08`).
+
+### Fixed
+
+The nine defects from the v0.3 review:
+
+- Earlier turns are sent as context only for the first turn of a fork made in Dermes, or while the server has no record of the conversation, so they no longer overwrite the tool memory the server keeps. A fork made in Dermes no longer writes into the conversation it was forked from.
+- An approval card whose submission failed can be used again, several approvals in one turn each keep their record, and the card has an "always allow" button.
+- A server session opened for the first time is highlighted in the sidebar right away, and the draft being typed is no longer cleared when its history arrives.
+- Rich-text and screenshot pastes that used to be dropped are handled, and an SVG without width or height no longer breaks the image preview.
+- An approval is sent after the SSH tunnel has been brought back, and a failed retry still carries its `execution_generation`.
+- A stream that ends early, because the gateway crashed or the tunnel dropped, is reported as an error instead of a completed answer.
+- A run cancelled elsewhere, for example from the CLI, is shown as cancelled instead of done.
+- Paused jobs show a resume icon in the cron panel, and `Esc` closes the create form or the delete confirmation before it closes the panel.
+- The session id that a queued run receives later is picked up from the event stream, so the conversation is matched to its server session.
+
+Further fixes:
+
+- The stylesheet no longer contains class names found in the Markdown files under `docs/`.
+
+### Removed
+
+- The pin button from the sidebar. The sidebar is shown and hidden from the title bar button and with `⌘B`.
+
 ## [0.3.0] - 2026-12-27
 
 The client was renamed from HermesLite to Dermes (bundle identifier `xyz.dermes.desktop`). The fixes planned as 0.2.1 are part of this release; there is no separate 0.2.1 release.
@@ -62,6 +127,7 @@ First release, published as HermesLite.
 - An execution trace with three levels of detail, and GitHub-flavored Markdown rendering with code highlighting and copy buttons.
 - Unit tests for the config, tunnel, and streaming modules, backed by local mock servers.
 
-[Unreleased]: https://github.com/Arismemo/Dermes/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Arismemo/Dermes/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Arismemo/Dermes/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Arismemo/Dermes/compare/42098698116247bbf19e4f36fe7d503f62b88d81...v0.3.0
 [0.2.0]: https://github.com/Arismemo/Dermes/tree/42098698116247bbf19e4f36fe7d503f62b88d81

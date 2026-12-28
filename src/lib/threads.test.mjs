@@ -1,13 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  approvalRecordsOf,
+  bindServerFork,
   forkThreadAt,
+  hasCommittedServerTurn,
   historyTurnsOf,
   lastCommittedResponseId,
   needsHistorySeed,
   pendingApprovalOf,
   sanitizeStoredThreads,
   sessionKeyOf,
+  settleTurn,
+  withRequestedApproval,
 } from "./threads.ts";
 
 const message = (id, role, content, status, extra = {}) => ({
@@ -189,7 +194,36 @@ test("从对话中间派生：本地分支切到分支点为止", () => {
   assert.equal(source.messages.length, 4);
 });
 
-test("在对话末尾派生：续接方式与原对话一致", () => {
+test("分支记着原对话发给哪位专家分身，但不带走永久主对话和圆桌的身份", () => {
+  const canonical = {
+    id: "botchat:local:coder",
+    title: "Bot Chat",
+    profileId: "local",
+    botId: "coder",
+    isCanonicalBotChat: true,
+    sessionKey: "botchat-coder",
+    remoteSessionId: "sess_1",
+    lastResponseId: null,
+    messages: [message("u1", "user", "第一句", "done")],
+    updatedAt: 1,
+  };
+  const branch = forkThreadAt(canonical, "u1", "th_branch", 9);
+  // 分支里说的话照样发给 coder，不会串到 default 去
+  assert.equal(branch.botId, "coder");
+  // 分支是一段普通对话：不藏在花名册后面，/new 也不必改成 /compact
+  assert.equal(branch.isCanonicalBotChat, undefined);
+  assert.equal(branch.remoteSessionId, null);
+
+  const roundtable = { ...canonical, id: "th_1", isCanonicalBotChat: undefined, participantBotIds: ["coder", "reviewer"] };
+  const copy = forkThreadAt(roundtable, "u1", "th_copy", 9);
+  assert.equal(copy.participantBotIds, undefined);
+
+  // 没有分身的对话，分支里也不多出这个字段
+  const plain = { ...canonical, botId: undefined, isCanonicalBotChat: undefined };
+  assert.equal(Object.hasOwn(forkThreadAt(plain, "u1", "th_plain", 9), "botId"), false);
+});
+
+test("在对话末尾派生：接得上响应链，但不带原会话 id", () => {
   const bound = {
     id: "remote:sess_1",
     title: "CLI 里的对话",
@@ -202,13 +236,126 @@ test("在对话末尾派生：续接方式与原对话一致", () => {
     updatedAt: 1,
   };
   const copy = forkThreadAt(bound, "rm_1", "th_copy", 9);
-  assert.equal(copy.remoteSessionId, "sess_1");
+  // 刚派生出来的分支不认原会话：服务端不支持派生时接着聊，会写进原会话里
+  assert.equal(copy.remoteSessionId, null);
+  // 响应链和会话都接不上，第一轮靠历史补种
+  assert.equal(copy.seedHistoryOnce, true);
+  assert.equal(needsHistorySeed(copy), true);
 
   // 挂在服务端会话上的对话从中间派生时，不能带着原会话 id：原会话后面还有内容
   const middle = forkThreadAt({ ...bound, messages: [...bound.messages, message("rm_2", "user", "第二句", "done")] }, "rm_1", "th_mid", 9);
   assert.equal(middle.remoteSessionId, null);
   assert.equal(middle.lastResponseId, null);
+  assert.equal(middle.seedHistoryOnce, true);
   assert.equal(needsHistorySeed(middle), true);
+
+  // 本地对话在末尾派生：响应链还在，不需要补种
+  const chained = forkThreadAt(
+    {
+      ...bound,
+      remoteSessionId: null,
+      lastResponseId: "resp_2",
+      messages: [...bound.messages, message("a2", "assistant", "第二答", "done", { responseId: "resp_2" })],
+    },
+    "a2",
+    "th_chain",
+    9
+  );
+  assert.equal(chained.lastResponseId, "resp_2");
+  assert.equal(chained.seedHistoryOnce, false);
+  assert.equal(needsHistorySeed(chained), false);
+});
+
+test("服务端派生成功后，分支接在新的会话上，不再补种历史", () => {
+  const source = {
+    id: "remote:sess_1",
+    title: "CLI 里的对话",
+    profileId: "local",
+    remoteSessionId: "sess_1",
+    lastResponseId: null,
+    messages: [message("rm_0", "user", "第一句", "done"), message("rm_1", "assistant", "第一答", "done")],
+    updatedAt: 1,
+  };
+  const forked = forkThreadAt(source, "rm_1", "th_fork", 9);
+  const bound = bindServerFork(forked, "sess_forked");
+  assert.equal(bound.remoteSessionId, "sess_forked");
+  assert.equal(bound.seedHistoryOnce, false);
+  assert.equal(bindServerFork({ ...forked, lastResponseId: "resp_old" }, "sess_forked").lastResponseId, null);
+  // 新会话自己带着上下文，不能再把历史覆盖上去
+  assert.equal(needsHistorySeed(bound), false);
+  // 原对话和刚派生出来的那份都不受影响
+  assert.equal(forked.remoteSessionId, null);
+  assert.equal(source.remoteSessionId, "sess_1");
+});
+
+test("Runs 模式下服务端已经记住了前面的轮次，后续不再每轮重发历史", () => {
+  // Runs 模式没有响应 id；任务排队时连会话 id 也没带回来
+  const runsThread = {
+    id: "th_runs",
+    profileId: "local",
+    sessionKey: "dermes-th_runs",
+    remoteSessionId: null,
+    lastResponseId: null,
+    messages: [
+      message("u1", "user", "第一句", "done"),
+      message("a1", "assistant", "第一答", "done", { runId: "run_1", responseId: "" }),
+      message("u2", "user", "第二句", "done"),
+      message("a2", "assistant", "第二答", "done", { runId: "run_2", responseId: "" }),
+    ],
+    updatedAt: 0,
+  };
+  // 第一轮已经跑完：服务端记得它和中间的工具调用，再带 conversation_history 会把这些冲掉
+  assert.equal(hasCommittedServerTurn(runsThread), true);
+  assert.equal(needsHistorySeed(runsThread), false);
+
+  // 没跑完的不算：出错、被取消的那一轮服务端没有落库
+  for (const status of ["error", "cancelled", "streaming"]) {
+    const failed = { ...runsThread, messages: [message("u1", "user", "第一句", "done"), message("a1", "assistant", "半截", status, { runId: "run_1" })] };
+    assert.equal(hasCommittedServerTurn(failed), false, status);
+    assert.equal(needsHistorySeed(failed), true, status);
+  }
+  // 步数用尽的那一轮算落了库
+  assert.equal(hasCommittedServerTurn({ ...runsThread, messages: [message("a1", "assistant", "没做完", "incomplete", { runId: "run_1" })] }), true);
+  // 空的 runId / responseId 不算
+  assert.equal(hasCommittedServerTurn({ ...runsThread, messages: [message("a1", "assistant", "答完了", "done", { runId: "", responseId: "" })] }), false);
+  // 用户说的话不算服务端的轮次
+  assert.equal(hasCommittedServerTurn({ ...runsThread, messages: [message("u1", "user", "第一句", "done")] }), false);
+  // 响应链和服务端会话任有一个能续也算
+  assert.equal(hasCommittedServerTurn({ ...runsThread, messages: [], lastResponseId: "resp_1" }), true);
+  assert.equal(hasCommittedServerTurn({ ...runsThread, messages: [], remoteSessionId: "sess_1" }), true);
+});
+
+test("本地分支只在第一轮补种历史，答完一轮就关掉", () => {
+  const branch = {
+    id: "th_branch",
+    profileId: "local",
+    sessionKey: "dermes-th_branch",
+    remoteSessionId: null,
+    lastResponseId: null,
+    seedHistoryOnce: true,
+    messages: [
+      message("u1", "user", "原问题", "done"),
+      message("a1", "assistant", "原回答", "done", { responseId: "resp_1" }),
+    ],
+    updatedAt: 0,
+  };
+  // 第一轮要带：分支里服务端还什么都不知道
+  assert.equal(needsHistorySeed(branch), true);
+  // 第一轮没跑完：下一轮还得带
+  const interrupted = { ...branch, messages: [...branch.messages, message("u2", "user", "接着问", "done"), message("a2", "assistant", "半截", "error", { runId: "run_2" })] };
+  assert.equal(needsHistorySeed(interrupted), true);
+  // 跑完一轮之后关掉：之后每轮再带历史会覆盖服务端的工具上下文
+  const settled = settleTurn(interrupted, {
+    messageId: "a2",
+    responseId: "",
+    runId: "run_2",
+    incomplete: false,
+    cancelled: false,
+  });
+  assert.equal(settled.seedHistoryOnce, false);
+  assert.equal(needsHistorySeed(settled), false);
+  // 分支里没有可带的内容时没什么可补种
+  assert.equal(needsHistorySeed({ ...branch, messages: [] }), false);
 });
 
 test("分支点找不到时整份复制", () => {
@@ -231,4 +378,163 @@ test("等用户决定的审批卡片只认当前这一轮的回答", () => {
 test("会话键跟着对话 id 走", () => {
   assert.equal(sessionKeyOf("th_1"), "dermes-th_1");
   assert.equal(sessionKeyOf("remote-sess_1"), "dermes-remote-sess_1");
+});
+
+test("同一轮里先后来了多条审批，处理过的逐条归档，不互相覆盖", () => {
+  const first = { ...approval, approvalId: "prompt_1", commandPreview: "rm -rf build" };
+  const second = { ...approval, approvalId: "prompt_2", commandPreview: "git push --force" };
+  const third = { ...approval, approvalId: "prompt_3", commandPreview: "sudo systemctl restart app" };
+
+  let messageState = message("a1", "assistant", "先清理再推送", "streaming");
+  messageState = withRequestedApproval(messageState, first);
+  assert.equal(messageState.pendingApproval.approvalId, "prompt_1");
+  assert.deepEqual(messageState.approvalHistory, undefined);
+
+  // 第一条已经点了"允许一次"，第二条才来：第一条进历史，第二条挂在消息上
+  messageState = withRequestedApproval({ ...messageState, pendingApproval: { ...first, resolvedChoice: "once" } }, second);
+  assert.equal(messageState.pendingApproval.approvalId, "prompt_2");
+  assert.deepEqual(messageState.approvalHistory.map((a) => [a.approvalId, a.resolvedChoice]), [["prompt_1", "once"]]);
+
+  messageState = withRequestedApproval({ ...messageState, pendingApproval: { ...second, resolvedChoice: "deny" } }, third);
+  assert.equal(messageState.pendingApproval.approvalId, "prompt_3");
+  // 以前这里是直接覆盖，前两条的记录就没了
+  assert.deepEqual(
+    messageState.approvalHistory.map((a) => [a.approvalId, a.resolvedChoice]),
+    [
+      ["prompt_1", "once"],
+      ["prompt_2", "deny"],
+    ]
+  );
+
+  // 轨迹里列出的是历史加上已经有结论的当前这条；还没决定的当前这条不列
+  assert.deepEqual(approvalRecordsOf(messageState.approvalHistory, messageState.pendingApproval).map((a) => a.approvalId), ["prompt_1", "prompt_2"]);
+  assert.deepEqual(
+    approvalRecordsOf(messageState.approvalHistory, { ...third, resolvedChoice: "session" }).map((a) => a.approvalId),
+    ["prompt_1", "prompt_2", "prompt_3"]
+  );
+  assert.deepEqual(approvalRecordsOf(undefined, { ...approval, resolvedChoice: "once" }), [{ ...approval, resolvedChoice: "once" }]);
+  assert.deepEqual(approvalRecordsOf(undefined, approval), []);
+  assert.deepEqual(approvalRecordsOf(undefined, undefined), []);
+
+  // 上一条还没记下决定就来了新的：按任务已结束收起，不能悄悄丢掉
+  const superseded = withRequestedApproval(withRequestedApproval(message("a9", "assistant", "", "streaming"), first), second);
+  assert.deepEqual(superseded.approvalHistory, [{ ...first, resolvedChoice: "ended" }]);
+});
+
+test("一轮答完：提交续接点，并记下收尾时才拿到的会话 id", () => {
+  const threadOf = (extra = {}) => ({
+    id: "th_x",
+    profileId: "local",
+    sessionKey: "dermes-th_x",
+    lastResponseId: null,
+    messages: [
+      message("u1", "user", "看看目录", "done"),
+      message("a1", "assistant", "两个文件", "streaming", {
+        runId: "run_1",
+        responseId: "",
+        toolCalls: [{ callId: "c1", name: "terminal", arguments: "{}", status: "running" }],
+        pendingApproval: approval,
+      }),
+    ],
+    updatedAt: 0,
+    ...extra,
+  });
+
+  // Runs 模式、任务排队：started 事件没有会话 id，completed 事件才带回来
+  const settled = settleTurn(threadOf({ seedHistoryOnce: true }), {
+    messageId: "a1",
+    responseId: "",
+    runId: "run_1",
+    sessionId: "sess_late",
+    incomplete: false,
+    cancelled: false,
+  });
+  assert.equal(settled.remoteSessionId, "sess_late");
+  assert.equal(settled.seedHistoryOnce, false);
+  // Runs 模式没有响应 id，续接点保持原样
+  assert.equal(settled.lastResponseId, null);
+  assert.equal(settled.messages[1].status, "done");
+  assert.equal(settled.messages[1].errorMessage, undefined);
+  assert.equal(settled.messages[1].toolCalls[0].status, "done");
+  // 还挂着的审批卡片随任务结束收起
+  assert.equal(settled.messages[1].pendingApproval.resolvedChoice, "ended");
+  // 已经有的审批结论不被改写
+  assert.equal(
+    settleTurn(
+      {
+        ...threadOf(),
+        messages: threadOf().messages.map((m) => (m.pendingApproval ? { ...m, pendingApproval: { ...approval, resolvedChoice: "deny" } } : m)),
+      },
+      { messageId: "a1", responseId: "", incomplete: false, cancelled: false }
+    ).messages[1].pendingApproval.resolvedChoice,
+    "deny"
+  );
+  // 已经有的会话 id 不会被空的覆盖掉
+  assert.equal(settleTurn(threadOf({ remoteSessionId: "sess_old" }), { messageId: "a1", responseId: "", incomplete: false, cancelled: false }).remoteSessionId, "sess_old");
+  // Responses 模式：响应 id 就是续接点
+  const responses = settleTurn(threadOf({ lastResponseId: "resp_1" }), {
+    messageId: "a1",
+    responseId: "resp_2",
+    sessionId: null,
+    incomplete: false,
+    cancelled: false,
+  });
+  assert.equal(responses.lastResponseId, "resp_2");
+  assert.equal(responses.messages[1].responseId, "resp_2");
+  assert.equal(responses.remoteSessionId, null);
+
+  // 没做完：标成 incomplete，续接点照常提交，界面给出"继续执行"
+  const incomplete = settleTurn(threadOf(), { messageId: "a1", responseId: "resp_3", incomplete: true, cancelled: false });
+  assert.equal(incomplete.messages[1].status, "incomplete");
+  assert.equal(incomplete.lastResponseId, "resp_3");
+
+  // 传入的数据不被改动
+  const original = threadOf();
+  settleTurn(original, { messageId: "a1", responseId: "", incomplete: false, cancelled: false });
+  assert.equal(original.messages[1].status, "streaming");
+  assert.equal(original.messages[1].toolCalls[0].status, "running");
+});
+
+test("服务端取消的这一轮按 cancelled 收尾，续接点原样保留", () => {
+  const thread = {
+    id: "th_x",
+    profileId: "local",
+    sessionKey: "dermes-th_x",
+    remoteSessionId: "sess_1",
+    lastResponseId: "resp_prev",
+    seedHistoryOnce: false,
+    messages: [
+      message("u1", "user", "继续", "done"),
+      message("a1", "assistant", "写到一半", "streaming", {
+        runId: "run_2",
+        responseId: "resp_half",
+        toolCalls: [{ callId: "c1", name: "terminal", arguments: "{}", status: "running" }],
+        pendingApproval: approval,
+      }),
+    ],
+    updatedAt: 0,
+  };
+  const settled = settleTurn(thread, {
+    messageId: "a1",
+    // 被取消时后端把响应 id 留空
+    responseId: "",
+    runId: "run_2",
+    sessionId: "sess_1",
+    incomplete: false,
+    cancelled: true,
+  });
+  // 以前这一轮会被标成 done
+  assert.equal(settled.messages[1].status, "cancelled");
+  // 半截的响应 id 不能拿来续聊
+  assert.equal(settled.lastResponseId, "resp_prev");
+  assert.equal(settled.remoteSessionId, "sess_1");
+  assert.equal(settled.messages[1].toolCalls[0].status, "done");
+  assert.equal(settled.messages[1].pendingApproval.resolvedChoice, "cancelled");
+  // 被取消的轮次不算服务端落过库
+  assert.equal(lastCommittedResponseId(settled.messages), null);
+
+  // 被取消的这一轮不动"首轮补种历史"：下一轮还得带上
+  const branch = { ...thread, remoteSessionId: null, lastResponseId: null, seedHistoryOnce: true };
+  assert.equal(settleTurn(branch, { messageId: "a1", responseId: "", incomplete: false, cancelled: true }).seedHistoryOnce, true);
+  assert.equal(settleTurn(branch, { messageId: "a1", responseId: "", sessionId: "sess_new", incomplete: false, cancelled: false }).seedHistoryOnce, false);
 });

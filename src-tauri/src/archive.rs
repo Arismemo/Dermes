@@ -1,0 +1,218 @@
+//! Local archive only. No caller-controlled directory or general-purpose Finder command.
+use crate::AppState;
+use std::{
+    ffi::CString,
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Write},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawFd, FromRawFd},
+    },
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::State;
+
+const FAILED: &str = "无法写入下载目录，请检查权限和可用空间";
+const STALE: &str = "导出文件已变化，请在下载目录中核对";
+type Receipt = (PathBuf, u64, u64);
+static LAST: Mutex<Option<Receipt>> = Mutex::new(None);
+
+fn filename(title: &str) -> String {
+    let stem: String = title
+        .chars()
+        .take(48)
+        .map(|c| {
+            if c.is_alphanumeric() || "-_ ".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches([' ', '-', '_']);
+    if stem.is_empty() {
+        "Dermes".into()
+    } else {
+        stem.into()
+    }
+}
+
+fn current(receipt: &Receipt) -> bool {
+    fs::symlink_metadata(&receipt.0).is_ok_and(|m| {
+        m.is_file() && m.dev() == receipt.1 && m.ino() == receipt.2 && m.nlink() == 1
+    })
+}
+
+fn save(dir: &Path, title: &str, body: &str, date: &str) -> Result<Receipt, &'static str> {
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .map_err(|_| FAILED)?;
+    let base = format!("{}-{date}", filename(title));
+    for i in 1..=9999 {
+        let name = if i == 1 {
+            format!("{base}.md")
+        } else {
+            format!("{base}-({i}).md")
+        };
+        let leaf = CString::new(name.as_bytes()).map_err(|_| FAILED)?;
+        // The pinned directory and a single sanitized component avoid following a swapped path.
+        let fd = unsafe {
+            libc::openat(
+                folder.as_raw_fd(),
+                leaf.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_int,
+            )
+        };
+        if fd < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::AlreadyExists {
+                continue;
+            }
+            return Err(FAILED);
+        }
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        let m = file.metadata().map_err(|_| FAILED)?;
+        let receipt = (dir.join(name), m.dev(), m.ino());
+        if file
+            .write_all(body.as_bytes())
+            .and_then(|_| file.sync_all())
+            .is_err()
+        {
+            if current(&receipt) {
+                unsafe {
+                    libc::unlinkat(folder.as_raw_fd(), leaf.as_ptr(), 0);
+                }
+            }
+            return Err(FAILED);
+        }
+        if !current(&receipt) {
+            return Err(STALE);
+        }
+        return Ok(receipt);
+    }
+    Err("同名文件过多，请修改会话标题")
+}
+
+// Metadata is Markdown-escaped by the renderer. Check both representations of configured keys.
+fn redact_archive(profile: &crate::ProfileConfig, content: &str) -> String {
+    let mut safe = profile.redact(content);
+    for key in std::iter::once(&profile.api_key).chain(profile.bot_keys.values()) {
+        let mut escaped = String::new();
+        for c in key.trim().chars() {
+            if r"\`*_{}[]()<>!~|#".contains(c) {
+                escaped.push('\\');
+            }
+            escaped.push(c);
+        }
+        if !escaped.is_empty() && escaped != key.trim() {
+            safe = safe.replace(&escaped, "[redacted]");
+        }
+    }
+    safe
+}
+
+#[tauri::command]
+pub(crate) async fn export_thread_markdown(
+    state: State<'_, Arc<AppState>>,
+    mut title: String,
+    mut content: String,
+) -> Result<PathBuf, String> {
+    let profiles = state.config.lock().await.profiles.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        for profile in profiles {
+            title = profile.redact(&title);
+            content = redact_archive(&profile, &content);
+        }
+        let dir = dirs::home_dir().ok_or(FAILED)?.join("Downloads");
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        if unsafe { libc::localtime_r(&now, &mut local) }.is_null() {
+            return Err(FAILED);
+        }
+        let date = format!(
+            "{:04}-{:02}-{:02}",
+            local.tm_year + 1900,
+            local.tm_mon + 1,
+            local.tm_mday
+        );
+        let receipt = save(&dir, &title, &content, &date)?;
+        let path = receipt.0.clone();
+        *LAST.lock().map_err(|_| FAILED)? = Some(receipt);
+        Ok(path)
+    })
+    .await
+    .map_err(|_| FAILED.to_string())?
+    .map_err(String::from)
+}
+
+#[tauri::command]
+pub(crate) async fn reveal_thread_markdown(path: PathBuf) -> Result<(), String> {
+    let receipt = LAST.lock().map_err(|_| STALE)?.clone().ok_or(STALE)?;
+    if receipt.0 != path
+        || !current(&receipt)
+        || fs::symlink_metadata(path.parent().ok_or(STALE)?).map_or(true, |m| !m.is_dir())
+    {
+        return Err(STALE.into());
+    }
+    if tokio::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(path)
+        .status()
+        .await
+        .is_ok_and(|s| s.success())
+    {
+        Ok(())
+    } else {
+        Err("请在下载目录中查看导出文件".into())
+    }
+}
+
+#[test]
+fn exclusive_markdown_under_contention() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = std::env::temp_dir().join(format!("dermes-export-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let date = "2026-12-28";
+    let title = "../🦀中文: /";
+    assert_eq!(filename(title), "中文");
+    let first = save(&root, title, "first", date).unwrap();
+    assert!(first.0.ends_with("中文-2026-12-28.md"));
+    assert_eq!(
+        fs::metadata(&first.0).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(save(&root, title, "second", date)
+        .unwrap()
+        .0
+        .ends_with("中文-2026-12-28-(2).md"));
+    symlink(&first.0, root.join("中文-2026-12-28-(3).md")).unwrap();
+    symlink(&root, root.join("alias")).unwrap();
+    assert!(save(&root.join("alias"), title, "bad", date).is_err());
+    std::thread::scope(|s| {
+        let root = &root;
+        let writes: Vec<_> = (0..32)
+            .map(|i| s.spawn(move || save(root, title, &i.to_string(), date).unwrap()))
+            .collect();
+        for (i, w) in writes.into_iter().enumerate() {
+            let receipt = w.join().unwrap();
+            assert!(current(&receipt));
+            assert_eq!(fs::read_to_string(receipt.0).unwrap(), i.to_string());
+        }
+    });
+    assert_eq!(fs::read_to_string(first.0).unwrap(), "first");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn configured_secrets_in_body_and_escaped_labels() {
+    let profile = serde_json::from_value(serde_json::json!({
+        "id":"node","name":"Mock","base_url":"http://localhost","api_key":"mock_key",
+        "bot_keys":{"coder":"other_secret"}
+    }))
+    .unwrap();
+    let clean = redact_archive(&profile, r"# mock\_key mock_key other\_secret other_secret");
+    assert_eq!(clean, "# [redacted] [redacted] [redacted] [redacted]");
+}

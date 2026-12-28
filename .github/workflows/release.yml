@@ -99,7 +99,8 @@ jobs:
           esac
           bundle="src-tauri/target/$TARGET/release/bundle"
           app="$bundle/macos/Dermes.app"
-          dmg="$bundle/dmg/Dermes_${version}_${arch}.dmg"
+          # Tauri names the image with its own arch label (x64 for x86_64), so look it up by version.
+          dmg=$(ls "$bundle"/dmg/Dermes_"${version}"_*.dmg)
 
           codesign --verify --deep --strict "$app"
           test "$(lipo -archs "$app/Contents/MacOS/dermes")" = "$lipo_arch"

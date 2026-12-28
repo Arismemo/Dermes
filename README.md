@@ -1,6 +1,12 @@
-[English](README.md) · [简体中文](README.zh-CN.md)
+<div align="center">
+
+<img src="src-tauri/icons/128x128.png" width="72" alt="">
 
 # Dermes
+
+**A macOS client for [Hermes Agent](https://github.com/NousResearch/hermes-agent)**
+
+Switch agents, review changes and steer a running task from the conversation.
 
 [![CI](https://github.com/Arismemo/Dermes/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/Arismemo/Dermes/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Arismemo/Dermes?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
@@ -8,45 +14,90 @@
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-lightgrey?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
 [![Tauri: v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white&style=flat-square)](https://v2.tauri.app/)
 
-Dermes is a lightweight, native macOS desktop client for [Hermes Agent](https://github.com/NousResearch/hermes-agent), built with Tauri 2. It follows a progressive-minimalist design: a new window holds nothing but a title and an input box, and everything else appears only when it is needed.
+[Download for Mac](https://github.com/Arismemo/Dermes/releases/latest) · [Setup](#first-time-setup) · [Shortcuts](#keyboard-shortcuts) · [简体中文](README.zh-CN.md)
 
-> [!NOTE]
-> The interface text is in Chinese only. Release builds are ad-hoc signed and not notarized, so macOS asks for confirmation on first launch (see [Install](#install)).
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
+  <img width="100%" src="assets/screenshots/workspace-light.jpg" alt="Dermes workspace with agents on the left, conversations in the middle and a search performance comparison in the chat">
+</picture>
+
+Press `⌘B` to open the sidebar. Pick an agent on the left, then reopen its main chat or press `⌘N` for a separate conversation. Each space remembers where you left off. Press `⌘K` to search conversations and commands or check the active connection.
+
+The interface is in Simplified Chinese. These screenshots show the v0.6 UI with sample data and a simulated macOS window frame. Click a screenshot in the tour to enlarge it.
 
 ## Screenshots
 
-The screenshots were taken against a mock API server; all content in them is synthetic.
+### Follow a task as it runs
 
-**Day 0.** A new window is a title and an input box.
+Suppose you’re testing a cycling app and remember one more case. Send it while Hermes works. The instruction stays beside the part of the reply where you added it. When a command needs approval, review it in the same conversation.
 
-<img src="assets/screenshots/day-0.png" alt="Dermes on first launch: a dark window with only a centered title and an input box" width="720">
-
-| Inline approval | Execution trace |
+| Add a test case mid-reply | Review a terminal command |
 | --- | --- |
-| <img src="assets/screenshots/inline-approval.png" alt="An approval card under a running answer, asking to allow a terminal command, with buttons to allow once, allow for this session, or deny"> | <img src="assets/screenshots/execution-trace.png" alt="An expanded execution trace listing two tool calls and token usage, followed by the answer and a code block"> |
+| [![A request to test offline startup appears before the updated results](assets/screenshots/steering.jpg)](assets/screenshots/steering.jpg) | [![An inline approval offers one-time access, session access or denial](assets/screenshots/approval.jpg)](assets/screenshots/approval.jpg) |
 
-**Scheduled jobs.** The cron panel, opened from the command palette.
+On Gateway, expand a delegated task to see up to 30 recent log lines. Here the index check has finished and the offline cache tests are running. Send a follow-up to that worker or ask it to stop without interrupting the others. A queued instruction can miss the last tool call. HTTP shows only the available delegation input and result.
 
-<img src="assets/screenshots/cron-jobs.png" alt="The cron jobs panel listing one scheduled job with actions to run, pause, and delete">
+[![Three subagents with the offline test log and controls expanded](assets/screenshots/agents.jpg)](assets/screenshots/agents.jpg)
+
+### Choose a model and check context
+
+Open Compute Lens with `⌘M` to pick a provider, model and supported reasoning level for this conversation. Type `/ctx` to see what fills the context window. Category sizes are estimates. An idle, writable Gateway session can request compression.
+
+| Compute Lens · `⌘M` | Context breakdown · `/ctx` |
+| --- | --- |
+| [![Model search with a provider filter and high reasoning selected](assets/screenshots/lens.jpg)](assets/screenshots/lens.jpg) | [![Token estimates for instructions, memory, skills, history and tools](assets/screenshots/context.jpg)](assets/screenshots/context.jpg) |
+
+### Review file changes
+
+Bind a project with `/cwd <path>`. Reference a file with `@src/App.tsx`, a directory with `@src/` or tracked changes against HEAD with `@diff`. Check for secrets before sending. Local connections and SSH Gateway support workspace references. Remote HTTP cannot read files. Dermes keeps the draft and attachments if it detects a managed session that cannot accept references.
+
+On a supported Gateway, open `/rollback` to inspect the diff before restoring. **Checkpoints belong to the directory and can span conversations.** A restore requires two confirmations and can overwrite files or remove recent chat history. Save manual edits first.
+
+[![The checkpoint browser compares two revisions of a TypeScript file](assets/screenshots/rollback.jpg)](assets/screenshots/rollback.jpg)
+
+### Set up each agent
+
+Press `⌘I` to give an agent its own instructions, model, skills, memory and schedule. A development agent can run morning build checks while a writing agent keeps its own editorial preferences.
+
+| Identity and compute | Skills library |
+| --- | --- |
+| [![Agent profile with its model, reasoning level and project instructions](assets/screenshots/inspector.jpg)](assets/screenshots/inspector.jpg) | [![Installed skills with sources and enabled states](assets/screenshots/skills.jpg)](assets/screenshots/skills.jpg) |
+
+<details>
+<summary>See long-term memory and scheduled jobs</summary>
+
+| Project memory · `/memory` | Scheduled jobs · `/jobs` |
+| --- | --- |
+| [![Project conventions and performance targets in MEMORY.md](assets/screenshots/memory.jpg)](assets/screenshots/memory.jpg) | [![Build reports, data sync and weekly release notes](assets/screenshots/routines.jpg)](assets/screenshots/routines.jpg) |
+
+Local memory edits check for concurrent changes. Start a new session to use the saved snapshot. Remote Hermes 1.1.1 does not provide a complete memory snapshot for an agent. Gateway supports scheduling, pausing, resuming and deleting jobs. Running a job immediately requires the HTTP jobs API.
+
+</details>
 
 ## Features
 
-- **One window, three stages.** Stage 0 is a centered input box and nothing else. Stage 1 begins with the first message: the input docks to the bottom, tool activity runs as a single live line, and once there are two conversations the sidebar entry appears (hover the left edge to peek, press `⌘B` to pin). Stage 2 keeps the rest out of sight until it is asked for: the command palette (`⌘K` or `/`) holds sessions, nodes, model, working directory, fork, and scheduled jobs, and the title bar shows a node switcher only with two or more profiles.
-- **Two transports, negotiated automatically.** On connect Dermes reads `GET /v1/capabilities`. Nodes that expose the Runs API are driven through `POST /v1/runs`; others fall back to `POST /v1/responses`, so older Hermes installations keep working.
-- **Inline approvals.** When Hermes wants to run a protected operation, an approval card slides in under the running answer, naming the tool and the command. Allow once, allow for this session, or deny, with the mouse or with `Y`, `S`, `N`.
-- **Steer and real stop.** While a task runs, the input box stays available: text you enter is sent as a steer message and injected at the next tool boundary. `Esc` asks the server to stop the run instead of only closing the stream.
-- **Readable execution traces.** Reasoning summaries, tool calls with expandable input and output, steer notes, and token usage live in a three-level trace: one line by default, the step list on click, raw details on a second click.
-- **Attachments without buttons.** Paste a screenshot (`⌘V`) or drop images and text or code files onto the window. Thumbnails and file chips appear only while something is attached. Images go in as image data (up to 8 MB, downscaled when large) and text files up to 200 KB are inlined as context. Files that look like credentials (`.env`, `*.pem`, `*.key`) are skipped.
-- **Skills, working directory, and model per conversation.** `@` opens a completion list of the skills installed on the server. `/cwd <path>` binds the conversation to a working directory and `/model` overrides the model for that conversation only; each shows as a chip under the input that clears with one click.
-- **Sessions across platforms.** The sidebar merges local conversations with sessions started elsewhere (CLI, Telegram, Slack, cron) and tags each with its source. Opening one loads its history, and Fork on an answer branches the conversation from that point.
-- **Scheduled jobs.** `/jobs` opens the cron panel to list, create, run now, pause, resume, and delete jobs.
-- **Multiple nodes and SSH tunnels.** Profiles live in one TOML file, and a profile can open an SSH port forward before connecting. The node switcher appears only with two or more profiles; a status capsule appears only when the connection fails.
+- **Conversation history.** Browse local chats and sessions from other clients by source. Branch from a reply, or use `⌘⇧N` for a fresh conversation with the default agent.
+- **Roundtables.** Mention another agent with `@` or use `/group` to invite two to four agents to discuss a question. They take turns for up to two rounds and six replies. Press `Esc` to stop the discussion.
+- **Attachments.** Paste a screenshot or drop images, text or source files into the window. Images support up to 8 MB and text files up to 200 KB. Dermes skips common credential filenames such as `.env`, `*.pem` and `*.key`.
+- **Markdown export.** Press `⌘⇧E` to save the conversation to Downloads. The archive includes visible messages, reference labels and a folded trace. It omits raw tool payloads, attachments, approvals and child logs. Review the text for secrets before sharing.
+
+## Manage skills
+
+Open the library from `⌘K`, `/skills`, the bottom of the `@` menu or a bot's **管理技能** action. The bot shortcut locks the target. Only enabled skills appear in completion. `/skills install <identifier>` prefills a confirmation, and the official Hermes installer runs its security scan. Use a full GitHub path, `official/…`, an HTTPS SKILL.md URL without credentials or a Hermes install link.
+
+Local connections support editing, creating, Finder, opt-out from future bundled sync and explicit Git project trust for both `.hermes/skills` and `.agents/skills`. Only verified Hub and Dermes-created skills can be deleted. SSH Gateway supports installation and toggling with remote Python and PyYAML. Remote HTTP lists enabled skills only. Use `/learn` or hover over a completed reply to append an unsent draft. `/learn <material>`, `/plan` and chained skills go to Hermes. See [protocol and safety notes](docs/13-V05-INTEGRATION.md).
 
 ## How it works
 
 Dermes is a Tauri 2 app: a React interface rendered by the system WebKit view, with a Rust backend. The interface never calls Hermes itself. Every request and event stream goes through a Rust command, which keeps the API key out of the web view and needs no CORS configuration. The server stays the source of truth for the conversation context; Dermes only keeps a local copy of what was said.
 
-Stop, steer, and approvals need the Runs API. On servers that do not provide it, `Esc` only closes the local stream and the task keeps running on the server, the input box is disabled until the task ends, and approvals are not available.
+Gateway uses a fresh, profile-scoped ticket from `hermes -p <bot> gateway attach --json` over the local CLI or SSH. Dermes checks the profile and instance before using `/api/ws`. Routine probes never start or recover a daemon. API requests for a secondary bot use `/p/<bot>/` and the node key unless you specify a bot key. Dermes never looks up keys in Hermes `.env` files. Authorization or routing errors stay with that bot. A failed submission is never replayed on a different engine or bot.
+
+Creating a bot copies the skills of the default profile, which takes a moment and uses as much disk space as those skills.
+
+Gateway and Runs support stop, steer and approvals. With Responses, Esc only closes the local stream. Gateway can resume authorized DESK/TUI sessions in place. Opening history may bind legacy records or refresh server policy. A missing route or unavailable store can still block access. For API read-only history, confirm to copy up to 20 completed exchanges (8,000 characters each) into a new local conversation and send manually. If execution is unknown, check the original session before unlocking or sending again. Remote fork, remote deletion and running a scheduled job immediately require the API.
 
 ## Install
 
@@ -63,14 +114,7 @@ Dermes requires macOS 11 or later. Builds are produced and checked on Apple Sili
 
 ### First launch
 
-Release builds are ad-hoc signed and not notarized, so Gatekeeper refuses to open them until you approve. Either:
-
-1. In Finder, Control-click Dermes in Applications and choose Open, then confirm in the dialog. If the dialog offers no way to open the app, approve it under System Settings, Privacy & Security, Open Anyway.
-2. Or clear the quarantine flag in Terminal:
-
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/Dermes.app
-   ```
+The apps are ad-hoc signed and have not been notarized by Apple. Verify the download before opening it. If macOS blocks the first launch and you trust the source, find Dermes under **System Settings → Privacy & Security** and choose **Open Anyway**.
 
 ### Verify a download
 
@@ -82,9 +126,11 @@ shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 
 ## First-time setup
 
-### 1. Run a Hermes API server
+### 1. Choose a connection
 
-Dermes does not include an agent. It connects to the API server of a Hermes Agent installation, which listens on `http://127.0.0.1:8642` by default. Enable it and start the gateway as described in the upstream [API server documentation](https://hermesagent.com/docs/user-guide/features/api-server), and keep the API key at hand.
+Use `transport = "gateway"` for a running shared gateway with CLI access on this Mac or via SSH. The required `api_key` field may be empty here. For HTTP proxies, containers without a shell or older servers, choose `"api"` and configure the [API server](https://hermesagent.com/docs/user-guide/features/api-server) and key. API negotiates Runs or Responses. Set `"runs"` or `"responses"` to pin the endpoint.
+
+The default `"auto"` probes Gateway on loopback and SSH nodes. It selects API at connection time for HTTP-only hosts or when the CLI or gateway is absent. A rejected ticket or identity mismatch stops the connection. Explicit modes stay locked.
 
 Dermes is tested against Hermes Agent v1.1.1.
 
@@ -101,6 +147,10 @@ name = "Local Hermes"
 base_url = "http://127.0.0.1:8642"
 api_key = "<API key of your Hermes API server>"
 model = "hermes-agent"
+transport = "auto"
+
+[profiles.bot_keys]
+# coder = "<API_SERVER_KEY for coder>"
 ```
 
 The file stores the API key in plain text. Dermes writes it with `0600` permissions; keep it that way, especially if you edit the file yourself:
@@ -109,7 +159,7 @@ The file stores the API key in plain text. Dermes writes it with `0600` permissi
 chmod 600 ~/.config/dermes/config.toml
 ```
 
-Dermes re-reads the file whenever the window regains focus, so edits apply without a restart.
+**Rollback.** Change only the target profile’s `transport` to `"api"` above `[profiles.bot_keys]`, save, and return to Dermes. Confirm API in `⌘K`. This requires a working API endpoint and explicit credentials. Existing turns keep their original connection. Local history and drafts stay in place, with attachments held in memory until quit. Set `"auto"` or `"gateway"` to switch back. Connection time depends on the CLI and network.
 
 ### 3. Add a remote node (optional)
 
@@ -138,6 +188,16 @@ The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single 
 
 > Upgrading from HermesLite (v0.2): if `~/.config/dermes/config.toml` does not exist yet, Dermes copies `~/.config/hermes-lite/config.toml` on first launch and leaves the old file in place. Conversation history is not carried over.
 
+## Compute Lens and steering
+
+Press `⌘M` or enter `/m provider/keyword` in the composer. Tab and Shift+Tab cycle providers. Use ↑↓ to select a model and ←→ to adjust effort. With a query, use Option or Control plus ←→. Confirm with Enter or click a level. Search models directly in `⌘K`. In Dermes, use Window → Minimize to minimize the window.
+
+Your draft choice moves to the conversation on first send. The conversation overrides the expert bot, then the node, then the runtime default. Click the chip to change models, its middle segment to cycle effort, or × to restore inheritance. Manage local bot bindings with `/bots`. Recent choices and preferences are local to each node and bot.
+
+Optional fields inside a `[[profiles]]` entry, before `[profiles.bot_keys]`, include `provider = "openai"`, `reasoning_effort = "high"` and `reasoning_models = ["example-model", "lab-*"]`. Set `model` to a model served by that provider. The allowlist enables effort for IDs with missing metadata and supports a trailing prefix wildcard. Explicit negative capability flags take precedence.
+
+Steers appear on the right at the point reached when you submitted them, after any list, code block or table in progress. Unprocessed and unconfirmed instructions stay labeled. Older notes with no reliable position appear in a turn summary. Copy and fork still operate on the full reply.
+
 ## Keyboard shortcuts
 
 | Keys | Action |
@@ -145,23 +205,34 @@ The `ssh_tunnel` line is split into arguments for `ssh` without a shell. Single 
 | `Enter` | Send the message |
 | `Shift`+`Enter` | Insert a new line |
 | `Esc` | Close the top overlay; otherwise stop the running task |
-| `⌘K`, or `/` in an empty input box | Open the command palette |
+| `⌘K`, or `/` followed by Enter | Open the command palette |
 | `↑` `↓`, `Enter` | Move through the palette and run the selected action |
-| `⌘N` | New conversation |
-| `⌘B` | Pin or unpin the sidebar |
+| `⌘N` / `⌘⇧N` | New conversation here / with default Hermes |
+| `⌘1`–`⌘9` | Default agent / up to eight named agents |
+| `⌘I` | Agent inspector |
+| `⌘B` | Show or hide the sidebar |
 | `⌘,` | Open `config.toml` in the default editor |
-| `@` | Pick a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
+| `@` | Pick a bot or a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
 | `Enter` while a task is running | Send the text as a steer message |
 | `Y`, `S`, `N` | On an approval card: allow once, allow for this session, deny |
 
-Commands typed into the palette:
+Commands typed into the composer
 
 | Command | Action |
 | --- | --- |
 | `/cwd <path>` | Bind the current conversation to a working directory |
-| `/model` | Override the model for the current conversation |
-| `/jobs` | Open the cron jobs panel |
+| `⌘M`, `/m`, `/model` | Open Compute Lens with an optional search query |
+| `/e`, `/effort` | Focus the current model or pass a level, `min/l/m/h/xh`, or `default/off/reset` |
+| `/skills` | Skills library |
+| `/jobs`, `/cron` | Routines |
+| `/bots`, `/soul` | Identity and compute |
+| `/memory` | Long-term memory |
+| `/group` | Start a roundtable with 2 to 4 bots |
 | `/fork` | Branch the current conversation from its latest answer |
+| `/ctx`, `/context` | Inspect context composition. A writable, idle Gateway session can request compression and refresh the breakdown. |
+| `/export`, `⌘⇧E` | Save the visible conversation to a unique dated Markdown file in Downloads. Use the toast to reveal it in Finder. |
+| `/rollback` | Preview checkpoints shared by the Gateway session’s working directory. A two-step restore can overwrite or delete files and remove the latest chat turn. Truncated previews and the cumulative view are read-only. |
+| `/new`, `/reset`, `/compact` | The first two start a new chat outside Bot Chat. In Bot Chat all three request Gateway compression via `session.mutate` (`compress`). API reports it unavailable and sends no command text. |
 
 ## Build from source
 
@@ -193,7 +264,7 @@ codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.ap
 
 ## Documentation
 
-Design and implementation notes are in [`docs/`](docs): files `01` to `03` cover v0.2 and files `04` to `06` cover v0.3. They are written in Chinese.
+The [design notes](docs/) are in Chinese. Documents 01–08 cover v0.2–v0.4 and 09–14 cover v0.5. For v0.6 see the [design](docs/15-V06-DESIGN.md) and [implementation guide](docs/16-V06-IMPLEMENTATION.md).
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the development setup, the checks that CI runs, and the pull request flow. [CHANGELOG.md](CHANGELOG.md) lists what changed in each release.
 

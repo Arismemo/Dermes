@@ -1,6 +1,6 @@
 [package]
 name = "dermes"
-version = "0.3.0"
+version = "0.6.0"
 description = "Progressive minimalist macOS client for Hermes Agent"
 authors = ["you"]
 edition = "2021"
@@ -24,3 +24,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 eventsource-stream = "0.2"
 futures-util = "0.3"
 url = "2"
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+serde_yaml_ng = "0.10"
+libc = "0.2"
+sha2 = "0.11"
+regex = "1"

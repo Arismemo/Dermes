@@ -1,0 +1,204 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { History, X } from "lucide-react";
+import { parseUnifiedDiff, type CheckpointList, type Preview, type ReviewScope, type Target } from "../lib/rollback";
+
+type Props = {
+  target: Target;
+  streaming: boolean;
+  workingDir: string | null;
+  onClose: () => void;
+  onRestore: (scope: ReviewScope, hash: string, permit: number) => Promise<void>;
+};
+
+const lineColor = {
+  add: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+  del: "bg-red-500/10 text-red-800 dark:text-red-300",
+  hunk: "bg-violet-500/5 text-violet-600 dark:text-violet-300",
+  meta: "text-zinc-500 dark:text-zinc-400", context: "",
+};
+const subtle = "text-zinc-500 dark:text-zinc-400";
+const selected = "bg-zinc-200/75 dark:bg-zinc-700";
+const button = "rounded-lg px-3 py-2 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45";
+
+function Changes({ patch, parsed, cut }: {
+  patch: Preview; parsed: ReturnType<typeof parseUnifiedDiff>; cut: boolean;
+}) {
+  const [index, setIndex] = useState(0);
+  const [page, setPage] = useState(0);
+  const file = parsed.files[index];
+  const start = page * 300;
+  return <div className="min-w-0 min-h-0 flex flex-col">
+    {cut && <p role="alert" className="px-4 py-2 bg-amber-500/15 text-amber-800 dark:text-amber-300">
+      预览可能已截断，以下仅统计可见部分。单点差异最多 4000 字符，客户端上限 200 KiB。
+    </p>}
+    <div className="p-4 overflow-y-auto max-h-[38%] shrink-0 border-b border-zinc-500/15">
+      <div className="font-medium mb-2">变更预览 · {parsed.files.length} 个文件
+        <span className="ml-3 text-emerald-600 dark:text-emerald-400">+{parsed.totalAdditions}</span>
+        <span className="ml-2 text-red-600 dark:text-red-400">−{parsed.totalDeletions}</span>
+      </div>
+      {(!file || cut) && patch.stat && <pre className="overflow-auto selectable-text mb-2">{patch.stat}</pre>}
+      {!file && !patch.stat && <p className={subtle}>未返回差异，无法确认有可恢复的文件。</p>}
+      {parsed.files.slice(Math.floor(index / 80) * 80, Math.floor(index / 80) * 80 + 80).map((f, i) => {
+        const n = Math.floor(index / 80) * 80 + i;
+        return <button key={n} aria-pressed={index === n} onClick={() => { setIndex(n); setPage(0); }}
+          className={`w-full flex items-center text-left gap-3 py-1.5 px-2 rounded ${index === n ? selected : "hover:bg-zinc-500/10"}`}>
+          <span className={subtle}>{f.status}</span>
+          <bdi className="font-mono flex-1 break-all">{f.from && f.from + " → "}{f.path}</bdi>
+          {f.binary ? "二进制" : <span className="tabular-nums">+{f.additions} −{f.deletions}</span>}
+        </button>;
+      })}
+      {parsed.files.length > 80 && <div>
+        <button className={button} disabled={index < 80} onClick={() => { setIndex(index - 80); setPage(0); }}>上一组</button>
+        <button className={button} disabled={Math.floor(index / 80) * 80 + 80 >= parsed.files.length}
+          onClick={() => { setIndex(Math.floor(index / 80) * 80 + 80); setPage(0); }}>下一组</button>
+      </div>}
+    </div>
+    {file && <pre key={index + ":" + page} className="selectable-text flex-1 overflow-auto text-[12px] leading-5 py-3">
+      <code className="block w-max min-w-full">{file.lines.slice(start, start + 300).map((l, i) =>
+        <span key={i} className={`px-4 block ${lineColor[l.kind]}`}>{l.text || " "}</span>)}</code>
+    </pre>}
+    {file?.lines.length > 300 && <div className="px-3 py-1">
+      <button className={button} disabled={!page} onClick={() => setPage(page - 1)}>上一页</button>
+      {page + 1} / {Math.ceil(file.lines.length / 300)}
+      <button className={button} disabled={start + 300 >= file.lines.length} onClick={() => setPage(page + 1)}>下一页</button>
+    </div>}
+  </div>;
+}
+
+export function RollbackSheet({ target, streaming, workingDir, onClose, onRestore }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [list, setList] = useState<CheckpointList>();
+  const [hash, select] = useState<string>();
+  const [patch, setPatch] = useState<Preview>();
+  const [error, setError] = useState("");
+  const [armed, arm] = useState(false);
+  const [saving, save] = useState(false);
+  const request = useRef(0);
+  const inFlight = useRef(false);
+  const disconnected = useRef(false);
+  const scope = list?.scope;
+  const parsed = useMemo(() => patch && parseUnifiedDiff(patch.diff), [patch]);
+  const cut = !!(patch?.truncated || parsed?.truncated);
+  const mismatch = !!workingDir && workingDir !== scope?.cwd;
+  const allowed = !!(scope && hash && !cut && !mismatch && !streaming && !saving && !error &&
+    patch?.permit && parsed?.files.length && list?.checkpoints.some(c => c.hash === hash));
+
+  useLayoutEffect(() => {
+    const modal = dialog.current!;
+    modal.showModal();
+    return () => modal.close();
+  }, []);
+  useLayoutEffect(() => {
+    const blur = () => arm(false);
+    window.addEventListener("blur", blur);
+    return () => window.removeEventListener("blur", blur);
+  }, []);
+
+  function load(scope: ReviewScope, id: string) {
+    const seq = ++request.current;
+    select(id);
+    arm(false);
+    setPatch(undefined);
+    setError("");
+    invoke<Preview>(id ? "fetch_checkpoint_diff" : "fetch_session_total_diff",
+      { ...target, scope, ...(id && { hash: id }) }).then(result => {
+        if (request.current === seq) setPatch(result);
+      }).catch(err => { if (request.current === seq) setError(String(err)); });
+  }
+
+  useEffect(() => {
+    const seq = ++request.current;
+    const onDisconnect = new Channel<void>();
+    let live = true;
+    let opened: ReviewScope | null = null;
+    const release = () => {
+      if (opened) void invoke("dismiss_checkpoint_review", { ...target, scope: opened }).catch(() => {});
+    };
+    onDisconnect.onmessage = () => {
+      if (!live || inFlight.current) return;
+      disconnected.current = true;
+      ++request.current;
+      arm(false);
+      setPatch(undefined);
+      setList(undefined);
+      setError("连接已断开，请重新打开检查点");
+    };
+    invoke<CheckpointList>("list_session_checkpoints", { ...target, onDisconnect }).then(result => {
+      opened = result.scope;
+      if (request.current !== seq) { release(); return; }
+      const current = result.scope;
+      if (!result.enabled) throw "网关未启用检查点";
+      if (!current?.cwd || current.sessionId !== target.sessionId) throw "无法确认会话工作区";
+      setList(result);
+      if (result.checkpoints.length) load(current, result.checkpoints[0].hash);
+      else setError("当前工作区还没有检查点");
+    }).catch(err => { if (request.current === seq) setError(String(err)); });
+    return () => { live = false; ++request.current; release(); };
+  }, [target]);
+
+  async function restore() {
+    if (!allowed || !scope || !hash || !patch?.permit || disconnected.current || inFlight.current) return;
+    if (!armed) { arm(true); return; }
+    arm(false);
+    inFlight.current = true;
+    save(true);
+    try {
+      await onRestore(scope, hash, patch.permit);
+    } catch (err) {
+      setPatch(undefined);
+      setError(String(err));
+      inFlight.current = false;
+      save(false);
+    }
+  }
+
+  return <dialog ref={dialog} aria-label="文件检查点与安全回滚"
+    onCancel={e => { e.preventDefault(); if (!saving) armed ? arm(false) : onClose(); }}
+    onKeyDown={e => { if (e.repeat && ["Enter", " "].includes(e.key)) e.preventDefault(); }}
+    className="m-auto w-[min(94vw,940px)] h-[min(85vh,680px)] bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200
+      backdrop:bg-black/30 rounded-2xl shadow-2xl text-xs overflow-hidden">
+    <div className="flex flex-col h-full">
+      <header className="px-4 py-3 flex items-center gap-2 border-b border-zinc-500/15">
+        <History size={16}/><h2 className="font-semibold text-sm flex-1">文件检查点与安全回滚</h2>
+        {scope && <button disabled={saving} className={button + (hash === "" ? " " + selected : "")}
+          onClick={() => load(scope, "")}>本会话总变更</button>}
+        <button disabled={saving} className={button} aria-label="关闭" onClick={onClose}><X size={15}/></button>
+      </header>
+      {scope && <div className={`px-5 py-2 break-all ${subtle}`}>
+        {target.profileId} · @{target.botId} · {target.sessionId}　<bdi className="selectable-text">{scope.cwd}</bdi>
+        <p className="mt-1">{hash === "" ? "只读 · 从目录最早保留的检查点算起，可能跨越多次会话。" :
+          "此目录的检查点由多个会话共享，无法精确对应到某轮回答。"}</p>
+      </div>}
+      <div className="grid flex-1 min-h-0 grid-cols-[min(31%,215px)_1fr] border-y border-zinc-500/15">
+        <aside aria-label="检查点时间线" className="bg-zinc-500/5 overflow-y-auto p-2 border-r border-zinc-500/15">
+          {scope && list?.checkpoints.map(c => <button disabled={saving} key={c.hash} aria-pressed={c.hash === hash}
+            onClick={() => load(scope, c.hash)} title={c.hash}
+            className={`w-full text-left p-3 rounded-lg break-all ${c.hash === hash ? selected : "hover:bg-zinc-500/10"}`}>
+            <span className="font-mono">{c.hash.slice(0, 8)}</span>
+            <time className={`block my-1 ${subtle}`}>{c.timestamp.replace("T", " ").slice(0, 16)}</time>
+            <span className="line-clamp-3">{c.message}</span>
+          </button>)}
+        </aside>
+        {error ? <p role="alert" className="p-5">{error}</p> : patch && parsed ?
+          <Changes patch={patch} parsed={parsed} cut={cut}/> : <p className="p-5">正在读取检查点…</p>}
+      </div>
+      <footer className="flex flex-wrap items-center gap-3 px-5 py-4">
+        {armed && scope && <p role="alert" className="w-full text-amber-800 dark:text-amber-300 break-all leading-5">
+          将把整个工作区 <bdi>{scope.cwd}</bdi> 恢复至 {hash?.slice(0, 8)}，覆盖或删除磁盘文件，可能同时删除本会话最近一次提问及之后的聊天历史。
+          默认尝试保留手改，缺少写入记录时可能整树覆盖。按 Esc 撤销确认。
+        </p>}
+        <span className={`flex-1 min-w-36 ${subtle}`}>{streaming ? "正在生成，不能恢复" :
+          mismatch && scope ? "当前 /cwd 与会话目录不一致，只能预览" :
+          hash === "" ? "总变更仅供预览" : allowed ? "整树恢复会影响磁盘文件与聊天历史" :
+          saving ? "正在核实并恢复，请勿重复操作" : "需完整差异和空闲会话才可恢复"}</span>
+        <button className={button} disabled={saving} onClick={() => armed ? arm(false) : onClose()}>取消</button>
+        {hash !== "" && <button disabled={!allowed} onClick={e => { if (e.detail <= 1) void restore(); }}
+          className={`px-4 py-2 rounded-lg font-medium disabled:opacity-35 ${armed ?
+            "bg-amber-500 text-zinc-950" : "bg-zinc-800 text-white dark:bg-zinc-100 dark:text-black"}`}>
+          {armed ? "确认覆盖磁盘并恢复" : "恢复到此检查点"}
+        </button>}
+      </footer>
+    </div>
+  </dialog>;
+}

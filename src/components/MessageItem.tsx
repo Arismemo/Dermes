@@ -1,6 +1,10 @@
+import type { ChildScope } from "../lib/subagents";
+import { fileTurn } from "../lib/rollback";
+import { validAnchor } from "../lib/additions";
+import type { Addition } from "../types";
 import React, { useState } from "react";
 import {
-  Check,
+  Sparkles, Check,
   Copy,
   AlertCircle,
   GitBranch,
@@ -8,22 +12,28 @@ import {
   FileText,
 } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
+import { botAccentHex } from "../lib/bots";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
 
 interface MessageItemProps {
+  childScope?: ChildScope | null;
   message: ChatMessage;
   onDecideApproval?: (
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
   ) => void;
+  onOpenContext?: () => void;
+  onRollback?: () => void;
+  onLearnFromMessage?: () => void;
   onForkFromHere?: (messageId: string) => void;
   onContinueIncomplete?: () => void;
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+    const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
     const handleCopy = async () => {
@@ -35,6 +45,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     if (message.role === "user") {
       return (
         <div className="flex flex-col items-end py-2.5 gap-1.5">
+          {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">追加指令</span>}
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
               {message.images.map((src, idx) => (
@@ -60,6 +71,11 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               ))}
             </div>
           )}
+          {!!message.contextRefs?.length && (
+            <div className="flex flex-wrap justify-end gap-1 max-w-[80%]">
+              {message.contextRefs.map(label => <span key={label} className="rounded-md bg-zinc-500/10 px-2 py-0.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 break-all">@{label}</span>)}
+            </div>
+          )}
           {message.content && (
             <div className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words selectable-text">
               {message.content}
@@ -69,18 +85,59 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
       );
     }
 
+    const notes: Addition[] = message.additions ?? message.steeredNotes?.map((text, i) =>
+      ({ id: "legacy-" + i, text, status: "accepted" as const })) ?? [];
+    const inline: Addition[] = [], summary: Addition[] = [];
+    for (const note of notes) (validAnchor(message.content, note) ? inline : summary).push(note);
+    const renderNote = (note: Addition) => {
+      const live = message.status === "streaming";
+      const state = {
+        pending: live ? "正在追加…" : "追加指令未确认送达",
+        accepted: live ? "追加指令已接收" : "",
+        failed: "追加指令未确认送达",
+        undelivered: "本轮未处理此插话",
+      }[note.status];
+      return (
+        <div key={note.id} data-addition={note.id} className="my-2 ml-auto max-w-[85%] w-fit rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3 py-2 selectable-text">
+          <p className="text-sm whitespace-pre-wrap break-words">{note.text}</p>
+          {state && <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300 mt-1 break-words">
+            {state}{note.error && " · " + note.error}
+          </p>}
+        </div>
+      );
+    };
     const hasTrace =
+      Boolean(childScope !== null && message.subagents?.length) ||
       Boolean(message.reasoning) ||
       Boolean(message.toolCalls && message.toolCalls.length > 0);
 
     return (
       <div className="group py-3">
+        {/* 圆桌讨论里的一条发言：先写明是哪位专家说的 */}
+        {message.role === "assistant" && message.authorBotName && (
+          <div className="flex items-center gap-1.5 mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 select-none">
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: botAccentHex(message.authorBotId) }}
+            />
+            <span>{message.authorBotName}</span>
+            {message.authorBotId && (
+              <span className="font-mono text-[10.5px] text-zinc-400">
+                @{message.authorBotId}
+              </span>
+            )}
+          </div>
+        )}
         <ExecutionTrace
+          onOpenContext={onOpenContext}
+          childScope={childScope}
+          subagents={childScope === null ? undefined : message.subagents}
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}
-          steeredNotes={message.steeredNotes}
+          steeredNotes={notes.filter(n => n.status === "accepted").map(n => n.text)}
           usage={message.usage}
           approval={message.pendingApproval}
+          approvalHistory={message.approvalHistory}
           isStreaming={message.status === "streaming"}
         />
 
@@ -91,8 +148,8 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           />
         )}
 
-        {message.content ? (
-          <MarkdownRenderer content={message.content} />
+        {message.content || inline.length ? (
+          <MarkdownRenderer content={message.content} notes={inline} renderNote={renderNote} />
         ) : message.status === "streaming" &&
           !hasTrace &&
           !message.pendingApproval ? (
@@ -101,6 +158,27 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </div>
         ) : null}
 
+        {message.status === "streaming" && Boolean(message.activities?.length) && (
+          <p role="status" className="my-1 truncate text-xs text-teal-700 dark:text-teal-300">
+            {message.activities?.map(a => {
+              const subject = { memory: "记忆", skill_manage: "技能", compact: "上下文" }[a.name];
+              return <span key={a.name} className={a.failed ? "mr-3 text-amber-700 dark:text-amber-300" : "mr-3"}>
+                {a.failed ? subject + "处理失败" : a.name === "compact" ? "正在压缩上下文…" : "正在处理" + subject + "…"}
+              </span>;
+            })}
+          </p>
+        )}
+        {message.status === "streaming" && !message.activities?.length && !message.content && (
+          <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300">
+            {message.queued ? "已排队，等待运行" : message.runId || message.responseId ? "正在生成…" : "正在发送…"}
+          </p>
+        )}
+        {summary.length > 0 && <section className="my-3 border-t border-black/10 dark:border-white/10 pt-2">
+          <p className="text-xs text-right text-zinc-500">本轮插话摘要</p>
+          {summary.map(renderNote)}
+        </section>}
+
+        {message.status === "cancelled" && <p className="text-xs text-zinc-600 dark:text-zinc-300">本轮已中断</p>}
         {message.status === "incomplete" && onContinueIncomplete && (
           <div className="mt-2.5">
             <button
@@ -121,9 +199,9 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </div>
         )}
 
-        {message.content && message.status !== "streaming" && (
+        {(message.content || rollback) && message.status !== "streaming" && (
           <div className="mt-1 h-5 flex items-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity select-none">
-            <button
+            {message.content && <button
               type="button"
               onClick={handleCopy}
               className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
@@ -139,9 +217,9 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
                   <span>复制</span>
                 </>
               )}
-            </button>
+            </button>}
 
-            {onForkFromHere && (
+            {message.content && onForkFromHere && (
               <button
                 type="button"
                 onClick={() => onForkFromHere(message.id)}
@@ -152,6 +230,16 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
                 <span>分支</span>
               </button>
             )}
+            {message.content && message.status === "done" && onLearnFromMessage && (
+              <button type="button" onClick={onLearnFromMessage} title="填入 /learn 草稿"
+                className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">
+                <Sparkles size={12}/>沉淀为技能
+              </button>
+            )}
+            {rollback && <button type="button" onClick={onRollback} title="查看工作区检查点，不限定为本轮"
+              className="text-[11px] text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200">
+              ↺ 回滚变更
+            </button>}
           </div>
         )}
       </div>

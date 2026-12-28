@@ -25,9 +25,9 @@ npm run tauri dev
 | Path | Contents |
 | --- | --- |
 | `src/` | React interface. `App.tsx` holds the state and the event wiring, `components/` holds the views, and `lib/` holds pure logic together with its tests. |
-| `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `tunnel.rs` manages SSH port forwards; `hermes.rs` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints. |
+| `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `tunnel.rs` manages SSH port forwards; `hermes.rs` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints; `bots.rs` finds the expert bots of a node and reads and writes their files. |
 | `src-tauri/tauri.conf.json`, `src-tauri/capabilities/` | Tauri configuration and the permissions granted to the web view. |
-| `docs/` | Design and implementation notes, written in Chinese. Files `01` to `03` belong to v0.2, files `04` to `06` to v0.3. |
+| `docs/` | Design and implementation notes, written in Chinese. Files `01` to `03` belong to v0.2, files `04` to `06` to v0.3, files `07` and `08` to v0.4. |
 | `.github/workflows/` | `ci.yml` runs the checks, `release.yml` builds and publishes tagged releases. |
 
 ## Checks
@@ -53,6 +53,7 @@ cargo test
 
 - Keep the first-run interface empty. A control that is not needed to send a message belongs in the command palette or appears in reaction to an event. `docs/01-DESIGN.md` and `docs/04-REVIEW-AND-DESIGN.md` explain the reasoning.
 - The web view never calls Hermes. HTTP requests and event streams belong in Rust, and the API key stays on that side: the frontend receives profiles without keys.
+- A request for an expert bot carries a `botId` and is routed to `/p/<bot_id>/` in Rust. The web view never builds such a URL. When the gateway answers `404` for a bot, report it; never send the message to the default bot instead.
 - Fix a bug together with a test that fails without the fix, in the same commit.
 - Interface text is Chinese. Keep new strings consistent with the existing wording.
 - The documents in `docs/` are notes, not a specification. Where one disagrees with the code, the code is right; if a change makes a document stale, update it in the same pull request.
@@ -60,7 +61,7 @@ cargo test
 ## Branches, commits, and pull requests
 
 - Branch from `main` and keep to one change, or one closely related group of changes, per branch.
-- Commit subjects follow the existing history: a type, a colon, and a short summary, for example `新增: 支持导出会话` or `修复: 隧道握手期间 Esc 无效`. The types in use are `新增` (add), `修复` (fix), `重构` (refactor), and `优化` (improve). Summaries may be written in Chinese or English.
+- Commit subjects follow the existing history: a type, a colon, and a short summary, for example `新增: 支持导出会话` or `修复: 隧道握手期间 Esc 无效`. The types in use are `新增` (add), `修复` (fix), `重构` (refactor), and `优化` (improve); dependency updates use `升级` (upgrade). Summaries may be written in Chinese or English.
 - Reference the issue a change addresses in the pull request description.
 - Fill in the pull request template: say what changed and why, describe how you verified it, and tick the checks you ran.
 - For a user-visible change, add a line under `Unreleased` in `CHANGELOG.md`.

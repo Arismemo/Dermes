@@ -1,4 +1,8 @@
-@import "tailwindcss";
+/* 关掉自动探测：默认会从仓库根目录扫起，README、CHANGELOG 和 docs 里写到的类名会被当成在用，
+   一来多出一批没人用的样式，二来某段代码的样式要靠文档里恰好出现过才生效。只认源码目录和入口页面。 */
+@import "tailwindcss" source(none);
+@source "../src";
+@source "../index.html";
 
 @layer base {
   html,
@@ -38,4 +42,35 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(128, 128, 128, 0.38);
+}
+
+.column-motion {
+  flex: none;
+  height: 100%;
+  position: relative;
+  z-index: 2;
+}
+.column-motion[data-open="false"] {
+  width: 0;
+  pointer-events: none;
+}
+.column-motion > div, .drawer-motion > aside {
+  transition: transform 150ms cubic-bezier(.2,.75,.25,1), opacity 125ms ease-out;
+}
+.column-motion[data-open="false"] > div, .drawer-motion[data-open="false"] > aside {
+  transform: translateX(-16px);
+  opacity: 0;
+  pointer-events: none;
+}
+@starting-style {
+  .column-motion[data-open="true"] > div, .drawer-motion[data-open="true"] > aside {
+    transform: translateX(-16px);
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .column-motion > div, .drawer-motion > aside, aside *, nav *, header * {
+    transition: none !important;
+    animation: none !important;
+  }
 }

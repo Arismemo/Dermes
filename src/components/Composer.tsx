@@ -1,16 +1,25 @@
+import { ComputeCapsule } from "./ComputeCapsule";
+import { parseEffortAlias, formatEffortLabel, type EffectiveCompute } from "../lib/computeLens";
 import React, { useState, useRef, useEffect, useMemo } from "react";
-import { ArrowUp, FileText, Folder, Square, X, Zap } from "lucide-react";
-import type { ComposerAttachment, SkillSummary } from "../types";
-import { fileToAttachment } from "../lib/attachments";
+import { ArrowUp, FileText, Folder, Square, X } from "lucide-react";
+import type {
+  BotSummary,
+  ComposerAttachment,
+  MentionCandidate,
+  SkillSummary,
+} from "../types";
+import { fileToAttachment, filesFromClipboard, isSvgFile } from "../lib/attachments";
 import {
   SlashCommand,
   SkillToken,
-  completeSkill,
-  matchSkills,
+  matchMentions,
   parseSlashCommand,
   skillHintOf,
-  skillTokenBefore,
 } from "../lib/composerInput";
+import type { ComposerDraft } from "../lib/drafts";
+import { invoke } from "@tauri-apps/api/core";
+import type { WorkspacePathCandidate } from "../types";
+import { completeMentionToken, isSecretRelativePath, mentionTokenBeforeCaret, mergeMentions, type WorkspaceScope } from "../lib/contextRefs";
 import { SkillPopover } from "./SkillPopover";
 
 // 一次最多带这么多张图，再多模型也看不过来
@@ -18,28 +27,55 @@ const MAX_IMAGES = 6;
 
 export interface ComposerProps {
   centered: boolean;
+  draftKey: string;
+  draft: ComposerDraft;
+  onDraftChange: (change: (draft: ComposerDraft) => ComposerDraft) => void;
+  visible: boolean;
+  readOnly?: boolean;
   isStreaming: boolean;
+  /** 这会儿发不出去（比如正在读服务端会话的历史）。输入框照常可以打字，只是先不发送 */
+  sendBlocked?: boolean;
   /** 当前节点支持运行中插话时，生成期间输入的文字可以发给正在跑的任务 */
   canSteer: boolean;
   /** 服务端已安装的技能，敲 @ 时用来补全 */
   skills: SkillSummary[];
+  /** 当前节点上的专家分身。至少两个时敲 @ 才会把它们列进补全；不给就和以前一样只有技能 */
+  bots?: BotSummary[];
+  /** 当前对话发给哪个专家分身。它自己不出现在补全里 */
+  activeBotId?: string;
+  /** 当前对话是不是分身的永久主对话：在这里 /new 和 /reset 改发 /compact，不换会话 */
+  isCanonicalBotChat?: boolean;
   /** 当前对话的工作目录。没设置时界面上一片不留 */
   workingDir: string | null;
+  workspace?: WorkspaceScope;
   /** 当前对话覆盖的模型。没覆盖时界面上一片不留 */
-  modelOverride: { id: string; label: string } | null;
+  compute: EffectiveCompute;
   onSend: (
     text: string,
     attachments: ComposerAttachment[],
-    skillHint: string | null
+    skillHint: string | null,
+    fromDraft?: boolean
   ) => void;
-  onSteer: (text: string) => void;
+  onSteer: (text: string) => Promise<void>;
   onCancel: () => void;
   onNotify: (text: string) => void;
   onOpenCommandPalette: (query: string) => void;
-  onOpenJobsSheet: () => void;
+  onOpenSkills: (entry: import("../lib/skills").SkillEntry) => void;
+  focusVersion: number;
+  onOpenMemory: () => void;
+  onOpenRoutines: () => void;
+  onOpenIdentity?: () => void;
+  onOpenRoundtable?: () => void;
+  /** 普通对话里的 /new：开一段新对话 */
+  onNewChat?: () => void;
+  onOpenContext?: () => void;
+  onExport?: () => void;
+  onRollback: () => void;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
-  onSetModelOverride: (id: string | null) => void;
+  onOpenCompute: (query: string) => void;
+  onChangeEffort: (level: string | null) => void;
+  onClearCompute: () => void;
 }
 
 /** 工作目录胶囊上只显示最后一级目录名 */
@@ -50,28 +86,44 @@ function dirLabel(dir: string): string {
 
 export const Composer: React.FC<ComposerProps> = ({
   centered,
+  draftKey,
+  draft,
+  onDraftChange: update,
+  visible,
+  readOnly,
   isStreaming,
+  sendBlocked = false,
   canSteer,
   skills,
-  workingDir,
-  modelOverride,
+  bots = [],
+  activeBotId = "default",
+  isCanonicalBotChat = false,
+  workingDir, workspace,
+  compute,
   onSend,
   onSteer,
   onCancel,
   onNotify,
   onOpenCommandPalette,
-  onOpenJobsSheet,
-  onForkCurrentThread,
+  focusVersion, onOpenSkills, onOpenRoutines, onOpenMemory,
+  onOpenIdentity,
+  onOpenRoundtable,
+  onNewChat,
+  onExport, onOpenContext, onRollback, onForkCurrentThread,
   onSetWorkingDir,
-  onSetModelOverride,
+  onOpenCompute, onChangeEffort, onClearCompute,
 }) => {
-  const [input, setInput] = useState("");
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  // update 由父组件绑定到本次渲染的槽位，异步读文件及插话失败也写回原槽。
+  const { text: input, attachments } = draft;
+  const setInput = (text: string) => update(d => ({ ...d, text, textVersion: (d.textVersion ?? 0) + 1 }));
+  const setAttachments = (change: (a: ComposerAttachment[]) => ComposerAttachment[]) =>
+    update(d => ({ ...d, attachments: change(d.attachments) }));
   const [dragOver, setDragOver] = useState(false);
   // 光标前那个还没写完的 @，以及浮层里高亮的是第几项
-  const [skill, setSkill] = useState<{ token: SkillToken; index: number } | null>(
-    null
-  );
+  const [mention, setMention] = useState<{
+    token: SkillToken;
+    index: number;
+  } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // 光标位置。方向键挪光标不改内容、不触发 onChange，所以另外记一份
   const caretRef = useRef(0);
@@ -79,24 +131,49 @@ export const Composer: React.FC<ComposerProps> = ({
   // 用户按 Esc 关掉过哪个 @ 的补全，在换到下一个 @ 之前不再弹
   const dismissedTokenRef = useRef<number | null>(null);
 
-  const skillToken = skill?.token ?? null;
-  const skillIndex = skill?.index ?? 0;
-  const matchedSkills = useMemo(
-    () => (skillToken ? matchSkills(skills, skillToken.query) : []),
-    [skillToken, skills]
-  );
-  const popoverOpen = matchedSkills.length > 0;
+  React.useLayoutEffect(() => {
+    setMention(null);
+    setDragOver(false);
+    dismissedTokenRef.current = null;
+    caretAfterRenderRef.current = null;
+    caretRef.current = input.length;
+    textareaRef.current?.setSelectionRange(input.length, input.length);
+    if (visible) textareaRef.current?.focus();
+  }, [draftKey, visible, focusVersion]);
+
+  const skillToken = mention?.token ?? null;
+  const skillIndex = mention?.index ?? 0;
+  const query = skillToken?.query;
+  const lookup = visible && !isStreaming && workspace && query != null && (!query || !isSecretRelativePath(query))
+    ? JSON.stringify({ ...workspace, query }) : null;
+  const [completion, setCompletion] = useState<{ key: string; paths: WorkspacePathCandidate[]; error?: string }>();
+  useEffect(() => {
+    setCompletion(undefined);
+    if (!lookup) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      invoke<WorkspacePathCandidate[]>("complete_workspace_path", JSON.parse(lookup)).then(
+        paths => { if (!stale) setCompletion({ key: lookup, paths }); },
+        () => { if (!stale) setCompletion({ key: lookup, paths: [], error: workspace?.sshTarget ? "远端补全不可用，请核对会话目录和 SSH 权限" : "当前会话无法补全工作区路径" }); }
+      );
+    }, 80);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [lookup, draftKey]);
+  const matchedMentions = useMemo(() => {
+    if (query == null) return [];
+    const primary = matchMentions(bots, activeBotId, skills, query);
+    if (!lookup || (completion?.key === lookup && completion.error)) return primary;
+    const known = new Set([...bots.map(b => b.id), ...skills.map(s => s.name)].map(n => n.toLowerCase()));
+    return mergeMentions(primary, query, completion?.key === lookup ? completion.paths : [], known);
+  }, [query, skills, bots, activeBotId, completion, lookup]);
+  const popoverOpen = matchedMentions.length > 0;
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [input, attachments.length]);
-
-  useEffect(() => {
-    textareaRef.current?.focus();
-  }, [centered]);
+  }, [input, attachments.length, draftKey, visible, centered]);
 
   // 补全选中之后把光标放到技能名后面
   useEffect(() => {
@@ -108,7 +185,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [input]);
 
   const trackSkillToken = (text: string, caret: number) => {
-    const token = skillTokenBefore(text, caret);
+    const token = mentionTokenBeforeCaret(text, caret);
     // 光标已经离开那个 @ 了，下次再敲 @ 重新弹
     if (!token) dismissedTokenRef.current = null;
     const next =
@@ -116,7 +193,7 @@ export const Composer: React.FC<ComposerProps> = ({
         ? null
         : { token, index: 0 };
     // 还是同一个 @ 就保持原状，不然松开方向键时高亮会被重置
-    setSkill((prev) =>
+    setMention((prev) =>
       prev &&
       next &&
       prev.token.start === next.token.start &&
@@ -140,19 +217,25 @@ export const Composer: React.FC<ComposerProps> = ({
     trackSkillToken(el.value, caretRef.current);
   };
 
-  const applySkill = (skill: SkillSummary) => {
-    const next = completeSkill(input, caretRef.current, skill.name);
+  const applyMention = (candidate: MentionCandidate) => {
+    const next = completeMentionToken(input, caretRef.current, candidate.name, candidate.isDir);
     dismissedTokenRef.current = null;
     caretAfterRenderRef.current = next.caret;
     setInput(next.text);
-    setSkill(null);
+    if (candidate.isDir) trackSkillToken(next.text, next.caret);
+    else setMention(null);
     textareaRef.current?.focus();
   };
 
   const addFiles = async (files: File[]) => {
     let images = attachments.filter((item) => item.kind === "image").length;
     for (const file of files) {
-      if (file.type.startsWith("image/") && images >= MAX_IMAGES) {
+      // SVG 按文本带，不占图片的名额
+      if (
+        !isSvgFile(file) &&
+        file.type.startsWith("image/") &&
+        images >= MAX_IMAGES
+      ) {
         onNotify(`一次最多带 ${MAX_IMAGES} 张图片，多出来的没有带上：${file.name}`);
         continue;
       }
@@ -167,7 +250,7 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(e.clipboardData?.files ?? []);
+    const files = filesFromClipboard(e.clipboardData);
     if (files.length === 0) return;
     e.preventDefault();
     void addFiles(files);
@@ -199,17 +282,61 @@ export const Composer: React.FC<ComposerProps> = ({
       case "palette":
         onOpenCommandPalette("");
         break;
+      case "skills":
+        onOpenSkills({installTarget: command.installTarget});
+        break;
+      case "learn-sheet":
+        onOpenSkills({learn:true});
+        break;
+      case "memory":
+        onOpenMemory();
+        break;
       case "jobs":
-        onOpenJobsSheet();
+        onOpenRoutines();
         break;
-      case "model":
-        onOpenCommandPalette("模型");
+      case "bots":
+        onOpenIdentity?.();
         break;
+      case "group":
+        onOpenRoundtable?.();
+        break;
+      case "new-or-reset":
+        // 铁律 18：分身的永久 Bot Chat 不能换会话。在这里 /new 和 /reset 改发 /compact，
+        // 压缩上下文，长期合作记忆保留
+        if (isCanonicalBotChat) {
+          onSend("/compact", [], null, true);
+        } else {
+          onNewChat?.();
+        }
+        break;
+      case "compute":
+        onOpenCompute(command.query);
+        break;
+      case "effort": {
+        const parsed = parseEffortAlias(command.rawLevel);
+        if (!compute.supportsReasoning) onNotify("当前模型不支持调节思考强度");
+        else if (!parsed.valid || (parsed.effort && !compute.availableEfforts.includes(parsed.effort))) {
+          onNotify("当前模型无此档位，可用 " + ["default", ...compute.availableEfforts].join(" / "));
+        } else {
+          onChangeEffort(parsed.effort);
+          onNotify("思考强度 · " + formatEffortLabel(parsed.effort));
+        }
+        break;
+      }
       case "cwd":
         onSetWorkingDir(command.path);
         break;
       case "clear-cwd":
         onSetWorkingDir(null);
+        break;
+      case "context":
+        onOpenContext?.();
+        break;
+      case "export":
+        onExport?.();
+        break;
+      case "rollback":
+        onRollback();
         break;
       case "fork":
         onForkCurrentThread();
@@ -218,36 +345,42 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const submit = () => {
+    if (readOnly || sendBlocked) return;
     const trimmed = input.trim();
+    if (/^\/compact\s/i.test(trimmed)) {
+      onNotify("请单独输入 /compact，未发送消息");
+      return;
+    }
+    if (trimmed.toLowerCase() === "/compact") {
+      onSend("/compact", [], null, true);
+      return;
+    }
+    const command = trimmed ? parseSlashCommand(trimmed) : null;
+    if (command) {
+      runCommand(command);
+      if (command.kind !== "new-or-reset" || !isCanonicalBotChat) setInput("");
+      setMention(null);
+      return;
+    }
     if (!trimmed) {
       // 只有附件、没写文字也可以直接发
       if (!isStreaming && attachments.length > 0) {
-        onSend("看一下这些内容", attachments, null);
-        setAttachments([]);
+        onSend("看一下这些内容", attachments, null, true);
       }
       return;
     }
-    const command = parseSlashCommand(trimmed);
-    if (command) {
-      runCommand(command);
-      setInput("");
-      setSkill(null);
-      return;
-    }
     if (isStreaming) {
+      if (attachments.length) { onNotify("插话仅支持文字，附件已留在草稿中"); return; }
       if (canSteer) {
-        onSteer(trimmed);
-        setInput("");
-        setSkill(null);
+        void onSteer(input);
+        setMention(null);
       } else {
         onNotify("当前节点不支持运行中插话，等这一轮结束后再发送");
       }
       return;
     }
-    onSend(trimmed, attachments, skillHintOf(trimmed, skills));
-    setInput("");
-    setAttachments([]);
-    setSkill(null);
+    onSend(trimmed.startsWith("/") ? input : trimmed, attachments, skillHintOf(trimmed, skills), true);
+    setMention(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -256,15 +389,15 @@ export const Composer: React.FC<ComposerProps> = ({
       return;
     }
 
-    if (popoverOpen) {
+    if (popoverOpen || (skillToken && e.key === "Escape")) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const step = e.key === "ArrowDown" ? 1 : -1;
-        setSkill((prev) =>
+        setMention((prev) =>
           prev
             ? {
                 ...prev,
-                index: (prev.index + step + matchedSkills.length) % matchedSkills.length,
+                index: (prev.index + step + matchedMentions.length) % matchedMentions.length,
               }
             : prev
         );
@@ -273,7 +406,7 @@ export const Composer: React.FC<ComposerProps> = ({
       // Enter / Tab 选中；Shift+Enter 照常换行
       if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
         e.preventDefault();
-        applySkill(matchedSkills[Math.min(skillIndex, matchedSkills.length - 1)]);
+        applyMention(matchedMentions[Math.min(skillIndex, matchedMentions.length - 1)]);
         return;
       }
       if (e.key === "Escape") {
@@ -281,17 +414,11 @@ export const Composer: React.FC<ComposerProps> = ({
         e.preventDefault();
         e.stopPropagation();
         dismissedTokenRef.current = skillToken?.start ?? null;
-        setSkill(null);
+        setMention(null);
         return;
       }
     }
 
-    // 空输入框按 "/" 直接唤出命令面板
-    if (input.length === 0 && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      onOpenCommandPalette("");
-      return;
-    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submit();
@@ -363,12 +490,8 @@ export const Composer: React.FC<ComposerProps> = ({
               onKeyUp={syncCaret}
               onClick={syncCaret}
               onPaste={handlePaste}
-              disabled={isStreaming && !canSteer}
-              placeholder={
-                steerMode
-                  ? "补充一句要求，Enter 插话给正在运行的任务..."
-                  : "发消息给 Hermes..."
-              }
+              disabled={readOnly}
+              placeholder="发消息给 Hermes..."
               className="flex-1 max-h-[180px] resize-none bg-transparent text-[14.5px] leading-6 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none selectable-text disabled:opacity-60"
             />
 
@@ -385,7 +508,7 @@ export const Composer: React.FC<ComposerProps> = ({
               <button
                 type="button"
                 onClick={submit}
-                disabled={!canSubmit}
+                disabled={!canSubmit || sendBlocked || readOnly}
                 title={buttonTitle}
                 className={`w-7 h-7 rounded-xl text-white flex items-center justify-center shrink-0 disabled:opacity-20 transition-colors ${
                   steerMode
@@ -399,7 +522,7 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           {/* 上下文微胶囊：只有本对话设了工作目录或覆盖了模型才出现，点 × 即恢复默认 */}
-          {(workingDir || modelOverride) && (
+          {(workingDir || compute?.hasSessionOverride) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {workingDir && (
                 <span
@@ -418,30 +541,21 @@ export const Composer: React.FC<ComposerProps> = ({
                   </button>
                 </span>
               )}
-              {modelOverride && (
-                <span
-                  title={`本对话的模型：${modelOverride.label}`}
-                  className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-zinc-600 dark:text-zinc-300 select-none"
-                >
-                  <Zap className="w-3 h-3 opacity-70 shrink-0" />
-                  <span className="max-w-[12rem] truncate font-mono">{modelOverride.label}</span>
-                  <button
-                    type="button"
-                    onClick={() => onSetModelOverride(null)}
-                    title="恢复节点默认模型"
-                    className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              )}
+              {compute && <ComputeCapsule compute={compute} onOpen={() => onOpenCompute("")}
+                onChangeEffort={onChangeEffort} onClear={onClearCompute}/>}
             </div>
           )}
 
           <SkillPopover
-            skills={matchedSkills}
+            onOpenSkills={skillToken ? () => {
+              dismissedTokenRef.current = skillToken.start;
+              setMention(null);
+              onOpenSkills({mentionCaret:caretRef.current});
+            } : undefined}
+            workspaceError={completion?.key === lookup ? completion.error : undefined}
+            candidates={matchedMentions}
             selectedIndex={skillIndex}
-            onSelect={applySkill}
+            onSelect={applyMention}
           />
         </div>
       </div>

@@ -72,12 +72,18 @@ const MAX_HISTORY_CHARS: usize = 8000;
 pub struct SendMessagePayload {
     pub request_id: String,
     pub prompt: String,
+    pub workspace_context: Option<String>,
+    pub ssh_refs: Option<crate::workspace_refs::SshRefs>,
     #[serde(default)]
     pub images: Vec<ImageAttachmentInput>,
     pub previous_response_id: Option<String>,
     pub session_key: String,
     pub working_dir: Option<String>,
     pub model_override: Option<String>,
+    #[serde(default)]
+    pub provider_override: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
     pub skill_hint: Option<String>,
     /// 接续服务端上已有的会话时给它的 id（例如从 CLI 里点开的历史会话）。
     /// 不给就由服务端新建会话，并用 `session_key` 归到同一个对话名下。
@@ -87,10 +93,13 @@ pub struct SendMessagePayload {
     /// 只在没有 previous_response_id、也没有 session_id 时使用，三者从不同时出现。
     #[serde(default)]
     pub conversation_history: Vec<ConversationTurn>,
+    /// 发给哪个专家分身。为空或 `default` 时走节点自己的地址，否则走 `/p/<bot_id>/` 作用域路由。
+    #[serde(default)]
+    pub bot_id: Option<String>,
 }
 
 /// 取出要随请求发送的历史。已经能靠响应链或会话续接时不带，免得覆盖服务端自己的记录。
-fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
+pub(crate) fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
     let chained = payload
         .previous_response_id
         .as_deref()
@@ -98,19 +107,22 @@ fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
     if chained || payload.session_id.is_some() || payload.conversation_history.is_empty() {
         return None;
     }
-    let turns: Vec<Value> = payload
-        .conversation_history
-        .iter()
-        .rev()
-        .take(MAX_HISTORY_TURNS)
-        .rev()
-        .map(|turn| {
-            json!({
-                "role": turn.role,
-                "content": turn.content.chars().take(MAX_HISTORY_CHARS).collect::<String>(),
-            })
-        })
-        .collect();
+    // 前端预览以完整问答为一轮。这里也按同一单位限长，避免把 20 轮截成 10 轮。
+    let mut pairs = payload.conversation_history.windows(2)
+        .filter(|p| p[0].role == "user" && p[1].role == "assistant"
+            && !p[0].content.trim().is_empty() && !p[1].content.trim().is_empty())
+        .rev().take(MAX_HISTORY_TURNS).collect::<Vec<_>>();
+    pairs.reverse();
+    let mut turns = Vec::with_capacity(pairs.len() * 2);
+    for pair in pairs {
+        let q = &pair[0].content;
+        let a = &pair[1].content;
+        let q_limit = (MAX_HISTORY_CHARS / 2).max(MAX_HISTORY_CHARS.saturating_sub(a.chars().count()));
+        let question = q.chars().take(q_limit).collect::<String>();
+        let a_limit = MAX_HISTORY_CHARS - question.chars().count();
+        turns.push(json!({"role":"user","content":question}));
+        turns.push(json!({"role":"assistant","content":a.chars().take(a_limit).collect::<String>()}));
+    }
     (!turns.is_empty()).then_some(Value::Array(turns))
 }
 
@@ -118,6 +130,12 @@ fn conversation_history_of(payload: &SendMessagePayload) -> Option<Value> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    SubagentUpdated { subagent: crate::native_gateway::subagents::Child },
+    PausedUnknown { admission: crate::native_gateway::PausedUnknown },
+    Activity { name: String, running: bool, failed: bool },
+    QueueState { queued: bool },
+    PendingSteer { text: String },
+    WorkspaceResolved { labels: Vec<String>, notice: Option<String> },
     #[serde(rename_all = "camelCase")]
     Started {
         response_id: String,
@@ -150,6 +168,8 @@ pub enum StreamEvent {
     },
     #[serde(rename_all = "camelCase")]
     ApprovalRequested {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        choices: Option<Vec<String>>,
         run_id: String,
         approval_id: String,
         tool_name: String,
@@ -162,6 +182,12 @@ pub enum StreamEvent {
         choice: String,
     },
     #[serde(rename_all = "camelCase")]
+    SessionUsage {
+        input_tokens: u64,
+        output_tokens: u64,
+        total_tokens: u64,
+    },
+    #[serde(rename_all = "camelCase")]
     Usage {
         input_tokens: u64,
         output_tokens: u64,
@@ -171,12 +197,62 @@ pub enum StreamEvent {
     Completed {
         response_id: String,
         run_id: Option<String>,
+        /// 任务排队时创建响应里还没有会话 id，事件流里晚些才带出来的那个从这里交给前端
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
         incomplete: bool,
+        /// 在 CLI 或别处被取消的任务。它没有答完，前端不能把这一轮标成 done
+        cancelled: bool,
     },
     #[serde(rename_all = "camelCase")]
     Error {
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
+}
+
+/// Tauri 命令的拒绝与 Channel 的 error 事件保持同一结构，先到的回执即可用于分类。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ApiFailure {
+    pub message: String,
+    pub status: Option<u16>,
+    pub code: Option<String>,
+}
+
+impl From<String> for ApiFailure {
+    fn from(message: String) -> Self {
+        Self { message, status: None, code: None }
+    }
+}
+
+impl ApiFailure {
+    fn http(bot: Option<&str>, status: reqwest::StatusCode, body: &str) -> Self {
+        Self {
+            message: describe_request_failure(bot, status, body),
+            status: Some(status.as_u16()),
+            code: error_code_of(body),
+        }
+    }
+
+    fn stream(value: &Value, message: String) -> Self {
+        let fields = [&value["error"], &value["response"]["error"], &value["run"]["error"], value];
+        let code = fields.iter().find_map(|v| non_empty(&v["code"])).map(str::to_string);
+        let status = fields.iter().find_map(|v| v["status"].as_u64().or_else(|| v["status_code"].as_u64()))
+            .filter(|n| (400..=599).contains(n)).map(|n| n as u16);
+        Self { message, status, code }
+    }
+
+    fn event(&self) -> StreamEvent {
+        StreamEvent::Error { message: self.message.clone(), status: self.status, code: self.code.clone() }
+    }
+
+    fn report(self, emit: &(dyn Fn(StreamEvent) + Sync)) -> Self {
+        emit(self.event());
+        self
+    }
 }
 
 /// 这一轮对话走哪条传输。
@@ -188,9 +264,10 @@ enum Transport {
 }
 
 fn transport_of(profile: &ProfileConfig) -> Transport {
-    match profile.transport.as_deref().map(str::trim) {
-        Some("runs") => Transport::Runs,
-        Some("responses") => Transport::Responses,
+    use crate::transport::TransportMode;
+    match profile.transport_mode() {
+        TransportMode::Runs => Transport::Runs,
+        TransportMode::Responses => Transport::Responses,
         _ => Transport::Auto,
     }
 }
@@ -298,6 +375,40 @@ fn parse_capabilities(cap: &Value) -> NodeCapabilities {
     }
 }
 
+/// 请求指定的专家分身是不是 default 以外的。是的话这一轮要走 `/p/<bot_id>/` 作用域路由。
+fn secondary_bot_of(bot_id: Option<&str>) -> Option<&str> {
+    crate::bots::secondary_bot_of(bot_id)
+}
+
+/// 分身路由被网关拒绝时的指引。只有发给具名分身的请求才会用到；别的情况返回 `None`，照常报错。
+///
+/// 铁律 16：`/p/<bot>` 回 404 说明网关没有多路复用，绝不能改发到 default 去顶替，
+/// 那会把发给这个分身的任务写进 default 的记忆里。
+fn bot_routing_error(bot: &str, status: reqwest::StatusCode) -> Option<String> {
+    match status.as_u16() {
+        404 | 405 => Some(format!(
+            "网关未启用多路复用（/p/{bot} 返回 404）。请打开专家分身面板一键开启，或在 ~/.hermes/config.yaml 设置 gateway.multiplex_profiles: true 后重启 hermes gateway"
+        )),
+        401 | 403 => Some(format!(
+            "分身 @{bot} 拒绝了这把 API Key（/p/{bot}/ 按分身自己的 API_SERVER_KEY 校验）。请检查 config.toml 的 [profiles.bot_keys]，HTTP {}", status.as_u16()
+        )),
+        _ => None,
+    }
+}
+
+/// 请求失败时给用户看的原因。发给具名分身的请求遇到路由被拒，换成该怎么做。
+pub(crate) fn describe_request_failure(
+    bot_id: Option<&str>,
+    status: reqwest::StatusCode,
+    detail: &str,
+) -> String {
+    match secondary_bot_of(bot_id) {
+        Some(bot) => bot_routing_error(bot, status),
+        None => None,
+    }
+    .unwrap_or_else(|| describe_http_failure(status, detail))
+}
+
 /// 发一轮对话。节点支持 Runs 且这条会话不在 `previous_response_id` 链上时优先走 `/v1/runs`，
 /// 这样才有服务端真停止、插话和审批；否则走兼容所有版本的 `/v1/responses`。
 pub async fn execute_agent_turn(
@@ -307,7 +418,7 @@ pub async fn execute_agent_turn(
     payload: SendMessagePayload,
     run_id_slot: Arc<Mutex<Option<String>>>,
     channel: Channel<StreamEvent>,
-) -> Result<(), String> {
+) -> Result<(), ApiFailure> {
     let emit = |event: StreamEvent| {
         // 推送失败（例如窗口已关闭）不影响后续解析
         let _ = channel.send(event);
@@ -322,7 +433,13 @@ async fn execute_agent_turn_with(
     payload: SendMessagePayload,
     run_id_slot: Arc<Mutex<Option<String>>>,
     emit: &(dyn Fn(StreamEvent) + Sync),
-) -> Result<(), String> {
+) -> Result<(), ApiFailure> {
+    // 专家分身的作用域路由：整个节点配置派生成 `/p/<bot_id>/` 前缀，密钥与隧道沿用。
+    // 代号不合法就什么都不发。
+    let profile = match secondary_bot_of(payload.bot_id.as_deref()) {
+        Some(bot) => profile.scoped_to_bot(Some(bot))?,
+        None => profile,
+    };
     let prefer_runs = match transport_of(&profile) {
         Transport::Runs => true,
         Transport::Responses => false,
@@ -334,20 +451,24 @@ async fn execute_agent_turn_with(
         .as_deref()
         .is_some_and(|id| !id.is_empty());
 
-    if prefer_runs && !chained {
-        match stream_via_runs_api(&client, &profile, &payload, &run_id_slot, emit).await {
-            Ok(()) => return Ok(()),
-            // 探测误判，或者网关禁用了 runs：这次请求没有在服务端留下任何东西，改走 Responses
-            Err(RunsOutcome::Unavailable) => {}
-            Err(RunsOutcome::Failed(message)) => return Err(message),
-        }
+    // 只能在 POST 前选端点。即使 404/405 也不能用另一条路重发。
+    if chained && transport_of(&profile) == Transport::Runs {
+        return Err("当前会话仍在 Responses 链上，无法用锁定的 Runs 端点续聊，请新建会话或切回 API 自动选择".to_string().into());
     }
-    stream_via_responses_api(client, profile, &payload, emit).await
+    if prefer_runs && !chained {
+        stream_via_runs_api(&client, &profile, &payload, &run_id_slot, emit).await
+    } else {
+        stream_via_responses_api(client, profile, &payload, emit).await
+    }
 }
 
-enum RunsOutcome {
-    Unavailable,
-    Failed(String),
+fn apply_model_options(body: &mut Value, payload: &SendMessagePayload) {
+    if let Some(provider) = payload.provider_override.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["provider"] = json!(provider);
+    }
+    if let Some(effort) = payload.reasoning_effort.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["model_options"] = json!({"reasoning":{"effort":effort}});
+    }
 }
 
 fn effective_model(profile: &ProfileConfig, payload: &SendMessagePayload) -> String {
@@ -396,7 +517,7 @@ fn responses_input(payload: &SendMessagePayload) -> Value {
 }
 
 /// 附加给这一轮的 instructions。Hermes 会把它叠加到系统提示词之上，不破坏原有工具与记忆。
-fn build_extra_instructions(working_dir: Option<&str>, skill_hint: Option<&str>) -> Option<String> {
+pub(crate) fn build_extra_instructions(working_dir: Option<&str>, skill_hint: Option<&str>) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(dir) = working_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
         let dir = expand_tilde(dir);
@@ -423,7 +544,7 @@ fn build_extra_instructions(working_dir: Option<&str>, skill_hint: Option<&str>)
 }
 
 /// `~/x` 写成家目录下的绝对路径再发给服务端。
-fn expand_tilde(path: &str) -> String {
+pub(crate) fn expand_tilde(path: &str) -> String {
     match path.strip_prefix("~/") {
         Some(rest) => dirs::home_dir()
             .map(|home| home.join(rest).to_string_lossy().to_string())
@@ -484,11 +605,12 @@ async fn stream_via_runs_api(
     payload: &SendMessagePayload,
     run_id_slot: &Mutex<Option<String>>,
     emit: &(dyn Fn(StreamEvent) + Sync),
-) -> Result<(), RunsOutcome> {
+) -> Result<(), ApiFailure> {
     let mut body = json!({
         "model": effective_model(profile, payload),
         "input": runs_input(payload),
     });
+    apply_model_options(&mut body, payload);
     if let Some(instructions) =
         build_extra_instructions(payload.working_dir.as_deref(), payload.skill_hint.as_deref())
     {
@@ -514,35 +636,23 @@ async fn stream_via_runs_api(
 
     let response = match response {
         Ok(response) if response.status().is_success() => response,
-        // 端点不存在或被网关禁用：这次请求没在服务端留下任何东西
-        Ok(response) if matches!(response.status().as_u16(), 404 | 405) => {
-            return Err(RunsOutcome::Unavailable)
-        }
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_http_failure(status, &detail);
-            emit(StreamEvent::Error {
-                message: message.clone(),
-            });
-            return Err(RunsOutcome::Failed(message));
+            return Err(ApiFailure::http(payload.bot_id.as_deref(), status, &profile.redact(&detail)).report(emit));
         }
         Err(err) => {
             let message = format!("请求 /v1/runs 失败: {}", concise_error(err));
-            emit(StreamEvent::Error {
-                message: message.clone(),
-            });
-            return Err(RunsOutcome::Failed(message));
+            let error = ApiFailure::from(message).report(emit);
+            return Err(error);
         }
     };
 
     let created: Value = response.json().await.unwrap_or(Value::Null);
     let Some(run_id) = first_str(&created, &["run_id", "id"]) else {
         let message = "Hermes 没有返回 run_id".to_string();
-        emit(StreamEvent::Error {
-            message: message.clone(),
-        });
-        return Err(RunsOutcome::Failed(message));
+        let error = ApiFailure::from(message).report(emit);
+        return Err(error);
     };
     let run_id = run_id.to_string();
     // 先记下 run_id 再订阅事件：用户此刻按 Esc，cancel_stream 才知道该停哪一个远端任务
@@ -552,15 +662,18 @@ async fn stream_via_runs_api(
     let session_id = match first_str(&created, &["session_id"]) {
         Some(session_id) => Some(session_id.to_string()),
         None => fetch_run_status(client, profile, &run_id)
-            .await
+            .await.ok()
             .and_then(|status| non_empty(&status["session_id"]).map(str::to_string)),
     };
     emit(StreamEvent::Started {
         response_id: String::new(),
         run_id: Some(run_id.clone()),
-        session_id,
+        session_id: session_id.clone(),
     });
 
+    if created["status"] == "queued" {
+        emit(StreamEvent::QueueState { queued: true });
+    }
     let events = client
         .get(format!(
             "{}/v1/runs/{}/events",
@@ -577,28 +690,25 @@ async fn stream_via_runs_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_http_failure(status, &detail);
-            emit(StreamEvent::Error {
-                message: message.clone(),
-            });
+            let error = ApiFailure::http(None, status, &profile.redact(&detail)).report(emit);
             // run 已经在服务端跑起来了，订阅不上就没有人看着它：停掉，不让它在后台失控
-            let _ = stop_run(client, profile, &run_id).await;
-            return Err(RunsOutcome::Failed(message));
+            if !matches!(error.code.as_deref(), Some("unknown_execution" | "admission_queued")) {
+                let _ = stop_run(client, profile, &run_id).await;
+            }
+            return Err(error);
         }
         Err(err) => {
             let message = format!("订阅 /v1/runs/{run_id}/events 失败: {}", concise_error(err));
-            emit(StreamEvent::Error {
-                message: message.clone(),
-            });
+            let error = ApiFailure::from(message).report(emit);
             let _ = stop_run(client, profile, &run_id).await;
-            return Err(RunsOutcome::Failed(message));
+            return Err(error);
         }
     };
 
+    // 创建时已经查到的会话 id 记进状态机，收尾时随 completed 事件再交给前端一次
     let mut tracker = ResponseTracker::for_run(run_id);
-    consume_sse(response, &mut tracker, emit)
-        .await
-        .map_err(RunsOutcome::Failed)
+    tracker.session_id = session_id;
+    consume_sse(client, profile, response, &mut tracker, emit).await
 }
 
 async fn stream_via_responses_api(
@@ -606,7 +716,7 @@ async fn stream_via_responses_api(
     profile: ProfileConfig,
     payload: &SendMessagePayload,
     emit: &(dyn Fn(StreamEvent) + Sync),
-) -> Result<(), String> {
+) -> Result<(), ApiFailure> {
     let chained = payload
         .previous_response_id
         .as_deref()
@@ -621,6 +731,7 @@ async fn stream_via_responses_api(
     if let Some(previous) = chained {
         body["previous_response_id"] = json!(previous);
     }
+    apply_model_options(&mut body, payload);
     if let Some(instructions) =
         build_extra_instructions(payload.working_dir.as_deref(), payload.skill_hint.as_deref())
     {
@@ -637,6 +748,9 @@ async fn stream_via_responses_api(
         // 同一对话的各轮落在服务端同一个会话名下
         .header("X-Hermes-Session-Key", session_key_of(payload))
         .json(&body);
+    if let Some(key) = idempotency_key_of(&payload.request_id) {
+        request = request.header("Idempotency-Key", key);
+    }
     // 接续服务端上已有的会话：续的是会话本身，而不是链上的某一条响应
     if chained.is_none() {
         if let Some(session_id) = payload.session_id.as_deref().filter(|id| !id.is_empty()) {
@@ -650,18 +764,12 @@ async fn stream_via_responses_api(
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
-            let message = describe_http_failure(status, &detail);
-            emit(StreamEvent::Error {
-                message: message.clone(),
-            });
-            return Err(message);
+            return Err(ApiFailure::http(payload.bot_id.as_deref(), status, &profile.redact(&detail)).report(emit));
         }
         Err(err) => {
             let message = format!("请求 /v1/responses 失败: {}", concise_error(err));
-            emit(StreamEvent::Error {
-                message: message.clone(),
-            });
-            return Err(message);
+            let error = ApiFailure::from(message).report(emit);
+            return Err(error);
         }
     };
 
@@ -675,50 +783,138 @@ async fn stream_via_responses_api(
     {
         tracker.session_id = Some(session_id.to_string());
     }
-    consume_sse(response, &mut tracker, emit).await
+    consume_sse(&client, &profile, response, &mut tracker, emit).await
 }
 
-/// 读 SSE 字节流直到终态。流在没有终态事件时断开，也要通知前端退出 streaming 态。
+/// 读 SSE 字节流直到终态。流在终态之前断开时不能当成跑完了：
+/// Runs 模式先查一次任务的真实状态，Responses 模式要求终态事件或明确的 [DONE] 标志。
 async fn consume_sse(
+    client: &Client,
+    profile: &ProfileConfig,
     response: reqwest::Response,
     tracker: &mut ResponseTracker,
     emit: &(dyn Fn(StreamEvent) + Sync),
-) -> Result<(), String> {
+) -> Result<(), ApiFailure> {
+    let mut delegates = crate::delegation::ApiDelegates::default();
     let mut stream = response.bytes_stream().eventsource();
-    while let Some(item) = stream.next().await {
+    loop {
+        let item = match stream.next().await {
+            Some(item) => item,
+            // 流在终态之前就结束了
+            None => break,
+        };
         let event = match item {
             Ok(event) => event,
+            Err(EventStreamError::Transport(_)) if tracker.run_id.is_some() => break,
             Err(err) => {
                 let message = format!("SSE 流中断: {}", concise_stream_error(err));
-                emit(StreamEvent::Error {
-                    message: message.clone(),
-                });
-                return Err(message);
+                let error = ApiFailure::from(message).report(emit);
+                return Err(error);
             }
         };
-        match tracker.handle(&event.event, &event.data) {
+        if event.data.trim() == "[DONE]" && tracker.run_id.is_none() {
+            tracker.saw_done_marker = true;
+        }
+        let mut step = tracker.handle(&event.event, &event.data);
+        if let Step::Continue(events) = &mut step {
+            delegates.project(profile, events);
+        }
+        if let Step::Complete(events) | Step::Fail(events, _) = &mut step {
+            if let Ok(value) = serde_json::from_str::<Value>(&event.data) {
+                if let Some(text) = non_empty(&value["pending_steer"]) {
+                    events.insert(0, StreamEvent::PendingSteer { text: text.into() });
+                }
+            }
+        }
+        match step {
             Step::Continue(events) => events.into_iter().for_each(emit),
             Step::Complete(events) => {
                 events.into_iter().for_each(emit);
-                return Ok(());
+                break;
             }
-            Step::Fail(events, message) => {
+            Step::Fail(events, error) => {
                 events.into_iter().for_each(emit);
-                return Err(message);
+                return Err(error);
             }
         }
     }
+    if tracker.saw_terminal {
+        return Ok(());
+    }
 
-    emit(tracker.completed(tracker.last_response_id.clone(), false));
-    Ok(())
+    // 没等到终态事件流就断了（网关崩溃、隧道闪断）。跑到一半的回答不能标成 done。
+    if let Some(run_id) = tracker.run_id.clone() {
+        // Runs 模式：任务在服务端，查一次真实状态。跑完了就按它收尾，终态里的正文和用量也在状态里；
+        // 被取消、失败各归各位；还在跑或者查不到，就是真的断在半路了
+        let status = fetch_run_status(client, profile, &run_id).await
+            .map_err(|failure| failure.report(emit))?;
+        let status = &status;
+        // Hermes 的 run_projection 还会以 200 返回未决或仍在排队的任务，不能伪造 HTTP 状态。
+        let pending = match status["status"].as_str() {
+            Some("unknown") => Some(("unknown_execution", "该轮执行结果未知")),
+            Some("queued") => Some(("admission_queued", "服务端已受理并排队")),
+            _ => None,
+        };
+        if let Some((code, message)) = pending {
+            return Err(ApiFailure { message: message.into(), status: None, code: Some(code.into()) }.report(emit));
+        }
+        if tracker.session_id.is_none() {
+            tracker.session_id = non_empty(&status["session_id"]).map(str::to_string);
+        }
+        if let Some(kind) = non_empty(&status["status"]).filter(|kind| is_terminal_status(kind)) {
+            if let Some(text) = non_empty(&status["pending_steer"]) {
+                emit(StreamEvent::PendingSteer { text: text.into() });
+            }
+            if is_cancelled(kind, status) {
+                emit(tracker.completed(String::new(), false, true));
+                return Ok(());
+            }
+            let incomplete = is_incomplete(kind, status);
+            if !incomplete && is_failure(kind) {
+                // 服务端记了原因就照它报，没记才按断流报
+                let message = stated_error_of(status)
+                    .unwrap_or_else(|| RUN_STREAM_ENDED_EARLY.to_string());
+                return Err(ApiFailure::stream(status, message).report(emit));
+            }
+            // 仅在 GET 证实已完成时按原始 UTF-8 前缀补尾。失败、取消和部分结果均不能补发。
+            if kind == "completed" && !incomplete && status["completed"] != false
+                && status["partial"] != true && status["interrupted"] != true && status["error"].is_null()
+            {
+                if let Some(tail) = non_empty(&status["output"])
+                    .and_then(|output| output.strip_prefix(tracker.emitted_text_buf.as_str()))
+                    .filter(|tail| !tail.is_empty())
+                {
+                    emit(StreamEvent::TextDelta { delta: tail.to_owned() });
+                }
+            }
+            tracker.terminal_events(status, incomplete, false).into_iter().for_each(emit);
+            return Ok(());
+        }
+        return Err(ApiFailure::from(RUN_STREAM_ENDED_EARLY.to_owned()).report(emit));
+    }
+
+    // 部分兼容反代只发 [DONE] 不发 response.completed。裸 EOF 不能提交半截响应 id。
+    if tracker.has_emitted_text_delta || !tracker.last_response_id.is_empty() {
+        if !tracker.saw_done_marker {
+            return Err(ApiFailure::from("响应流在终态前断开，执行结果尚未确认".to_owned()).report(emit));
+        }
+        emit(tracker.completed(tracker.last_response_id.clone(), false, false));
+        return Ok(());
+    }
+    let message = "响应流意外断开，未收到任何内容".to_string();
+    let error = ApiFailure::from(message).report(emit);
+    Err(error)
 }
+
+/// Runs 的事件流在终态之前断开、而且查不到任务已经结束时报给前端的错误
+const RUN_STREAM_ENDED_EARLY: &str = "事件流在任务结束前意外断开";
 
 /// 一条 SSE 事件处理后状态机的走向
 #[derive(Debug)]
 enum Step {
     Continue(Vec<StreamEvent>),
     Complete(Vec<StreamEvent>),
-    Fail(Vec<StreamEvent>, String),
+    Fail(Vec<StreamEvent>, ApiFailure),
 }
 
 /// 同时认两套事件名：`/v1/responses` 的 `response.*`，以及 `/v1/runs` 的 `tool.*`、`message.*`、`run.*`。
@@ -728,6 +924,7 @@ struct ResponseTracker {
     last_response_id: String,
     current_tool_call_id: String,
     has_emitted_text_delta: bool,
+    emitted_text_buf: String,
     has_emitted_reasoning_delta: bool,
     /// output_item 的 id 到 call_id 的对应关系：参数增量事件只带 item_id，不带 call_id
     call_ids_by_item: HashMap<String, String>,
@@ -739,8 +936,15 @@ struct ResponseTracker {
     /// 最近一个开始了还没结束的工具
     run_open_tool_id: Option<String>,
     run_tools_seen: HashSet<String>,
+    // 此类工具只把类别和状态交给 UI，参数和预览不会进入 IPC 或本地对话。
+    private_calls: HashMap<String, String>,
+    private_finished: HashSet<String>,
+    compacting: bool,
     approvals_seen: HashSet<String>,
     last_interim_text: String,
+    /// 是否收到过终态事件。流在它之前断开时，这一轮不能当作答完
+    saw_terminal: bool,
+    saw_done_marker: bool,
 }
 
 impl ResponseTracker {
@@ -751,12 +955,29 @@ impl ResponseTracker {
         }
     }
 
-    fn completed(&self, response_id: String, incomplete: bool) -> StreamEvent {
+    fn completed(&self, response_id: String, incomplete: bool, cancelled: bool) -> StreamEvent {
         StreamEvent::Completed {
             response_id,
             run_id: self.run_id.clone(),
+            session_id: self.session_id.clone(),
             incomplete,
+            cancelled,
         }
+    }
+
+    fn activity(&mut self, id: String, name: &str, finished: bool, failed: bool) -> Vec<StreamEvent> {
+        if self.private_finished.contains(&id) {
+            return Vec::new();
+        }
+        if finished {
+            self.private_finished.insert(id.clone());
+        } else if self.private_calls.contains_key(&id) {
+            return Vec::new();
+        }
+        self.private_calls.insert(id, name.to_owned());
+        let running = self.private_calls.iter()
+            .any(|(key, tool)| tool == name && !self.private_finished.contains(key));
+        vec![StreamEvent::Activity { name: name.into(), running, failed }]
     }
 
     fn handle(&mut self, event: &str, data: &str) -> Step {
@@ -767,6 +988,14 @@ impl ResponseTracker {
         let Ok(parsed) = serde_json::from_str::<Value>(data) else {
             return Step::Continue(Vec::new());
         };
+        // 排队中的任务在创建响应里还没有会话 id，后面的事件才带出来：见到就记下，收尾时交给前端
+        if self.session_id.is_none() {
+            if let Some(session_id) = first_str(&parsed, &["session_id"])
+                .or_else(|| non_empty(&parsed["run"]["session_id"]))
+            {
+                self.session_id = Some(session_id.to_string());
+            }
+        }
         // SSE 的 event 名缺省为 message 时退回 JSON 里的 type（Responses）或 event（Runs）
         let event_type = if !event.is_empty() && event != "message" {
             event
@@ -778,6 +1007,19 @@ impl ResponseTracker {
         };
 
         let events = match event_type {
+            "hermes.status" if self.run_id.is_none() => {
+                let running = match parsed["kind"].as_str() {
+                    Some("lifecycle") if non_empty(&parsed["text"]).is_some_and(|t| t.starts_with("🗜️ Compacting context — ")) => true,
+                    Some("compacted") => false,
+                    _ => return Step::Continue(vec![]),
+                };
+                if self.compacting == running {
+                    return Step::Continue(vec![]);
+                }
+                self.compacting = running;
+                vec![StreamEvent::Activity { name: "compact".into(), running, failed: false }]
+            }
+            "run.queued" | "run.started" => vec![StreamEvent::QueueState { queued: event_type == "run.queued" }],
             "response.created" | "response.in_progress" => {
                 let id = response_id_of(&parsed);
                 if id.is_empty() || !self.last_response_id.is_empty() {
@@ -809,7 +1051,8 @@ impl ResponseTracker {
             // 工具调用之间的中途评注。already_streamed 说明同一段文字已经走正文增量下发过了
             "message.interim" => {
                 let text = first_str(&parsed, &["text", "delta"]).unwrap_or_default();
-                if parsed["already_streamed"].as_bool() == Some(true) || text.trim().is_empty() {
+                if parsed["already_streamed"].as_bool() == Some(true) || text.trim().is_empty()
+                    || self.emitted_text_buf.trim_end().ends_with(text.trim_end()) {
                     Vec::new()
                 } else {
                     self.last_interim_text = text.to_string();
@@ -842,7 +1085,7 @@ impl ResponseTracker {
                 // 认不出属于哪个工具调用的增量直接丢弃，前端同样对不上条目
                 let call_id = self.resolve_call_id(&parsed);
                 match non_empty(&parsed["delta"]) {
-                    Some(delta) if !call_id.is_empty() => vec![StreamEvent::ToolCallArgsDelta {
+                    Some(delta) if !call_id.is_empty() && !self.private_calls.contains_key(&call_id) => vec![StreamEvent::ToolCallArgsDelta {
                         call_id,
                         delta: delta.to_string(),
                     }],
@@ -867,6 +1110,10 @@ impl ResponseTracker {
                                 .insert(item_id.to_string(), call_id.clone());
                         }
                         self.current_tool_call_id = call_id.clone();
+                        let name = item["name"].as_str().unwrap_or("");
+                        if matches!(name, "memory" | "skill_manage") {
+                            return Step::Continue(self.activity(call_id, name, is_done, false));
+                        }
                         vec![StreamEvent::ToolCallStarted {
                             call_id,
                             name: item["name"].as_str().unwrap_or("").to_string(),
@@ -879,8 +1126,12 @@ impl ResponseTracker {
                         if !is_done && item["output"].is_null() {
                             Vec::new()
                         } else {
+                            let call_id = self.call_id_for_output(item, &parsed);
+                            if let Some(name) = self.private_calls.get(&call_id).cloned() {
+                                return Step::Continue(self.activity(call_id, &name, true, false));
+                            }
                             vec![StreamEvent::ToolCallFinished {
-                                call_id: self.call_id_for_output(&item, &parsed),
+                                call_id,
                                 output: collect_text(&item["output"]),
                             }]
                         }
@@ -937,29 +1188,36 @@ impl ResponseTracker {
             | "run.cancelled"
             | "run.canceled"
             | "response.cancelled"
+            | "response.canceled"
             | "run.failed"
             | "response.failed"
             | "error"
             | "run.error"
             | "run.timeout"
             | "run.interrupted" => {
+                self.saw_terminal = true;
+                // 在 CLI 或别处被取消的任务：这一轮是 cancelled，不当作答完
+                if is_cancelled(event_type, &parsed) {
+                    return Step::Complete(vec![self.completed(String::new(), false, true)]);
+                }
                 // 撞上步数上限不算失败：已有的回答保留，界面给出"继续执行"
                 let incomplete = is_incomplete(event_type, &parsed);
                 if !incomplete && is_failure(event_type) {
-                    let message = error_message_of(&parsed);
-                    return Step::Fail(
-                        vec![StreamEvent::Error {
-                            message: message.clone(),
-                        }],
-                        message,
-                    );
+                    let error = ApiFailure::stream(&parsed, error_message_of(&parsed));
+                    return Step::Fail(vec![error.event()], error);
                 }
-                return Step::Complete(self.terminal_events(&parsed, incomplete));
+                return Step::Complete(self.terminal_events(&parsed, incomplete, true));
             }
 
-            // run.queued、run.steered、subagent.* 等进度类事件没有对应的界面元素
+            // HTTP 只有委派工具本身，没有当前共享会话的子代理权限。
             _ => Vec::new(),
         };
+        // 包含真正显示的评注及分隔符，严禁模糊匹配后拼接相似正文。
+        for event in &events {
+            if let StreamEvent::TextDelta { delta } = event {
+                self.emitted_text_buf.push_str(delta);
+            }
+        }
         Step::Continue(events)
     }
 
@@ -988,11 +1246,11 @@ impl ResponseTracker {
     }
 
     /// 终态事件：先补上没有以增量下发的那部分正文，再报用量，最后通知前端这一轮结束。
-    fn terminal_events(&mut self, parsed: &Value, incomplete: bool) -> Vec<StreamEvent> {
+    fn terminal_events(&mut self, parsed: &Value, incomplete: bool, include_output: bool) -> Vec<StreamEvent> {
         let mut events = Vec::new();
         // Runs 的终态自带完整回答。正文没有以增量下发时（或只剩步数用尽后的总结）在这里补上，
         // 已经作为中途评注出现过的同一段文字不再重复。
-        if !self.has_emitted_text_delta {
+        if include_output && !self.has_emitted_text_delta {
             if let Some(output) = non_empty(&parsed["output"]) {
                 if output.trim() != self.last_interim_text.trim() {
                     events.push(StreamEvent::TextDelta {
@@ -1010,7 +1268,7 @@ impl ResponseTracker {
                 self.last_response_id = id.to_string();
             }
         }
-        events.push(self.completed(self.last_response_id.clone(), incomplete));
+        events.push(self.completed(self.last_response_id.clone(), incomplete, false));
         events
     }
 
@@ -1025,6 +1283,9 @@ impl ResponseTracker {
         let name = first_str(parsed, &["tool", "tool_name", "name"])
             .unwrap_or("tool")
             .to_string();
+        if matches!(name.as_str(), "memory" | "skill_manage") {
+            return self.activity(call_id, &name, false, false);
+        }
         let arguments = match parsed.get("arguments").or_else(|| parsed.get("args")) {
             Some(Value::String(text)) => text.clone(),
             Some(value @ Value::Object(_)) => value.to_string(),
@@ -1040,6 +1301,20 @@ impl ResponseTracker {
     }
 
     fn run_tool_completed(&mut self, parsed: &Value) -> Vec<StreamEvent> {
+        let explicit = run_tool_call_id(parsed);
+        let named = first_str(parsed, &["tool", "tool_name", "name"]);
+        let tracked = explicit.as_ref().and_then(|id| self.private_calls.get(id)).cloned();
+        if let Some(name @ ("memory" | "skill_manage")) = tracked.as_deref().or(named) {
+            // 旧网关未带 id 时仅匹配同名调用，不能误结束另一个并发工具。
+            let id = explicit.or_else(|| self.private_calls.iter()
+                .find(|(id, tool)| *tool == name && !self.private_finished.contains(*id))
+                .map(|(id, _)| id.clone()));
+            return match id {
+                Some(id) => self.activity(id, name, true, parsed["error"] == true),
+                None if parsed["error"] == true => vec![StreamEvent::Activity { name: name.into(), running: false, failed: true }],
+                None => vec![],
+            };
+        }
         // 没带 id 的结束事件对应当前最近一个还没结束的工具
         let mut call_id = match run_tool_call_id(parsed) {
             Some(call_id) => Some(call_id),
@@ -1086,6 +1361,7 @@ impl ResponseTracker {
             remember_approval_generation(&run_id, &approval_id, generation);
         }
         vec![StreamEvent::ApprovalRequested {
+            choices: None,
             run_id,
             approval_id,
             tool_name: first_str(parsed, &["tool_name", "tool"])
@@ -1114,10 +1390,37 @@ fn run_tool_output(parsed: &Value) -> String {
     }
 }
 
+/// 终态是不是失败了。事件名（`run.failed`）和 run 状态（`failed`）用的是同一个词。
 fn is_failure(event_type: &str) -> bool {
+    let kind = event_type.rsplit('.').next().unwrap_or(event_type);
+    matches!(kind, "failed" | "error" | "timeout" | "interrupted")
+}
+
+/// 终态是不是被取消的：事件名或状态字段写着 cancelled / canceled。
+/// 两套事件里状态的落点不一样，依次看事件自身、`run` 和 `response`。
+fn is_cancelled(event_type: &str, parsed: &Value) -> bool {
+    let kind = event_type.rsplit('.').next().unwrap_or(event_type);
+    matches!(kind, "cancelled" | "canceled")
+        || matches!(
+            non_empty(&parsed["status"])
+                .or_else(|| non_empty(&parsed["run"]["status"]))
+                .or_else(|| non_empty(&parsed["response"]["status"])),
+            Some("cancelled") | Some("canceled")
+        )
+}
+
+/// `GET /v1/runs/{id}` 报的这个状态是不是终态。还在排队、运行、等审批的都不算。
+fn is_terminal_status(status: &str) -> bool {
     matches!(
-        event_type,
-        "run.failed" | "response.failed" | "error" | "run.error" | "run.timeout" | "run.interrupted"
+        status,
+        "completed"
+            | "incomplete"
+            | "cancelled"
+            | "canceled"
+            | "failed"
+            | "error"
+            | "timeout"
+            | "interrupted"
     )
 }
 
@@ -1141,7 +1444,7 @@ fn is_incomplete(event_type: &str, parsed: &Value) -> bool {
 }
 
 /// 终态事件里的用量。字段名在 Responses 与 Runs 两套里各有一种写法。
-fn usage_event(parsed: &Value) -> Option<StreamEvent> {
+pub(crate) fn usage_event(parsed: &Value) -> Option<StreamEvent> {
     let usage = parsed
         .get("usage")
         .filter(|usage| usage.is_object())
@@ -1177,15 +1480,25 @@ fn remember_approval_generation(run_id: &str, approval_id: &str, generation: i64
     cache.insert(approval_cache_key(run_id, approval_id), generation);
 }
 
-/// 取出并清掉这条审批的执行代次；没记过就是 None。
-fn take_approval_generation(run_id: &str, approval_id: &str) -> Option<i64> {
+/// 这条审批记下的执行代次。只读不删：请求没送到的话，重试时还要拿它拼请求体。
+fn peek_approval_generation(run_id: &str, approval_id: &str) -> Option<i64> {
     approval_generations()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .remove(&approval_cache_key(run_id, approval_id))
+        .get(&approval_cache_key(run_id, approval_id))
+        .copied()
 }
 
-async fn fetch_run_status(client: &Client, profile: &ProfileConfig, run_id: &str) -> Option<Value> {
+/// 服务端收下了审批结果，记下的执行代次才用完
+fn clear_approval_generation(run_id: &str, approval_id: &str) {
+    approval_generations()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&approval_cache_key(run_id, approval_id));
+}
+
+async fn fetch_run_status(client: &Client, profile: &ProfileConfig, run_id: &str) -> Result<Value, ApiFailure> {
+    let unavailable = || ApiFailure::from(RUN_STREAM_ENDED_EARLY.to_owned());
     let response = client
         .get(format!(
             "{}/v1/runs/{}",
@@ -1196,11 +1509,17 @@ async fn fetch_run_status(client: &Client, profile: &ProfileConfig, run_id: &str
         .timeout(PROBE_TIMEOUT)
         .send()
         .await
-        .ok()?;
+        .map_err(|_| unavailable())?;
     if !response.status().is_success() {
-        return None;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(ApiFailure::http(None, status, &profile.redact(&body)));
     }
-    response.json::<Value>().await.ok()
+    let status = response.json::<Value>().await.map_err(|_| unavailable())?;
+    if !status.is_object() || non_empty(&status["run_id"]).is_some_and(|id| id != run_id) {
+        return Err(unavailable());
+    }
+    Ok(status)
 }
 
 async fn post_json(
@@ -1239,34 +1558,20 @@ pub async fn steer_run(
     profile: &ProfileConfig,
     run_id: &str,
     text: &str,
-) -> Result<(), String> {
-    let base = format!("{}/v1/runs/{}", profile.base_url, encode_path(run_id));
-    let response = post_json(client, &format!("{base}/steer"), &profile.api_key, &json!({ "text": text })).await;
-    // 有的小版本把插话接口叫 messages
-    let response = match response {
-        Ok(response) if matches!(response.status().as_u16(), 404 | 405) => {
-            post_json(
-                client,
-                &format!("{base}/messages"),
-                &profile.api_key,
-                &json!({ "text": text, "content": text }),
-            )
-            .await
-        }
-        other => other,
-    };
-    match response {
-        Ok(response) if response.status().is_success() => Ok(()),
-        Ok(response) if matches!(response.status().as_u16(), 404 | 405 | 501) => {
-            Err("当前服务端版本不支持运行中插话".to_string())
-        }
-        Ok(response) => {
-            let status = response.status();
-            let detail = response.text().await.unwrap_or_default();
-            Err(describe_http_failure(status, &detail))
-        }
-        Err(err) => Err(format!("插话失败: {}", concise_error(err))),
+) -> Result<(), ApiFailure> {
+    let url = format!("{}/v1/runs/{}/steer", profile.base_url, encode_path(run_id));
+    let response = post_json(client, &url, &profile.api_key, &json!({ "text": text })).await
+        .map_err(|err| format!("插话失败: {}", concise_error(err)))?;
+    let status = response.status();
+    let body = profile.redact(&response.text().await.unwrap_or_default());
+    if !status.is_success() {
+        return Err(ApiFailure::http(None, status, &body));
     }
+    let ack = serde_json::from_str::<Value>(&body).unwrap_or_default();
+    if ack["accepted"] != true {
+        return Err(ApiFailure::stream(&ack, "服务端未确认接收插话".into()));
+    }
+    Ok(())
 }
 
 /// `POST /v1/runs/{run_id}/approval`，回答一条挂起的审批。
@@ -1295,8 +1600,9 @@ pub async fn respond_run_approval(
         json!({ "request_id": id, "execution_generation": generation, "choice": choice })
     };
 
+    // 发之前只读执行代次，不在这里删：网络超时发失败的话，第二次点还要用它
     let response = match explicit_id {
-        Some(id) => match take_approval_generation(run_id, id) {
+        Some(id) => match peek_approval_generation(run_id, id) {
             Some(generation) => post_json(client, &url, &profile.api_key, &scoped(id, generation)).await,
             None => {
                 let mut body = json!({ "choice": choice, "decision": choice, "approval_id": explicit_id });
@@ -1309,31 +1615,43 @@ pub async fn respond_run_approval(
             post_json(client, &url, &profile.api_key, &body).await
         }
     };
+    // 服务端收下了，记下的执行代次才算用完
+    let accepted = || {
+        if let Some(id) = explicit_id {
+            clear_approval_generation(run_id, id);
+        }
+    };
 
     match response {
-        Ok(response) if response.status().is_success() => Ok(()),
+        Ok(response) if response.status().is_success() => {
+            accepted();
+            Ok(())
+        }
         Ok(response) => {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
             let Some(id) = explicit_id else {
-                return Err(describe_http_failure(status, &detail));
+                return Err(describe_http_failure(status, &profile.redact(&detail)));
             };
             // 网关要的是会话权限管理那套字段，但事件里没带执行代次：查一次 run 状态再重发
             if error_code_of(&detail).as_deref() != Some("invalid_params") {
-                return Err(describe_http_failure(status, &detail));
+                return Err(describe_http_failure(status, &profile.redact(&detail)));
             }
             let Some(generation) = fetch_run_status(client, profile, run_id)
-                .await
+                .await.ok()
                 .and_then(|status| status["execution_generation"].as_i64())
             else {
-                return Err(describe_http_failure(status, &detail));
+                return Err(describe_http_failure(status, &profile.redact(&detail)));
             };
             match post_json(client, &url, &profile.api_key, &scoped(id, generation)).await {
-                Ok(response) if response.status().is_success() => Ok(()),
+                Ok(response) if response.status().is_success() => {
+                    accepted();
+                    Ok(())
+                }
                 Ok(response) => {
                     let status = response.status();
                     let detail = response.text().await.unwrap_or_default();
-                    Err(describe_http_failure(status, &detail))
+                    Err(describe_http_failure(status, &profile.redact(&detail)))
                 }
                 Err(err) => Err(format!("提交审批结果失败: {}", concise_error(err))),
             }
@@ -1415,9 +1733,9 @@ fn first_str<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
 /// 错误正文里的机器可读错误码
 fn error_code_of(detail: &str) -> Option<String> {
     let parsed = serde_json::from_str::<Value>(detail).ok()?;
-    parsed["error"]["code"]
-        .as_str()
-        .or_else(|| parsed["code"].as_str())
+    non_empty(&parsed["error"]["code"])
+        .or_else(|| non_empty(&parsed["code"]))
+        .or_else(|| non_empty(&parsed["response"]["error"]["code"]))
         .map(str::to_string)
 }
 
@@ -1453,7 +1771,8 @@ fn arguments_text(value: &Value) -> String {
     }
 }
 
-fn error_message_of(parsed: &Value) -> String {
+/// 服务端自己给出的失败原因；没给就是 None
+fn stated_error_of(parsed: &Value) -> Option<String> {
     for candidate in [
         &parsed["error"]["message"],
         &parsed["response"]["error"]["message"],
@@ -1462,13 +1781,17 @@ fn error_message_of(parsed: &Value) -> String {
         &parsed["error"],
     ] {
         if let Some(text) = non_empty(candidate) {
-            return text.trim().to_string();
+            return Some(text.trim().to_string());
         }
     }
-    if let Some(err) = parsed.get("error").filter(|e| e.is_object()) {
-        return truncate(&err.to_string(), ERROR_DETAIL_LIMIT);
-    }
-    "Hermes 返回了错误事件".to_string()
+    parsed
+        .get("error")
+        .filter(|err| err.is_object())
+        .map(|err| truncate(&err.to_string(), ERROR_DETAIL_LIMIT))
+}
+
+fn error_message_of(parsed: &Value) -> String {
+    stated_error_of(parsed).unwrap_or_else(|| "Hermes 返回了错误事件".to_string())
 }
 
 fn truncate(text: &str, max_chars: usize) -> String {
@@ -1499,6 +1822,8 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "test-key".to_string(),
+            provider: None, reasoning_effort: None, reasoning_models: vec![],
+            bot_keys: Default::default(),
             model: "hermes-agent".to_string(),
             ssh_tunnel: None,
             transport: None,
@@ -1513,10 +1838,15 @@ mod tests {
             previous_response_id: previous.map(str::to_string),
             session_key: SESSION_KEY.to_string(),
             working_dir: None,
+            workspace_context: None,
+            ssh_refs: None,
             model_override: None,
+            provider_override: None,
+            reasoning_effort: None,
             skill_hint: None,
             session_id: None,
             conversation_history: Vec::new(),
+            bot_id: None,
         }
     }
 
@@ -1706,7 +2036,25 @@ mod tests {
             &|event| emitted.lock().unwrap().push(event),
         )
         .await;
-        (result, emitted.into_inner().unwrap())
+        (result.map_err(|e| e.message), emitted.into_inner().unwrap())
+    }
+
+    /// 用给定的节点配置走完整入口（能力位按全支持算）
+    async fn run_turn_on(
+        node: &ProfileConfig,
+        payload: SendMessagePayload,
+    ) -> (Result<(), String>, Vec<StreamEvent>) {
+        let emitted: StdMutex<Vec<StreamEvent>> = StdMutex::new(Vec::new());
+        let result = execute_agent_turn_with(
+            Client::new(),
+            node.clone(),
+            all_runs(),
+            payload,
+            Arc::new(Mutex::new(None)),
+            &|event| emitted.lock().unwrap().push(event),
+        )
+        .await;
+        (result.map_err(|e| e.message), emitted.into_inner().unwrap())
     }
 
     /// 走完整的入口：按能力位自动选传输，run_id 写进 slot
@@ -1727,7 +2075,7 @@ mod tests {
         )
         .await;
         let run_id = slot.lock().await.clone();
-        (result, emitted.into_inner().unwrap(), run_id)
+        (result.map_err(|e| e.message), emitted.into_inner().unwrap(), run_id)
     }
 
     fn all_runs() -> NodeCapabilities {
@@ -1832,6 +2180,7 @@ mod tests {
             ),
             (
                 StreamEvent::ApprovalRequested {
+                    choices: None,
                     run_id: "run_abc".into(),
                     approval_id: "ap_1".into(),
                     tool_name: "terminal".into(),
@@ -1849,19 +2198,32 @@ mod tests {
                 r#"{"type":"usage","inputTokens":12,"outputTokens":3,"totalTokens":15}"#,
             ),
             (
-                StreamEvent::Completed { response_id: "resp_2".into(), run_id: None, incomplete: false },
-                r#"{"type":"completed","responseId":"resp_2","runId":null,"incomplete":false}"#,
+                StreamEvent::Completed { response_id: "resp_2".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
+                r#"{"type":"completed","responseId":"resp_2","runId":null,"incomplete":false,"cancelled":false}"#,
             ),
             (
                 StreamEvent::Completed {
                     response_id: String::new(),
                     run_id: Some("run_abc".into()),
+                    session_id: None,
                     incomplete: true,
+                    cancelled: false,
                 },
-                r#"{"type":"completed","responseId":"","runId":"run_abc","incomplete":true}"#,
+                r#"{"type":"completed","responseId":"","runId":"run_abc","incomplete":true,"cancelled":false}"#,
+            ),
+            // 没有会话 id 时不出 sessionId 字段；排队任务晚些才拿到的会话 id 和取消标记都要带到前端
+            (
+                StreamEvent::Completed {
+                    response_id: String::new(),
+                    run_id: Some("run_abc".into()),
+                    session_id: Some("sess_9".into()),
+                    incomplete: false,
+                    cancelled: true,
+                },
+                r#"{"type":"completed","responseId":"","runId":"run_abc","sessionId":"sess_9","incomplete":false,"cancelled":true}"#,
             ),
             (
-                StreamEvent::Error { message: "出错了".into() },
+                StreamEvent::Error { message: "出错了".into(), status: None, code: None },
                 r#"{"type":"error","message":"出错了"}"#,
             ),
         ];
@@ -1911,6 +2273,8 @@ mod tests {
             "sessionKey": "sk_test",
             "workingDir": "~/repo",
             "modelOverride": "gpt-test",
+            "providerOverride": "lab",
+            "reasoningEffort": "high",
             "skillHint": "pdf-tools",
             "sessionId": "sess_1"
         }))
@@ -1918,6 +2282,8 @@ mod tests {
         assert_eq!(parsed.images[0].data_url, PNG);
         assert_eq!(parsed.session_id.as_deref(), Some("sess_1"));
         assert_eq!(parsed.model_override.as_deref(), Some("gpt-test"));
+        assert_eq!(parsed.provider_override.as_deref(), Some("lab"));
+        assert_eq!(parsed.reasoning_effort.as_deref(), Some("high"));
 
         // 这些可选字段缺省也能解析
         let minimal: SendMessagePayload =
@@ -2095,7 +2461,7 @@ mod tests {
         match handle(&mut tracker, "response.completed", &json!({"type":"response.completed","response":{"id":"resp_1","status":"completed"}})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_1".into(), run_id: None, incomplete: false }]
+                vec![StreamEvent::Completed { response_id: "resp_1".into(), run_id: None, session_id: None, incomplete: false, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2107,7 +2473,7 @@ mod tests {
         match handle(&mut tracker, "", &json!({"id":"resp_late","type":"response.completed"})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_late".into(), run_id: None, incomplete: false }]
+                vec![StreamEvent::Completed { response_id: "resp_late".into(), run_id: None, session_id: None, incomplete: false, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2117,7 +2483,7 @@ mod tests {
         match handle(&mut tracker, "response.incomplete", &json!({"type":"response.incomplete","response":{"id":"resp_cut","status":"incomplete"}})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_cut".into(), run_id: None, incomplete: true }]
+                vec![StreamEvent::Completed { response_id: "resp_cut".into(), run_id: None, session_id: None, incomplete: true, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2127,7 +2493,7 @@ mod tests {
         match handle(&mut tracker, "response.completed", &json!({"type":"response.completed","response":{"id":"resp_cut2","status":"incomplete"}})) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: "resp_cut2".into(), run_id: None, incomplete: true }]
+                vec![StreamEvent::Completed { response_id: "resp_cut2".into(), run_id: None, session_id: None, incomplete: true, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2364,8 +2730,8 @@ mod tests {
         let failed = json!({"type":"response.failed","response":{"error":{"code":"server_error","message":"模型调用超时"}}});
         match handle(&mut tracker, "response.failed", &failed) {
             Step::Fail(events, message) => {
-                assert_eq!(events, vec![StreamEvent::Error { message: "模型调用超时".into() }]);
-                assert_eq!(message, "模型调用超时");
+                assert_eq!(events, vec![StreamEvent::Error { message: "模型调用超时".into(), status: None, code: Some("server_error".into()) }]);
+                assert_eq!(message.message, "模型调用超时");
             }
             step => panic!("应为 Fail，实际为 {step:?}"),
         }
@@ -2377,7 +2743,7 @@ mod tests {
             (json!({"type":"error"}), "Hermes 返回了错误事件"),
         ] {
             match handle(&mut tracker, "error", &data) {
-                Step::Fail(_, message) => assert_eq!(message, expected),
+                Step::Fail(_, message) => assert_eq!(message.message, expected),
                 step => panic!("{data} 应为 Fail，实际为 {step:?}"),
             }
         }
@@ -2428,6 +2794,7 @@ mod tests {
         assert_eq!(
             continuing(&mut tracker, "run.waiting_for_approval", &json!({"tool":"terminal","command":"rm -rf build","approval_id":"ap_1"})),
             vec![StreamEvent::ApprovalRequested {
+                choices: None,
                 run_id: "run_1".into(),
                 approval_id: "ap_1".into(),
                 tool_name: "terminal".into(),
@@ -2447,6 +2814,32 @@ mod tests {
             continuing(&mut tracker, "subagent.start", &json!({})),
             Vec::<StreamEvent>::new()
         );
+    }
+
+    #[test]
+    fn api_delegates_only_project_observed_tools_and_filter_private_output() {
+        let profile = profile("http://127.0.0.1:0");
+        let mut tracker = ResponseTracker::for_run("mock".into());
+        let mut delegates = crate::delegation::ApiDelegates::default();
+        let mut project = |name: &str, data: Value| {
+            let mut events = continuing(&mut tracker, name, &data);
+            delegates.project(&profile, &mut events);
+            events
+        };
+        let start = project("tool.started", json!({"tool":"delegate_task","tool_call_id":"d","preview":"检查构建"}));
+        assert!(matches!(&start[..], [StreamEvent::ToolCallStarted{name,arguments,..}] if name=="delegate_task" && arguments=="检查构建"));
+        for kind in ["subagent.start", "subagent.tool", "subagent.complete"] {
+            assert!(project(kind,json!({"subagent_id":"#2","goal":"hidden"})).is_empty());
+        }
+        let summary = json!({"summary":"已核实","tool_trace":["hidden"],"missed_steer":"hidden","output_tail":"hidden"});
+        let end = project("tool.completed", json!({"tool":"delegate_task","tool_call_id":"d","preview":summary.to_string()}));
+        assert!(matches!(&end[..], [StreamEvent::ToolCallFinished{output,..}] if output.contains("已核实") && !output.contains("hidden")));
+        project("response.output_item.added",json!({"item":{"type":"function_call","name":"delegate_task","call_id":"d2"}}));
+        for delta in ["test-", "key"] {
+            assert!(project("response.function_call_arguments.delta", json!({"call_id":"d2","delta":delta})).is_empty());
+        }
+        let end = project("response.output_item.done",json!({"item":{"type":"function_call_output","call_id":"d2","output":"ok"}}));
+        assert!(matches!(&end[..], [StreamEvent::ToolCallStarted{arguments,..}, StreamEvent::ToolCallFinished{output,..}] if arguments=="[redacted]" && output=="ok"));
     }
 
     #[test]
@@ -2514,6 +2907,7 @@ mod tests {
         assert_eq!(
             events,
             vec![StreamEvent::ApprovalRequested {
+                choices: None,
                 run_id: "run_abc".into(),
                 approval_id: "ap_1".into(),
                 tool_name: "terminal".into(),
@@ -2521,9 +2915,13 @@ mod tests {
                 detail: pretty(&request),
             }]
         );
-        assert_eq!(take_approval_generation("run_abc", "ap_1"), Some(3));
-        // 取出即清掉
-        assert_eq!(take_approval_generation("run_abc", "ap_1"), None);
+        // 只读不删：发之前不会清掉，网络超时后重试还能拿到它
+        assert_eq!(peek_approval_generation("run_abc", "ap_1"), Some(3));
+        assert_eq!(peek_approval_generation("run_abc", "ap_1"), Some(3));
+        // 服务端收下了才清。换一条记录验证，免得和并行的用例抢同一条
+        remember_approval_generation("run_solo", "ap_solo", 5);
+        clear_approval_generation("run_solo", "ap_solo");
+        assert_eq!(peek_approval_generation("run_solo", "ap_solo"), None);
 
         // 重放同一条审批不再弹卡
         assert!(continuing(&mut tracker, "approval.request", &request).is_empty());
@@ -2537,6 +2935,7 @@ mod tests {
         assert_eq!(
             events[0],
             StreamEvent::ApprovalRequested {
+                choices: None,
                 run_id: "run_abc".into(),
                 approval_id: "req_77".into(),
                 tool_name: "terminal".into(),
@@ -2544,7 +2943,7 @@ mod tests {
                 detail: pretty(&legacy),
             }
         );
-        assert_eq!(take_approval_generation("run_abc", "req_77"), None);
+        assert_eq!(peek_approval_generation("run_abc", "req_77"), None);
 
         // 事件里没有审批 id 时只能落到 run 级别
         let bare = run_event("approval.request", json!({ "description": "执行受保护操作" }));
@@ -2576,7 +2975,7 @@ mod tests {
                 events,
                 vec![
                     StreamEvent::Usage { input_tokens: 120, output_tokens: 34, total_tokens: 154 },
-                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false },
                 ]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
@@ -2595,7 +2994,7 @@ mod tests {
                 vec![
                     StreamEvent::TextDelta { delta: "已完成前三步，剩余待续。".into() },
                     StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
-                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: true },
+                    StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false },
                 ]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
@@ -2607,7 +3006,7 @@ mod tests {
         match handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true, "output": "答案如下。" }))) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false }]
+                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
@@ -2638,8 +3037,8 @@ mod tests {
             let mut tracker = ResponseTracker::for_run("run_abc".into());
             match handle(&mut tracker, event, &run_event(event, fields)) {
                 Step::Fail(events, message) => {
-                    assert_eq!(events, vec![StreamEvent::Error { message: expected.into() }], "{event}");
-                    assert_eq!(message, expected);
+                    assert_eq!(events, vec![StreamEvent::Error { message: expected.into(), status: None, code: None }], "{event}");
+                    assert_eq!(message.message, expected);
                 }
                 step => panic!("{event} 应为 Fail，实际为 {step:?}"),
             }
@@ -2647,15 +3046,144 @@ mod tests {
     }
 
     #[test]
-    fn runs_cancelled_ends_the_turn_normally() {
+    fn runs_cancelled_ends_the_turn_as_cancelled() {
+        // 在 CLI 或别处被取消：这一轮没答完，completed 事件要带上 cancelled，前端才不会标成 done
         let mut tracker = ResponseTracker::for_run("run_abc".into());
         match handle(&mut tracker, "run.cancelled", &run_event("run.cancelled", json!({ "completed": false, "interrupted": true }))) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false }]
+                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true }]
             ),
             step => panic!("应为 Complete，实际为 {step:?}"),
         }
+    }
+
+    #[test]
+    fn cancelled_runs_are_recognised_by_event_name_or_status() {
+        // 两种拼写、两套事件名都认；响应 id 留空，前端不会拿它去续聊
+        for (event, fields) in [
+            ("run.canceled", json!({ "completed": false, "interrupted": true })),
+            ("response.cancelled", json!({ "response": { "id": "resp_cut", "status": "cancelled" } })),
+            ("response.canceled", json!({ "response": { "id": "resp_cut" } })),
+            // 事件名叫 completed、状态却是 cancelled 的，同样按取消处理
+            ("run.completed", json!({ "completed": false, "status": "cancelled" })),
+            ("run.completed", json!({ "run": { "status": "canceled" } })),
+            ("response.completed", json!({ "response": { "id": "resp_cut", "status": "cancelled" } })),
+        ] {
+            let mut tracker = ResponseTracker::for_run("run_abc".into());
+            match handle(&mut tracker, event, &fields) {
+                Step::Complete(events) => assert_eq!(
+                    events,
+                    vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true }],
+                    "{event} {fields}"
+                ),
+                step => panic!("{event} {fields} 应为 Complete，实际为 {step:?}"),
+            }
+        }
+
+        // 正常完成和没做完的仍然各归各位，不会被误判成取消
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        assert_eq!(
+            handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true, "status": "completed" }))).completed_of(),
+            Some((false, false))
+        );
+        assert_eq!(
+            handle(&mut tracker, "run.completed", &run_event("run.incomplete", json!({ "status": "incomplete" }))).completed_of(),
+            Some((true, false))
+        );
+        // 失败终态还是报错
+        match handle(&mut tracker, "run.failed", &run_event("run.failed", json!({ "error": "model provider timeout" }))) {
+            Step::Fail(_, message) => assert_eq!(message.message, "model provider timeout"),
+            step => panic!("应为 Fail，实际为 {step:?}"),
+        }
+    }
+
+    /// Complete 这一步里那一枚 completed 事件的 (incomplete, cancelled)
+    trait CompletedOf {
+        fn completed_of(self) -> Option<(bool, bool)>;
+    }
+
+    impl CompletedOf for Step {
+        fn completed_of(self) -> Option<(bool, bool)> {
+            match self {
+                Step::Complete(events) => events.into_iter().find_map(|event| match event {
+                    StreamEvent::Completed { incomplete, cancelled, .. } => Some((incomplete, cancelled)),
+                    _ => None,
+                }),
+                step => panic!("应为 Complete，实际为 {step:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn private_activity_is_scoped_redacted_and_deduplicated() {
+        let mut tracker = ResponseTracker::for_run("run".into());
+        let activity = |name: &str, running, failed| vec![StreamEvent::Activity { name: name.into(), running, failed }];
+        for id in ["a", "b"] {
+            let started = json!({"tool":"memory","tool_call_id":id,"preview":"private"});
+            assert_eq!(continuing(&mut tracker, "tool.started", &started), activity("memory", true, false));
+            assert!(continuing(&mut tracker, "tool.started", &started).is_empty());
+        }
+        for (id, running) in [("a", true), ("b", false)] {
+            let done = json!({"tool":"memory","tool_call_id":id,"error":running,"preview":"private"});
+            assert_eq!(continuing(&mut tracker, "tool.completed", &done), activity("memory", running, running));
+        }
+        let mut tracker = ResponseTracker::default();
+        let call = json!({"item":{"type":"function_call","name":"skill_manage","call_id":"c","id":"i","arguments":"private"}});
+        assert_eq!(continuing(&mut tracker, "response.output_item.added", &call), activity("skill_manage", true, false));
+        assert!(continuing(&mut tracker, "response.function_call_arguments.delta", &json!({"item_id":"i","delta":"secret"})).is_empty());
+        assert_eq!(continuing(&mut tracker, "response.output_item.done", &call), activity("skill_manage", false, false));
+        let output = json!({"item":{"type":"function_call_output","call_id":"c","output":"private"}});
+        assert!(continuing(&mut tracker, "response.output_item.done", &output).is_empty());
+        let start = json!({"kind":"lifecycle","text":"🗜️ Compacting context — summarizing"});
+        assert!(continuing(&mut tracker, "hermes.status", &json!({"kind":"lifecycle","text":"waiting"})).is_empty());
+        assert_eq!(continuing(&mut tracker, "hermes.status", &start), activity("compact", true, false));
+        assert!(continuing(&mut tracker, "hermes.status", &start).is_empty());
+        assert_eq!(continuing(&mut tracker, "hermes.status", &json!({"kind":"compacted"})), activity("compact", false, false));
+    }
+
+    #[test]
+    fn tracker_remembers_whether_a_terminal_event_arrived() {
+        // saw_terminal 只在终态事件上置位：流在它之前断开时靠它判断这一轮算不算跑完
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        for (event, fields) in [
+            ("run.queued", json!({ "status": "queued" })),
+            ("run.started", json!({ "session_id": "sess_9" })),
+            ("message.delta", json!({ "delta": "写到一半" })),
+        ] {
+            continuing(&mut tracker, event, &run_event(event, fields));
+            assert!(!tracker.saw_terminal, "{event}");
+        }
+        handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true })));
+        assert!(tracker.saw_terminal);
+
+        let mut tracker = ResponseTracker::default();
+        continuing(&mut tracker, "", &json!({"type":"response.output_text.delta","delta":"答到一半"}));
+        assert!(!tracker.saw_terminal);
+        // 失败的终态也算收到了终态
+        match handle(&mut tracker, "response.failed", &json!({"type":"response.failed","response":{"error":{"message":"boom"}}})) {
+            Step::Fail(_, _) => {}
+            step => panic!("应为 Fail，实际为 {step:?}"),
+        }
+        assert!(tracker.saw_terminal);
+    }
+
+    #[test]
+    fn tracker_picks_up_the_session_id_from_later_events() {
+        // 创建响应里没有会话 id（任务刚入队），后面的事件才带出来：见到就记下，收尾时交给前端
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        assert_eq!(tracker.session_id, None);
+        continuing(&mut tracker, "run.started", &run_event("run.started", json!({ "session_id": "sess_9" })));
+        assert_eq!(tracker.session_id.as_deref(), Some("sess_9"));
+
+        // 嵌在 run 里的也认；空串不算；先到的为准，后面的不覆盖
+        let mut tracker = ResponseTracker::for_run("run_abc".into());
+        continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "甲", "session_id": "" })));
+        assert_eq!(tracker.session_id, None);
+        continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "乙", "run": { "session_id": "sess_first" } })));
+        assert_eq!(tracker.session_id.as_deref(), Some("sess_first"));
+        continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "丙", "session_id": "sess_late" })));
+        assert_eq!(tracker.session_id.as_deref(), Some("sess_first"));
     }
 
     #[test]
@@ -2715,17 +3243,17 @@ mod tests {
 
         // 只带最近 20 轮，每轮正文截到 8000 字
         let mut long = payload("继续", None);
-        long.conversation_history = history(&(1..=25).map(|_| ("user", "x")).collect::<Vec<_>>());
-        assert_eq!(
-            conversation_history_of(&long).unwrap().as_array().unwrap().len(),
-            MAX_HISTORY_TURNS
-        );
+        long.conversation_history = (1..=25).flat_map(|n|
+            history(&[("user", &format!("q{n}")), ("assistant", "ok")])).collect();
+        let turns = conversation_history_of(&long).unwrap();
+        assert_eq!(turns.as_array().unwrap().len(), MAX_HISTORY_TURNS * 2);
+        assert_eq!(turns[0]["content"], "q6");
         let mut huge = payload("继续", None);
-        huge.conversation_history = history(&[("assistant", &"长".repeat(9000))]);
-        assert_eq!(
-            conversation_history_of(&huge).unwrap()[0]["content"].as_str().unwrap().chars().count(),
-            MAX_HISTORY_CHARS
-        );
+        huge.conversation_history = history(&[("user", "😀"), ("assistant", &"长".repeat(9000))]);
+        assert_eq!(conversation_history_of(&huge).unwrap()[1]["content"].as_str().unwrap().chars().count(),
+            MAX_HISTORY_CHARS - 1);
+        huge.conversation_history = history(&[("user", "孤立问题")]);
+        assert_eq!(conversation_history_of(&huge), None);
     }
 
     #[tokio::test]
@@ -2845,7 +3373,7 @@ mod tests {
                 StreamEvent::ToolCallArgsDelta { call_id: "call_a".into(), delta: "\"ls\"}".into() },
                 StreamEvent::ToolCallStarted { call_id: "call_a".into(), name: "terminal".into(), arguments: "{\"cmd\":\"ls\"}".into() },
                 StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: big_output.clone() },
-                StreamEvent::Completed { response_id: "resp_42".into(), run_id: None, incomplete: false },
+                StreamEvent::Completed { response_id: "resp_42".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
             ]
         );
 
@@ -2865,11 +3393,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stream_without_completed_event_still_emits_completed() {
+    async fn responses_done_marker_commits_but_bare_eof_does_not() {
         let chunks = vec![
             b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_7\"}}\n\n".to_vec(),
             format!("data: {}\n\n", json!({"type":"response.output_text.delta","delta":"部分回答"})).into_bytes(),
         ];
+        let partial = chunks.clone();
+        let (url, _) = spawn_mock(move |_, _| sse_reply(partial.clone())).await;
+        let (result, events) = run_stream(&url, None).await;
+        assert!(result.is_err());
+        assert!(matches!(events.last(), Some(StreamEvent::Error { .. })));
+        assert!(!events.iter().any(|e| matches!(e, StreamEvent::Completed { .. })));
+        let mut chunks = chunks;
+        chunks.push(b"data: [DONE]\n\n".to_vec());
         let (base_url, log) = spawn_mock(move |_, _| sse_reply(chunks.clone())).await;
 
         let (result, emitted) = run_stream(&base_url, None).await;
@@ -2879,7 +3415,7 @@ mod tests {
             vec![
                 StreamEvent::Started { response_id: "resp_7".into(), run_id: None, session_id: None },
                 StreamEvent::TextDelta { delta: "部分回答".into() },
-                StreamEvent::Completed { response_id: "resp_7".into(), run_id: None, incomplete: false },
+                StreamEvent::Completed { response_id: "resp_7".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
             ]
         );
         let body = body_json(&requests(&log)[0]);
@@ -2931,7 +3467,7 @@ mod tests {
             vec![
                 StreamEvent::Started { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()) },
                 StreamEvent::Usage { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
-                StreamEvent::Completed { response_id: "resp_img".into(), run_id: None, incomplete: false },
+                StreamEvent::Completed { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()), incomplete: false, cancelled: false },
             ]
         );
 
@@ -2968,13 +3504,13 @@ mod tests {
         let (base_url, _) = spawn_mock(|_, _| json_reply(401, "{\"error\":{\"message\":\"Invalid API key\",\"type\":\"auth\"}}")).await;
         let (result, emitted) = run_stream(&base_url, None).await;
         assert_eq!(result, Err("API Key 认证失败 (401)".to_string()));
-        assert_eq!(emitted, vec![StreamEvent::Error { message: "API Key 认证失败 (401)".into() }]);
+        assert_eq!(emitted, vec![StreamEvent::Error { message: "API Key 认证失败 (401)".into(), status: Some(401), code: None }]);
 
         // 非 JSON 的错误正文
         let (base_url, _) = spawn_mock(|_, _| json_reply(500, "internal boom")).await;
         let (result, emitted) = run_stream(&base_url, None).await;
         assert_eq!(result, Err("Hermes 返回 HTTP 500: internal boom".to_string()));
-        assert_eq!(emitted, vec![StreamEvent::Error { message: "Hermes 返回 HTTP 500: internal boom".into() }]);
+        assert_eq!(emitted, vec![StreamEvent::Error { message: "Hermes 返回 HTTP 500: internal boom".into(), status: Some(500), code: None }]);
 
         // 流中途服务端报错
         let chunks = vec![
@@ -2988,7 +3524,7 @@ mod tests {
             emitted,
             vec![
                 StreamEvent::Started { response_id: "resp_5".into(), run_id: None, session_id: None },
-                StreamEvent::Error { message: "模型调用超时".into() },
+                StreamEvent::Error { message: "模型调用超时".into(), status: None, code: Some("server_error".into()) },
             ]
         );
 
@@ -2997,7 +3533,7 @@ mod tests {
         let (result, emitted) = run_stream(&format!("http://127.0.0.1:{closed}"), None).await;
         let message = result.unwrap_err();
         assert!(message.starts_with("请求 /v1/responses 失败: 无法连接"), "{message}");
-        assert_eq!(emitted, vec![StreamEvent::Error { message }]);
+        assert_eq!(emitted, vec![StreamEvent::Error { message, status: None, code: None }]);
     }
 
     // ---------- 端到端：真实 HTTP + SSE，Runs ----------
@@ -3056,6 +3592,7 @@ mod tests {
                 StreamEvent::ToolCallStarted { call_id: "call_1".into(), name: "terminal".into(), arguments: "ls -la".into() },
                 StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "a.txt".into() },
                 StreamEvent::ApprovalRequested {
+                    choices: None,
                     run_id: "run_abc".into(),
                     approval_id: "ap_1".into(),
                     tool_name: "terminal".into(),
@@ -3071,7 +3608,7 @@ mod tests {
                 StreamEvent::TextDelta { delta: "清理完".into() },
                 StreamEvent::TextDelta { delta: "了。".into() },
                 StreamEvent::Usage { input_tokens: 120, output_tokens: 34, total_tokens: 154 },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
             ]
         );
 
@@ -3129,7 +3666,7 @@ mod tests {
             vec![
                 StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
                 StreamEvent::TextDelta { delta: "图里是一只猫。".into() },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
             ]
         );
         let body = body_json(&requests(&log)[0]);
@@ -3158,7 +3695,7 @@ mod tests {
             emitted,
             vec![
                 StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true },
             ]
         );
     }
@@ -3217,33 +3754,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runs_fall_back_to_responses_when_the_endpoint_is_missing() {
-        let responses = vec![
-            b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fb\"}}\n\n".to_vec(),
-            format!("data: {}\n\n", json!({"type":"response.completed","response":{"id":"resp_fb","status":"completed"}})).into_bytes(),
-        ];
-        for code in [404u16, 405] {
-            let responses = responses.clone();
-            let (base_url, log) = spawn_mock(move |head, _| match request_target(head) {
-                (_, path) if path == "/v1/runs" => json_reply(code, "{\"error\":\"not found\"}"),
-                _ => sse_reply(responses.clone()),
-            })
-            .await;
-            // 能力位说支持、实际没有这个端点：不留错误，直接改走 Responses
-            let (result, emitted, run_id) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
-            assert_eq!(result, Ok(()), "{code}");
-            assert_eq!(run_id, None, "{code}");
-            assert_eq!(
-                emitted,
-                vec![
-                    StreamEvent::Started { response_id: "resp_fb".into(), run_id: None, session_id: None },
-                    StreamEvent::Completed { response_id: "resp_fb".into(), run_id: None, incomplete: false },
-                ],
-                "{code}"
-            );
-            let seen = requests(&log);
-            assert_eq!(seen.len(), 2, "{code}");
-            assert!(seen[0].0.starts_with("POST /v1/runs ") && seen[1].0.starts_with("POST /v1/responses "), "{code}");
+    async fn production_client_does_not_forward_submissions_to_redirect_targets() {
+        let (base, log) = spawn_mock(|_, _| (307, vec![("location", "/other".into())], vec![])).await;
+        let error = execute_agent_turn_with(crate::new_http_client(), profile(&base), all_runs(),
+            bot_payload("coder"), Arc::new(Mutex::new(None)), &|_| {}).await.unwrap_err();
+        assert_eq!(error.status, Some(307));
+        assert_eq!(paths_of(&log), ["/p/coder/v1/runs"]);
+    }
+
+    #[tokio::test]
+    async fn submitted_turn_never_switches_endpoint_and_preserves_failure_metadata() {
+        for (status, code) in [
+            (404, "profile_unknown"), (405, "not_allowed"), (401, "unauthorized"),
+            (403, "forbidden"), (409, "permission_denied"), (409, "unknown_execution"),
+            (409, "admission_conflict"), (409, "idempotency_key_conflict"), (409, "session_busy"),
+            (503, "admission_queued"),
+        ] {
+            for runs in [true, false] {
+                let body = if runs { json!({"error":{"message":"opaque","code":code}}) }
+                    else { json!({"message":"opaque","code":code}) };
+                let (base, log) = spawn_mock(move |_, _| json_reply(status, &body.to_string())).await;
+                let events = StdMutex::new(Vec::new());
+                let caps = if runs { all_runs() } else { NodeCapabilities::default() };
+                let error = execute_agent_turn_with(Client::new(), profile(&base), caps, bot_payload("coder"),
+                    Arc::new(Mutex::new(None)), &|event| events.lock().unwrap().push(event)).await.unwrap_err();
+                assert_eq!(error.status, Some(status));
+                assert_eq!(error.code.as_deref(), Some(code));
+                assert_eq!(events.into_inner().unwrap(), [error.event()]);
+                let ipc = serde_json::to_value(error.event()).unwrap();
+                assert_eq!(ipc["status"], status);
+                assert_eq!(ipc["code"], code);
+                assert_eq!(paths_of(&log), [if runs { "/p/coder/v1/runs" } else { "/p/coder/v1/responses" }]);
+            }
         }
     }
 
@@ -3258,7 +3800,7 @@ mod tests {
             let (base_url, log) = spawn_mock(move |_, _| json_reply(code, body)).await;
             let (result, emitted, run_id) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
             assert_eq!(result, Err(expected.to_string()), "{code}");
-            assert_eq!(emitted, vec![StreamEvent::Error { message: expected.to_string() }], "{code}");
+            assert_eq!(emitted, vec![StreamEvent::Error { message: expected.to_string(), status: Some(code), code: None }], "{code}");
             assert_eq!(run_id, None, "{code}");
             // 只试了 /v1/runs 一次，没有换 Responses 再发一遍
             assert_eq!(requests(&log).len(), 1, "{code}");
@@ -3269,7 +3811,7 @@ mod tests {
         let (result, emitted, _) = run_turn(&format!("http://127.0.0.1:{closed}"), all_runs(), payload("你好", None)).await;
         let message = result.unwrap_err();
         assert!(message.starts_with("请求 /v1/runs 失败: 无法连接"), "{message}");
-        assert_eq!(emitted, vec![StreamEvent::Error { message }]);
+        assert_eq!(emitted, vec![StreamEvent::Error { message, status: None, code: None }]);
     }
 
     #[tokio::test]
@@ -3277,7 +3819,7 @@ mod tests {
         let (base_url, log) = spawn_mock(|_, _| json_reply(200, "{\"status\":\"started\"}")).await;
         let (result, emitted, run_id) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
         assert_eq!(result, Err("Hermes 没有返回 run_id".to_string()));
-        assert_eq!(emitted, vec![StreamEvent::Error { message: "Hermes 没有返回 run_id".to_string() }]);
+        assert_eq!(emitted, vec![StreamEvent::Error { message: "Hermes 没有返回 run_id".to_string(), status: None, code: None }]);
         assert_eq!(run_id, None);
         assert_eq!(requests(&log).len(), 1);
     }
@@ -3356,7 +3898,7 @@ mod tests {
                 StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
                 StreamEvent::TextDelta { delta: "做了三步。".into() },
                 StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: true },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: true, cancelled: false },
             ]
         );
     }
@@ -3372,19 +3914,300 @@ mod tests {
         let (base_url, _) = spawn_mock(runs_node(stream)).await;
         let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
         assert_eq!(result, Err("model provider timeout".to_string()));
-        assert_eq!(emitted.last().unwrap(), &StreamEvent::Error { message: "model provider timeout".into() });
+        assert_eq!(emitted.last().unwrap(), &StreamEvent::Error { message: "model provider timeout".into(), status: None, code: None });
         assert_eq!(emitted.len(), 3);
     }
 
+    /// 和 runs_node 相同，只是 run 状态由调用方给
+    fn runs_node_with_status(events: Vec<Vec<u8>>, status: Reply) -> impl Fn(&str, &[u8]) -> Reply {
+        move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/v1/runs" => {
+                json_reply(202, r#"{"run_id":"run_abc","status":"started","replayed":false}"#)
+            }
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc" => status.clone(),
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc/events" => {
+                sse_reply(events.clone())
+            }
+            _ => json_reply(404, "{\"error\":{\"message\":\"not found\"}}"),
+        }
+    }
+
     #[tokio::test]
-    async fn runs_stream_ending_without_terminal_event_still_completes() {
-        let stream = vec![run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "半句" })))];
-        let (base_url, _) = spawn_mock(runs_node(stream)).await;
+    async fn runs_stream_ending_before_the_terminal_event_completes_only_if_the_run_did() {
+        // 事件流在终态之前断了，但任务其实在服务端跑完了：按状态收尾，正文和用量从状态里补齐
+        let events = vec![b": stream closed\n\n".to_vec()];
+        let status = r#"{"run_id":"run_abc","status":"completed","session_id":"sess_9","completed":true,"output":"完整回答。","usage":{"input_tokens":12,"output_tokens":5}}"#;
+        let (base_url, log) = spawn_mock(runs_node_with_status(events, json_reply(200, status))).await;
+
         let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
         assert_eq!(result, Ok(()));
         assert_eq!(
-            emitted.last().unwrap(),
-            &StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), incomplete: false }
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
+                StreamEvent::TextDelta { delta: "完整回答。".into() },
+                StreamEvent::Usage { input_tokens: 12, output_tokens: 5, total_tokens: 17 },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
+            ]
+        );
+        // 断流之后回头查了一次任务状态
+        let targets = requests(&log).iter().map(|(head, _)| request_target(head)).collect::<Vec<_>>();
+        assert_eq!(
+            targets,
+            vec![
+                ("POST".to_string(), "/v1/runs".to_string()),
+                ("GET".to_string(), "/v1/runs/run_abc".to_string()),
+                ("GET".to_string(), "/v1/runs/run_abc/events".to_string()),
+                ("GET".to_string(), "/v1/runs/run_abc".to_string()),
+            ]
+        );
+
+        // 正文已经下发了一部分：状态里的完整回答不再重复下发
+        let events = vec![run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "前半句" })))];
+        let status = r#"{"run_id":"run_abc","status":"completed","output":"前半句，后半句。"}"#;
+        let (base_url, _) = spawn_mock(runs_node_with_status(events, json_reply(200, status))).await;
+        let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+                StreamEvent::TextDelta { delta: "前半句".into() },
+                StreamEvent::TextDelta { delta: "，后半句。".into() },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn early_eof_requires_exact_unicode_prefix_and_success_without_replaying_interim() {
+        for (kind, output, expected) in [
+            ("completed", "早\n\n中😀。", "早\n\n中😀。"),
+            ("completed", "早\n\n中😀", "早\n\n中😀"),
+            ("completed", "早\n\n中", "早\n\n中😀"),
+            ("completed", "中😀。", "早\n\n中😀"),
+            ("completed", "早\n\n中😃。", "早\n\n中😀"),
+            ("cancelled", "早\n\n中😀。", "早\n\n中😀"),
+            ("failed", "早\n\n中😀。", "早\n\n中😀"),
+            ("incomplete", "早\n\n中😀。", "早\n\n中😀"),
+        ] {
+            let frames = vec![
+                run_frame(0, "message.interim", &json!({"text":"早"})),
+                run_frame(1, "message.interim", &json!({"text":"早"})),
+                run_frame(2, "message.delta", &json!({"delta":"中"})),
+                run_frame(3, "message.delta", &json!({"delta":"😀"})),
+                run_frame(4, "message.interim", &json!({"text":"中😀","already_streamed":true})),
+            ];
+            let status = json!({"run_id":"run_abc","status":kind,"output":output});
+            let (url, log) = spawn_mock(runs_node_with_status(frames, json_reply(200, &status.to_string()))).await;
+            let (result, emitted, _) = run_turn(&url, all_runs(), payload("x", None)).await;
+            let joined = emitted.iter().filter_map(|e| match e {
+                StreamEvent::TextDelta { delta } => Some(delta.as_str()), _ => None,
+            }).collect::<String>();
+            assert_eq!(joined, expected);
+            assert_eq!(result.is_err(), kind == "failed");
+            assert_eq!(requests(&log).iter().filter(|(h,_)| h.starts_with("POST ")).count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn early_eof_preserves_lookup_denials_and_nonterminal_admissions() {
+        for (http, body, status, code) in [
+            (200, r#"{"status":"unknown"}"#, None, Some("unknown_execution")),
+            (200, r#"{"status":"queued"}"#, None, Some("admission_queued")),
+            (409, r#"{"error":{"code":"unknown_execution"}}"#, Some(409), Some("unknown_execution")),
+            (503, r#"{"code":"admission_queued"}"#, Some(503), Some("admission_queued")),
+            (401, "denied", Some(401), None),
+            (404, "missing", Some(404), None),
+            (500, "boom", Some(500), None),
+        ] {
+            let (url, log) = spawn_mock(runs_node_with_status(vec![], json_reply(http, body))).await;
+            let (result, events, _) = run_turn(&url, all_runs(), payload("x", None)).await;
+            let error = StreamEvent::Error {
+                message: result.unwrap_err(), status, code: code.map(str::to_string),
+            };
+            assert_eq!(events.last(), Some(&error));
+            assert_eq!(requests(&log).iter().filter(|(h, _)| h.starts_with("POST ")).count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_stream_ending_while_the_run_is_still_going_reports_an_error() {
+        // 以前这里会发一枚 completed：跑到一半断网的残缺回答被标成 done，续聊时还拿它当上下文
+        for status in [
+            json_reply(200, r#"{"run_id":"run_abc","status":"running"}"#),
+            json_reply(200, r#"{"run_id":"run_abc","status":"waiting_for_approval"}"#),
+            json_reply(200, r#"{"run_id":"run_abc","status":"stopping"}"#),
+            // 没见过的状态也按没跑完处理，宁可不认
+            json_reply(200, r#"{"run_id":"run_abc","status":"paused"}"#),
+            // 状态查不到：接口没有、出错、回了不是 JSON 的东西
+            json_reply(200, r#"{"run_id":"another","status":"completed","output":"写到一半。"}"#),
+            json_reply(200, "not json"),
+        ] {
+            let label = format!("{status:?}");
+            let events = vec![run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "写到一半" })))];
+            let (base_url, _) = spawn_mock(runs_node_with_status(events, status)).await;
+            let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
+            let message = "事件流在任务结束前意外断开".to_string();
+            assert_eq!(result, Err(message.clone()), "{label}");
+            assert_eq!(emitted.last(), Some(&StreamEvent::Error { message, status: None, code: None }), "{label}");
+            assert!(!emitted.iter().any(|event| matches!(event, StreamEvent::Completed { .. })), "{label} {emitted:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_stream_ending_after_the_run_stopped_reports_its_real_outcome() {
+        let events = vec![b": stream closed\n\n".to_vec()];
+        let turn = |status: &'static str| {
+            let events = events.clone();
+            async move {
+                let (base_url, _) = spawn_mock(runs_node_with_status(events, json_reply(200, status))).await;
+                run_turn(&base_url, all_runs(), payload("你好", None)).await
+            }
+        };
+
+        // 在 CLI 或别处被取消：和收到 run.cancelled 事件一样，带上 cancelled 标记
+        let (result, emitted, _) = turn(r#"{"run_id":"run_abc","status":"cancelled","session_id":"sess_9"}"#).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted.last(),
+            Some(&StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true })
+        );
+
+        // 任务失败了：报服务端记下的原因，不套断流的文案
+        let (result, emitted, _) = turn(r#"{"run_id":"run_abc","status":"failed","error":"model provider timeout"}"#).await;
+        assert_eq!(result, Err("model provider timeout".to_string()));
+        assert_eq!(emitted.last(), Some(&StreamEvent::Error { message: "model provider timeout".into(), status: None, code: None }));
+
+        // 失败了但没记原因：退回断流的文案
+        let (result, _, _) = turn(r#"{"run_id":"run_abc","status":"failed"}"#).await;
+        assert_eq!(result, Err("事件流在任务结束前意外断开".to_string()));
+
+        // 撞上步数上限：保留已发正文，不能从失败状态补发 output
+        let status = r#"{"run_id":"run_abc","status":"failed","partial":true,"turn_exit_reason":"max_iterations_reached(25/25)","output":"已完成前三步。","usage":{"input_tokens":900,"output_tokens":400}}"#;
+        let (result, emitted, _) = turn(status).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+                StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn runs_turn_reports_a_late_session_id_on_completed() {
+        // 任务刚入队时，创建响应和状态里都还没有会话 id，started 之后才分配：
+        // 这一会儿前端拿不到，收尾时从 completed 事件上补回来
+        let events = vec![
+            run_frame(0, "run.started", &run_event("run.started", json!({ "session_id": "sess_late" }))),
+            run_frame(1, "message.delta", &run_event("message.delta", json!({ "delta": "答完了" }))),
+            run_frame(2, "run.completed", &run_event("run.completed", json!({ "session_id": "sess_late", "completed": true }))),
+        ];
+        let (base_url, _) = spawn_mock(move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/v1/runs" => {
+                json_reply(202, r#"{"run_id":"run_abc","status":"queued"}"#)
+            }
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc" => {
+                json_reply(200, r#"{"run_id":"run_abc","status":"queued"}"#)
+            }
+            (method, path) if method == "GET" && path == "/v1/runs/run_abc/events" => {
+                sse_reply(events.clone())
+            }
+            _ => json_reply(404, "{}"),
+        })
+        .await;
+
+        let (result, emitted, _) = run_turn(&base_url, all_runs(), payload("你好", None)).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted,
+            vec![
+                StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+                StreamEvent::QueueState { queued: true },
+                StreamEvent::QueueState { queued: false },
+                StreamEvent::TextDelta { delta: "答完了".into() },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_late".into()), incomplete: false, cancelled: false },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn reasoning_effort_is_turn_local_on_both_transports() {
+        for (runs, provider, enabled) in [
+            (true, "a", true), (true, "b", true), (false, "a", true), (false, "b", true),
+            (true, "a", false), (false, "b", false),
+        ] {
+            let (url, log) = spawn_mock(|_, _| json_reply(400, "{}")).await;
+            let mut request = payload("test", None);
+            request.model_override = Some("same".into());
+            request.provider_override = Some(provider.into());
+            request.reasoning_effort = enabled.then(|| "high".into());
+            let caps = if runs { all_runs() } else { NodeCapabilities::default() };
+            let _ = run_turn(&url, caps, request).await;
+            let calls = log.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert!(has_header(&calls[0].0, "Idempotency-Key: req_1"));
+            assert_eq!(request_target(&calls[0].0).1, if runs { "/v1/runs" } else { "/v1/responses" });
+            assert_eq!(body_json(&calls[0])["model"], "same");
+            assert_eq!(body_json(&calls[0])["provider"], provider);
+            if enabled {
+                assert_eq!(body_json(&calls[0])["model_options"], json!({"reasoning":{"effort":"high"}}));
+            } else {
+                assert!(body_json(&calls[0]).get("model_options").is_none());
+            }
+        }
+        let mut body = json!({});
+        apply_model_options(&mut body, &payload("test", None));
+        assert!(body.get("model_options").is_none());
+    }
+
+    #[test]
+    fn permissions_alone_do_not_suggest_migration() {
+        let code = reqwest::StatusCode::CONFLICT;
+        assert!(!describe_http_failure(code, r#"{"error":{"code":"permission_denied"}}"#).contains("新建会话"));
+        assert_eq!(describe_http_failure(code, r#"{"error":{"message":"busy"}}"#), "Hermes 返回 HTTP 409: busy");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_pending_steer_is_reported_before_completion() {
+        let events = vec![run_frame(0, "run.completed", &run_event("run.completed",
+            json!({"pending_steer":"later", "completed":true})))];
+        let (url, _) = spawn_mock(runs_node(events)).await;
+        let (_, emitted, _) = run_turn(&url, all_runs(), payload("test", None)).await;
+        assert!(matches!(emitted.last(), Some(StreamEvent::Completed { .. })));
+        assert!(emitted.contains(&StreamEvent::PendingSteer { text: "later".into() }));
+    }
+
+    #[tokio::test]
+    async fn responses_stream_ending_with_nothing_received_is_an_error() {
+        // 只有 [DONE] 或心跳，正文和响应 id 都没有：按断线报，不发 completed
+        for chunks in [
+            vec![b"data: [DONE]\n\n".to_vec()],
+            vec![b": keep-alive\n\n".to_vec()],
+            // 只想过、没答：同样不算有内容
+            vec![format!("data: {}\n\n", json!({"type":"response.reasoning.delta","delta":"只想了想"})).into_bytes()],
+            Vec::new(),
+        ] {
+            let label = format!("{chunks:?}");
+            let (base_url, _) = spawn_mock(move |_, _| sse_reply(chunks.clone())).await;
+            let (result, emitted) = run_stream(&base_url, None).await;
+            let message = "响应流意外断开，未收到任何内容".to_string();
+            assert_eq!(result, Err(message.clone()), "{label}");
+            assert_eq!(emitted.last(), Some(&StreamEvent::Error { message, status: None, code: None }), "{label}");
+            assert!(!emitted.iter().any(|event| matches!(event, StreamEvent::Completed { .. })), "{label}");
+        }
+
+        // 响应 id 与明确的 [DONE] 结束标记可以提交
+        let chunks = vec![b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_only\"}}\n\ndata: [DONE]\n\n".to_vec()];
+        let (base_url, _) = spawn_mock(move |_, _| sse_reply(chunks.clone())).await;
+        let (result, emitted) = run_stream(&base_url, None).await;
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            emitted.last(),
+            Some(&StreamEvent::Completed { response_id: "resp_only".into(), run_id: None, session_id: None, incomplete: false, cancelled: false })
         );
     }
 
@@ -3412,39 +4235,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn steer_run_posts_text_and_falls_back_to_the_messages_route() {
-        let (base_url, log) = spawn_mock(|head, _| match request_target(head) {
-            (method, path) if method == "POST" && path == "/v1/runs/run_abc/steer" => {
-                json_reply(404, "{\"error\":\"not found\"}")
+    async fn steer_requires_acceptance_and_never_reposts() {
+        for (status, body, code) in [
+            (200, r#"{"accepted":true}"#, None),
+            (200, r#"{"accepted":false}"#, None),
+            (404, "{}", None), (405, "{}", None),
+            (409, r#"{"error":{"code":"run_not_accepting_steer"}}"#, Some("run_not_accepting_steer")),
+            (409, r#"{"code":"steer_not_accepted"}"#, Some("steer_not_accepted")),
+        ] {
+            let (url, log) = spawn_mock(move |_, _| json_reply(status, body)).await;
+            let result = steer_run(&Client::new(), &profile(&url), "run_abc", "插话").await;
+            assert_eq!(paths_of(&log), ["/v1/runs/run_abc/steer"]);
+            assert_eq!(body_json(&requests(&log)[0]), json!({"text":"插话"}));
+            if body.contains("true") {
+                assert!(result.is_ok());
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.code.as_deref(), code);
+                if status != 200 { assert_eq!(error.status, Some(status)); }
             }
-            (method, path) if method == "POST" && path == "/v1/runs/run_abc/messages" => {
-                json_reply(200, "{\"accepted\":true}")
-            }
-            _ => json_reply(500, "{}"),
-        })
-        .await;
-        assert_eq!(steer_run(&Client::new(), &profile(&base_url), "run_abc", "先别动测试").await, Ok(()));
-        let seen = requests(&log);
-        assert_eq!(body_json(&seen[0]), json!({ "text": "先别动测试" }));
-        // 兼容路由同时带上 text 与 content
-        assert_eq!(body_json(&seen[1]), json!({ "text": "先别动测试", "content": "先别动测试" }));
-
-        // 两条路都没有
-        let (base_url, _) = spawn_mock(|_, _| json_reply(404, "{}")).await;
-        assert_eq!(
-            steer_run(&Client::new(), &profile(&base_url), "run_abc", "x").await,
-            Err("当前服务端版本不支持运行中插话".to_string())
-        );
-
-        // run 已经不接受插话（比如刚结束、或正卡在某一步）
-        let (base_url, _) = spawn_mock(|_, _| {
-            json_reply(409, "{\"error\":{\"message\":\"Run is not currently accepting steer input: run_abc\",\"code\":\"run_not_accepting_steer\"}}")
-        })
-        .await;
-        assert_eq!(
-            steer_run(&Client::new(), &profile(&base_url), "run_abc", "x").await,
-            Err("Hermes 返回 HTTP 409: Run is not currently accepting steer input: run_abc".to_string())
-        );
+        }
     }
 
     #[tokio::test]
@@ -3487,8 +4297,58 @@ mod tests {
             body_json(&requests(&log)[0]),
             json!({ "request_id": "ap_exact", "execution_generation": 3, "choice": "once" })
         );
-        // 用过即清：再答一次会退回普通形态
-        assert_eq!(take_approval_generation("run_abc", "ap_exact"), None);
+        // 服务端收下了才清：再答一次会退回普通形态
+        assert_eq!(peek_approval_generation("run_abc", "ap_exact"), None);
+    }
+
+    #[tokio::test]
+    async fn approval_generation_survives_a_failed_attempt() {
+        // 第一次没送到（网络抖动、隧道刚断）：以前发之前就把执行代次删了，第二次点只能退化成普通形态，
+        // 网关要的恰好是会话权限管理那套字段，怎么点都过不去
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let (base_url, log) = spawn_mock(move |_, _| {
+            if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                // 第一次连响应都没回就把连接断了
+                (0, Vec::new(), Vec::new())
+            } else {
+                json_reply(200, "{\"resolved\":true}")
+            }
+        })
+        .await;
+
+        remember_approval_generation("run_retry", "ap_retry", 4);
+        let client = Client::new();
+        let node = profile(&base_url);
+        let first = respond_run_approval(&client, &node, "run_retry", Some("ap_retry"), "once").await;
+        assert!(first.is_err(), "{first:?}");
+        // 发失败了，执行代次还在
+        assert_eq!(peek_approval_generation("run_retry", "ap_retry"), Some(4));
+
+        assert_eq!(respond_run_approval(&client, &node, "run_retry", Some("ap_retry"), "once").await, Ok(()));
+        let scoped = json!({ "request_id": "ap_retry", "execution_generation": 4, "choice": "once" });
+        let seen = requests(&log);
+        assert_eq!(seen.len(), 2);
+        // 两次带的都是同一套字段和同一个执行代次
+        assert_eq!(body_json(&seen[0]), scoped);
+        assert_eq!(body_json(&seen[1]), scoped);
+        // 服务端收下之后才清
+        assert_eq!(peek_approval_generation("run_retry", "ap_retry"), None);
+    }
+
+    #[tokio::test]
+    async fn approval_generation_is_kept_when_the_server_rejects_the_answer() {
+        // 不是字段集的问题（比如这条审批已经被别处答复过）：执行代次留着，不影响之后重试
+        let (base_url, _) = spawn_mock(|_, _| {
+            json_reply(409, "{\"error\":{\"message\":\"Run has no pending approval\",\"code\":\"approval_not_pending\"}}")
+        })
+        .await;
+        remember_approval_generation("run_reject", "ap_reject", 6);
+        let result =
+            respond_run_approval(&Client::new(), &profile(&base_url), "run_reject", Some("ap_reject"), "once").await;
+        assert_eq!(result, Err("Hermes 返回 HTTP 409: Run has no pending approval".to_string()));
+        assert_eq!(peek_approval_generation("run_reject", "ap_reject"), Some(6));
+        clear_approval_generation("run_reject", "ap_reject");
     }
 
     #[tokio::test]
@@ -3596,5 +4456,135 @@ mod tests {
                 other => panic!("测试只关心 started / error: {other:?}"),
             }
         }
+    }
+
+    // ---------- 专家分身的作用域路由 ----------
+
+    /// 一个按真实 v1.1.1 形态应答的 Runs 节点，但只认 `/p/coder/` 前缀下的路径
+    fn coder_runs_node(events: Vec<Vec<u8>>) -> impl Fn(&str, &[u8]) -> Reply {
+        move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/p/coder/v1/runs" => {
+                json_reply(202, r#"{"run_id":"run_abc","status":"started","replayed":false}"#)
+            }
+            (method, path) if method == "GET" && path == "/p/coder/v1/runs/run_abc" => json_reply(
+                200,
+                r#"{"run_id":"run_abc","status":"running","session_id":"sess_9","execution_generation":3}"#,
+            ),
+            (method, path) if method == "GET" && path == "/p/coder/v1/runs/run_abc/events" => {
+                sse_reply(events.clone())
+            }
+            _ => json_reply(404, "{\"error\":\"Unknown or unconfigured profile\",\"code\":\"profile_unknown\"}"),
+        }
+    }
+
+    fn bot_payload(bot: &str) -> SendMessagePayload {
+        let mut payload = payload("帮 coder 看一下这段并发代码", None);
+        payload.bot_id = Some(bot.to_string());
+        payload
+    }
+
+    fn paths_of(log: &RequestLog) -> Vec<String> {
+        requests(log).iter().map(|(head, _)| request_target(head).1).collect()
+    }
+
+    #[tokio::test]
+    async fn bot_scoped_turns_stay_under_the_profile_prefix() {
+        let (base_url, log) = spawn_mock(coder_runs_node(vec![
+            run_frame(0, "message.delta", &run_event("message.delta", json!({ "delta": "看完了。" }))),
+            run_frame(1, "run.completed", &run_event("run.completed", json!({ "status": "completed" }))),
+        ]))
+        .await;
+
+        let (result, emitted, run_id) = run_turn(&base_url, all_runs(), bot_payload(" coder ")).await;
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(run_id.as_deref(), Some("run_abc"));
+        assert!(emitted.iter().any(|event| matches!(event, StreamEvent::TextDelta { delta } if delta == "看完了。")), "{emitted:?}");
+        // 创建、查状态、订阅事件三步都落在 /p/coder/ 下，没有任何一次请求发到节点的裸地址上
+        assert_eq!(paths_of(&log), ["/p/coder/v1/runs", "/p/coder/v1/runs/run_abc", "/p/coder/v1/runs/run_abc/events"]);
+    }
+
+    #[tokio::test]
+    async fn unrouted_bot_reports_multiplex_guidance_and_never_falls_back_to_default() {
+        // 网关没有多路复用：/p/coder/ 下的请求都回 404 profile_unknown（实测 v1.1.1 的应答）
+        let (base_url, log) = spawn_mock(|_, _| {
+            json_reply(404, "{\"error\":\"Unknown or unconfigured profile\",\"code\":\"profile_unknown\"}")
+        })
+        .await;
+
+        let (result, emitted, run_id) = run_turn(&base_url, all_runs(), bot_payload("coder")).await;
+
+        let message = result.unwrap_err();
+        assert!(message.contains("网关未启用多路复用（/p/coder 返回 404）"), "{message}");
+        assert!(message.contains("gateway.multiplex_profiles: true"), "{message}");
+        assert_eq!(paths_of(&log), ["/p/coder/v1/runs"]);
+        assert!(run_id.is_none());
+        assert!(emitted.iter().any(|event| matches!(event, StreamEvent::Error { message, .. } if message.contains("网关未启用多路复用"))), "{emitted:?}");
+    }
+
+    #[tokio::test]
+    async fn bot_rejecting_the_key_explains_the_per_profile_gateway_key() {
+        // 多路复用的网关按分身自己的 API_SERVER_KEY 校验 /p/<bot>/，密钥对不上回 401（实测 v1.1.1 的应答）
+        let (base_url, _) = spawn_mock(|_, _| {
+            json_reply(401, "{\"error\":{\"message\":\"Invalid gateway API key (API_SERVER_KEY)\",\"type\":\"gateway_auth_error\",\"code\":\"gateway_auth_failed\"}}")
+        })
+        .await;
+
+        let (result, _, _) = run_turn(&base_url, all_runs(), bot_payload("coder")).await;
+
+        let message = result.unwrap_err();
+        assert!(message.contains("分身 @coder 拒绝了这把 API Key"), "{message}");
+        assert!(message.contains("[profiles.bot_keys]"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn responses_transport_keeps_the_profile_prefix() {
+        let chunks = vec![
+            sse("response.created", &json!({"type":"response.created","response":{"id":"resp_42"}})),
+            sse("response.output_text.delta", &json!({"type":"response.output_text.delta","delta":"看完了"})),
+            sse("response.completed", &json!({"type":"response.completed","response":{"id":"resp_42","status":"completed"}})),
+        ];
+        let (base_url, log) = spawn_mock(move |head, _| match request_target(head) {
+            (method, path) if method == "POST" && path == "/p/coder/v1/responses" => sse_reply(chunks.clone()),
+            _ => json_reply(404, "{}"),
+        })
+        .await;
+        let mut node = profile(&base_url);
+        node.transport = Some("responses".to_string());
+
+        let (result, emitted) = run_turn_on(&node, bot_payload("coder")).await;
+
+        assert_eq!(result, Ok(()));
+        assert!(emitted.iter().any(|event| matches!(event, StreamEvent::TextDelta { delta } if delta == "看完了")), "{emitted:?}");
+        assert_eq!(paths_of(&log), ["/p/coder/v1/responses"]);
+    }
+
+    #[tokio::test]
+    async fn invalid_bot_id_sends_nothing() {
+        let (base_url, log) = spawn_mock(coder_runs_node(vec![])).await;
+
+        for bad in ["../coder", "Coder", "a b"] {
+            let (result, emitted, run_id) = run_turn(&base_url, all_runs(), bot_payload(bad)).await;
+            let err = result.unwrap_err();
+            assert!(err.starts_with("分身代号"), "{bad}: {err}");
+            assert!(emitted.is_empty(), "{bad}: {emitted:?}");
+            assert!(run_id.is_none());
+        }
+        assert!(requests(&log).is_empty(), "代号不合法时不该发出任何请求");
+    }
+
+    #[test]
+    fn secondary_bot_of_ignores_default_and_blank_ids() {
+        assert_eq!(secondary_bot_of(None), None);
+        assert_eq!(secondary_bot_of(Some("")), None);
+        assert_eq!(secondary_bot_of(Some("  ")), None);
+        assert_eq!(secondary_bot_of(Some(" default ")), None);
+        assert_eq!(secondary_bot_of(Some(" coder ")), Some("coder"));
+        // default 以外的请求失败时不换成指引，照常用原原因
+        let status = reqwest::StatusCode::NOT_FOUND;
+        assert_eq!(describe_request_failure(Some("default"), status, "{\"error\":\"gone\"}"), "Hermes 返回 HTTP 404: gone");
+        assert_eq!(describe_request_failure(None, reqwest::StatusCode::UNAUTHORIZED, "{}"), "API Key 认证失败 (401)");
+        // 具名分身的其他失败原因也照常报，不硬套路由指引
+        assert_eq!(describe_request_failure(Some("coder"), reqwest::StatusCode::BAD_REQUEST, "{\"error\":\"bad\"}"), "Hermes 返回 HTTP 400: bad");
     }
 }

@@ -1,22 +1,28 @@
+import type { ChildScope } from "../lib/subagents";
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
 import { MessageItem } from "./MessageItem";
 
 interface MessageListProps {
+  childScope?: ChildScope | null;
   messages: ChatMessage[];
   onDecideApproval: (
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
   ) => void;
+  audit?: { note: string; at: number }[];
+  onOpenContext?: () => void;
+  onRollback?: () => void;
+  onLearnFromMessage?: () => void;
   onForkFromHere: (messageId: string) => void;
-  onContinueIncomplete: () => void;
+  onContinueIncomplete?: () => void;
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
   messages,
   onDecideApproval,
-  onForkFromHere,
+  childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -29,14 +35,53 @@ export const MessageList: React.FC<MessageListProps> = ({
     setUserScrolledUp(false);
   }, []);
 
+  // 保留第一条可见消息与视口顶部之间的距离，底部阅读时继续跟底。
+  const anchor = useRef<{ row: Element; offset: number } | null>(null);
+  const remember = (el: HTMLDivElement) => {
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 90) {
+      anchor.current = null;
+      return;
+    }
+    const rows = el.firstElementChild?.children;
+    if (!rows?.length) return;
+    const top = el.getBoundingClientRect().top;
+    let lo = 0, hi = rows.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
+      else hi = mid;
+    }
+    anchor.current = { row: rows[lo], offset: rows[lo].getBoundingClientRect().top - top };
+  };
+  React.useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth) return;
+      width = el.clientWidth;
+      const saved = anchor.current;
+      if (saved?.row.isConnected) {
+        el.scrollTop += saved.row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+      } else el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const handleScroll = () => {
     const el = containerRef.current;
     if (!el) return;
+    remember(el);
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     setUserScrolledUp(distanceFromBottom > 90);
   };
 
   const lastMsg = messages[messages.length - 1];
+  const sent = lastMsg?.status === "streaming" ? lastMsg.id + ":" + (lastMsg.additions?.length ?? 0) : null;
+  React.useLayoutEffect(() => {
+    if (sent) scrollToBottom();
+  }, [sent, scrollToBottom]);
   useEffect(() => {
     if (!userScrolledUp) {
       scrollToBottom("auto");
@@ -44,11 +89,26 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, [
     messages.length,
     lastMsg?.content,
+    lastMsg?.additions,
+    lastMsg?.status,
     lastMsg?.toolCalls?.length,
     lastMsg?.pendingApproval?.approvalId,
     userScrolledUp,
     scrollToBottom,
   ]);
+
+  // These local annotations are never ChatMessages, including when forking or seeding.
+  let cursor = 0;
+  const notesUntil = (at: number) => {
+    const rows = [];
+    while (audit && cursor < audit.length && audit[cursor].at <= at) {
+      const note = audit[cursor++];
+      rows.push(<p key={"audit-" + cursor} className="my-3 text-center text-xs text-zinc-500 dark:text-zinc-400 selectable-text">
+        {note.note}
+      </p>);
+    }
+    return rows;
+  };
 
   return (
     <div className="relative flex-1 min-h-0">
@@ -58,15 +118,21 @@ export const MessageList: React.FC<MessageListProps> = ({
         className="h-full overflow-y-auto px-6 py-3"
       >
         <div className="max-w-2xl mx-auto pb-4">
-          {messages.map((msg) => (
+          {messages.flatMap((msg) => [
+            ...notesUntil(msg.createdAt),
             <MessageItem
               key={msg.id}
               message={msg}
+              childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
               onDecideApproval={onDecideApproval}
+              onOpenContext={onOpenContext}
+              onRollback={onRollback}
+              onLearnFromMessage={onLearnFromMessage}
               onForkFromHere={onForkFromHere}
               onContinueIncomplete={onContinueIncomplete}
             />
-          ))}
+          ])}
+          {notesUntil(Infinity)}
         </div>
       </div>
 

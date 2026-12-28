@@ -1,8 +1,14 @@
+import {
+  extractProviders, effortsForModel, filterModelsForLens, formatEffortLabel, keyOf, modelKeyOf,
+  MAX_RENDERED_MODELS, recentModels, stagedFor, stepReasoningEffort, type EffectiveCompute,
+} from "../lib/computeLens";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
-  Search,
+  Sparkles, Search,
   Plus,
   PanelLeft,
+  Bot,
+  Users,
   SlidersHorizontal,
   RefreshCw,
   Server,
@@ -14,24 +20,33 @@ import {
   FolderX,
 } from "lucide-react";
 import {
+  BotSummary,
   ChatThread,
   ConnectionStatus,
   ModelOption,
   ProfilePublic,
 } from "../types";
 import { parseSlashCommand } from "../lib/composerInput";
+import { botAccentHex, showBotRoster } from "../lib/bots";
 import { takeMatching } from "../lib/search";
+
+// 静态渲染没有 DOM。WebView 中仍在绘制前同步焦点和滚动位置。
+const usePaletteLayoutEffect = typeof window === "undefined" ? useEffect : React.useLayoutEffect;
 
 interface CommandPaletteProps {
   open: boolean;
-  /** 打开时预填的搜索词，比如 /model 带过来的"模型" */
+  initialMode?: "root" | "compute" | "cwd";
+  effectiveCompute: EffectiveCompute;
+  scope: string;
+  onOpenCompute: (query: string) => void;
+  onChangeEffort: (level: string | null) => void;
+  /** 打开时预填的搜索词，例如 /m openrouter/ */
   initialQuery?: string;
   onClose: () => void;
   profiles: ProfilePublic[];
   activeProfileId: string;
   connection: ConnectionStatus | null;
   models: ModelOption[];
-  currentModelOverride: string | null;
   threads: ChatThread[];
   sidebarPinned: boolean;
   /** 当前对话有没有可以派生的回答 */
@@ -40,12 +55,23 @@ interface CommandPaletteProps {
   jobsAvailable: boolean;
   /** 当前对话的工作目录，设置工作目录时显示出来作参照 */
   currentWorkingDir: string | null;
+  /** 当前节点上的专家分身。至少两个时才有圆桌和按分身跳转 */
+  bots?: BotSummary[];
+  onDefaultChat: () => void;
   onNewChat: () => void;
-  onOpenJobsSheet: () => void;
+  onOpenSkills?: (entry: import("../lib/skills").SkillEntry) => void;
+  onOpenMemory: () => void;
+  onOpenRoutines: () => void;
+  onOpenIdentity?: () => void;
+  onOpenRoundtable?: () => void;
+  onSelectBot?: (botId: string) => void;
   onToggleSidebarPin: () => void;
   onSelectProfile: (id: string) => void;
-  onSelectModelOverride: (id: string | null) => void;
+  onApplyComputeOverride: (model: ModelOption | null, effort: string | null) => void;
   onSelectThread: (id: string) => void;
+  onOpenContext?: () => void;
+  onExport?: () => void;
+  onRollback?: () => void;
   onForkCurrentThread: () => void;
   /** 传空字符串表示恢复默认 */
   onSetWorkingDir: (dir: string) => void;
@@ -59,52 +85,70 @@ interface PaletteAction {
   hint?: string;
   icon: React.ReactNode;
   run: () => void;
+  model?: ModelOption;
+  section?: string;
 }
 
-// 不带搜索词时模型和会话各最多列这么多条，免得面板被撑成长卷
-const MODEL_LIMIT = 25;
+const MODEL_LIMIT = 8;
 const THREAD_LIMIT = 12;
 const SEARCH_THREAD_LIMIT = 20;
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   initialQuery = "",
+  initialMode = "root", effectiveCompute: compute, scope, onOpenCompute, onChangeEffort,
   onClose,
   profiles,
   activeProfileId,
   connection,
   models,
-  currentModelOverride,
   threads,
   sidebarPinned,
   canFork,
   jobsAvailable,
   currentWorkingDir,
-  onNewChat,
-  onOpenJobsSheet,
+  bots = [],
+  onNewChat, onDefaultChat,
+  onOpenSkills, onOpenRoutines, onOpenMemory,
+  onOpenIdentity,
+  onOpenRoundtable,
+  onSelectBot,
   onToggleSidebarPin,
   onSelectProfile,
-  onSelectModelOverride,
+  onApplyComputeOverride,
   onSelectThread,
-  onForkCurrentThread,
+  onExport, onOpenContext, onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onRefreshHealth,
   onOpenConfig,
 }) => {
-  const [query, setQuery] = useState("");
-  // root 是命令与搜索；cwd 是在输入工作目录路径
-  const [mode, setMode] = useState<"root" | "cwd">("root");
+  // 初值直接取预填的搜索词：面板第一次渲染时列的就是这条命令要的东西
+  const [query, setQuery] = useState(initialQuery);
+  const [mode, setMode] = useState(initialMode);
+  const [provider, setProvider] = useState("all");
+  const providers = useMemo(() => extractProviders(models), [models]);
+  const [stage, setStage] = useState<{ id: string; value: string | null }>();
+  const computeMode = mode === "compute";
+  const currentKey = compute && modelKeyOf(compute.provider, compute.modelId);
+  const commit = (m: ModelOption | null, value: string | null) => {
+    onApplyComputeOverride(m, value);
+    onClose();
+  };
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const keyboard = useRef(true);
 
-  useEffect(() => {
+  // 在可输入之前重置上次搜索，避免快速重开时覆盖用户刚输入的跳转目标。
+  usePaletteLayoutEffect(() => {
     if (!open) return;
     setQuery(initialQuery);
-    setMode("root");
+    setMode(initialMode);
+    setProvider("all");
+    setStage(undefined);
     setSelectedIndex(0);
-    const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
-    return () => window.clearTimeout(timer);
-  }, [open, initialQuery]);
+    inputRef.current?.focus();
+  }, [open, initialQuery, initialMode, scope]);
 
   // 在搜索框里直接敲 /cwd <路径>：转到输入目录的那一格，路径已经填好
   const slash = mode === "root" ? parseSlashCommand(query) : null;
@@ -124,7 +168,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   };
 
   const actions = useMemo<PaletteAction[]>(() => {
-    if (mode === "cwd") return [];
+    if (!open || mode === "cwd") return [];
 
     const q = query.trim().toLowerCase();
     const keywordHits = (action: PaletteAction) =>
@@ -135,22 +179,48 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const keep = (list: PaletteAction[], limit: number) =>
       q ? takeMatching(list, keywordHits, limit) : list.slice(0, limit);
 
-    const modelActions = (list: ModelOption[]): PaletteAction[] =>
-      list.map((m) => ({
-        id: `model-${m.id}`,
-        label: `切换当前会话模型：${m.label}`,
-        hint: m.provider || "model",
-        icon: <Cpu className="w-4 h-4" />,
-        run: () => {
-          onSelectModelOverride(m.id);
-          onClose();
-        },
+    if (computeMode) {
+      const items: PaletteAction[] = [];
+      if (compute.hasSessionOverride) items.push({
+        id: "reset", label: "恢复默认继承（" + compute.inheritedSummary + "）",
+        icon: "↺", run: () => commit(null, null),
+      });
+      const recent = !q && provider === "all" ? recentModels(scope, models) : [];
+      const filtered = filterModelsForLens(models, query, provider);
+      const pinned = new Set(recent.map(keyOf));
+      // 当前模型可能位于第 60 行之外，/e 也必须能直接定位。
+      const current = !q && provider === "all" && models.find(m => keyOf(m) === currentKey);
+      const regular = filtered.filter(m => !pinned.has(keyOf(m)));
+      if (current && !pinned.has(currentKey) && !regular.slice(0, MAX_RENDERED_MODELS - recent.length).includes(current)) {
+        regular.unshift(current);
+      }
+      const rows = [...recent, ...regular].slice(0, MAX_RENDERED_MODELS);
+      rows.forEach((m, i) => items.push({
+        id: keyOf(m), label: m.label, hint: m.provider || "", model: m,
+        section: i < recent.length ? (i === 0 ? "最近常用" : undefined)
+          : i === recent.length ? "全部模型 · " + models.length : undefined,
+        icon: keyOf(m) === currentKey ? "●" : "",
+        run: () => commit(m, stagedFor(scope, m, compute)),
       }));
+      return items;
+    }
+
+    const effortQuery = ["思考", "思考程度", "思考强度", "reasoning", "reasoning effort", "effort"].includes(q);
+    const hits = !q ? [] : effortQuery ? models.filter(m => effortsForModel(m).length).slice(0, MODEL_LIMIT)
+      : filterModelsForLens(models, slash?.kind === "compute" ? slash.query : q, "all", MODEL_LIMIT);
+    const modelActions = hits.map(m => ({
+      id: "model:" + keyOf(m),
+      label: "切换当前会话模型：" + m.label + (m.id !== m.label &&
+        models.some(other => other.id !== m.id && other.provider === m.provider && other.label === m.label) ? " · " + m.id : ""),
+      hint: m.provider || "model",
+      icon: <Cpu size={16}/>,
+      run: () => commit(m, stagedFor(scope, m, compute)),
+    }));
 
     const threadActions: PaletteAction[] = threads.map((t) => ({
       id: `thread-${t.id}`,
       label: `跳转对话：${t.title || "新对话"}`,
-      hint: t.source && t.source !== "local" ? t.source : "历史",
+      hint: [t.participantBotIds ? "圆桌" : "@" + (t.botId || "default"), t.source && t.source !== "local" ? t.source : "历史"].join(" · "),
       icon: <MessageSquare className="w-4 h-4" />,
       run: () => {
         onSelectThread(t.id);
@@ -158,6 +228,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     }));
 
+    const skillsAction: PaletteAction = {
+      id: "skills", label: "技能库管理 (Hermes Skills)...", hint: "/skills", icon: <Sparkles size={16}/>,
+      run: () => {
+        onClose();
+        onOpenSkills?.({learn: slash?.kind === "learn-sheet",
+          installTarget: slash?.kind === "skills" ? slash.installTarget : undefined});
+      },
+    };
     const jobsAction: PaletteAction = {
       id: "open-jobs",
       label: "定时自动化任务 (Cron Jobs)",
@@ -165,7 +243,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: <Clock className="w-4 h-4" />,
       run: () => {
         onClose();
-        onOpenJobsSheet();
+        onOpenRoutines();
       },
     };
     const cwdAction: PaletteAction = {
@@ -175,6 +253,61 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: <FolderOpen className="w-4 h-4" />,
       run: enterCwdMode,
     };
+    const newChatAction: PaletteAction = {
+      id: "new-chat",
+      label: "新建对话",
+      hint: "⌘N",
+      icon: <Plus className="w-4 h-4" />,
+      run: () => {
+        onNewChat();
+        onClose();
+      },
+    };
+    const memoryAction: PaletteAction = {
+      id: "memory", label: "长期记忆 (Memory)", hint: "/memory", icon: <Sparkles size={16}/>,
+      run: () => { onClose(); onOpenMemory(); },
+    };
+    const botsAction: PaletteAction = {
+      id: "open-bots",
+      label: "智能体档案台 · 人设与算力 (Hermes Bots)",
+      hint: "⌘I · /bots",
+      icon: <Bot className="w-4 h-4" />,
+      run: () => {
+        onClose();
+        onOpenIdentity?.();
+      },
+    };
+    const roundtableAction: PaletteAction = {
+      id: "open-roundtable",
+      label: "发起多专家圆桌讨论 (Roundtable)...",
+      hint: "/group",
+      icon: <Users className="w-4 h-4" />,
+      run: () => {
+        onClose();
+        onOpenRoundtable?.();
+      },
+    };
+    // 圆桌和按分身跳转只在节点上有两位以上分身时出现
+    const hasRoster = showBotRoster(bots);
+    const botActions: PaletteAction[] = hasRoster
+      ? bots.map((bot) => ({
+          id: `bot-${bot.id}`,
+          label: `切换至专家：${bot.name} (@${bot.id})`,
+          hint: "Bot Chat",
+          icon: (
+            <span className="w-4 h-4 flex items-center justify-center">
+              <span
+                className="w-2 h-2 rounded-full"
+                style={{ backgroundColor: botAccentHex(bot.id) }}
+              />
+            </span>
+          ),
+          run: () => {
+            onClose();
+            onSelectBot?.(bot.id);
+          },
+        }))
+      : [];
     const forkAction: PaletteAction = {
       id: "fork",
       label: "复制会话分支 (Fork)",
@@ -186,28 +319,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     };
 
+    const context: PaletteAction[] = onOpenContext ? [{
+      id: "context", label: "查看上下文构成", hint: "/ctx · /context", icon: "◒",
+      run: () => { onClose(); onOpenContext(); },
+    }] : [];
+    const archive: PaletteAction[] = onExport ? [{
+      id: "export", label: "导出当前对话为 Markdown…", hint: "/export · ⌘⇧E", icon: "↓",
+      run: () => { onClose(); onExport(); },
+    }] : [];
+    if (slashKind === "context") return context;
+    if (slashKind === "export") return archive;
+    const rollback: PaletteAction[] = onRollback ? [{
+      id: "rollback", label: "查看与回滚工作区文件检查点…", hint: "/rollback", icon: "↺",
+      run: () => { onClose(); onRollback(); },
+    }] : [];
+    if (slashKind === "rollback") return rollback;
     // 搜索框里敲的是斜杠命令：只列这条命令要的东西
+    if (slashKind === "skills" || slashKind === "learn-sheet") return [skillsAction];
+    if (slashKind === "memory") return [memoryAction];
     if (slashKind === "jobs") return [jobsAction];
+    if (slashKind === "bots") return [botsAction];
+    // 只有一位分身时开不了圆桌：先去建分身
+    if (slashKind === "group") return hasRoster ? [roundtableAction] : [botsAction];
+    if (slashKind === "new-or-reset") return [newChatAction];
     if (slashKind === "fork") return [forkAction];
-    if (slashKind === "model") {
-      return [
-        ...(currentModelOverride
-          ? [
-              {
-                id: "model-reset",
-                label: "恢复节点默认模型",
-                hint: currentModelOverride,
-                icon: <Cpu className="w-4 h-4" />,
-                run: () => {
-                  onSelectModelOverride(null);
-                  onClose();
-                },
-              },
-            ]
-          : []),
-        ...modelActions(models).slice(0, MODEL_LIMIT),
-      ];
-    }
     if (slashKind === "clear-cwd") {
       return [
         cwdAction,
@@ -224,18 +359,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ];
     }
 
+    const computeAction: PaletteAction = {
+      id: "compute", label: "切换渠道、模型与思考强度...", hint: "⌘M", icon: <Cpu size={16}/>,
+      run: () => onOpenCompute(""),
+    };
+    if (effortQuery) {
+      const levels = compute?.availableEfforts ?? [];
+      return [
+        { ...computeAction, hint: levels.length ? "⌘M" : "未声明可用档位" },
+        ...(levels.length ? [null, ...levels].map(level => ({
+          id: "effort-" + level,
+          label: "思考强度 · " + (level ?? "跟随默认") + (level === compute.reasoningEffort ? " ✓" : ""),
+          icon: <Cpu size={16}/>, run: () => { onChangeEffort(level); onClose(); },
+        })) : []),
+        ...modelActions,
+      ];
+    }
+
     const baseList: PaletteAction[] = [
-      {
-        id: "new-chat",
-        label: "新建对话",
-        hint: "⌘N",
-        icon: <Plus className="w-4 h-4" />,
-        run: () => {
-          onNewChat();
-          onClose();
-        },
-      },
+      computeAction,
+      newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
+      botsAction, skillsAction, memoryAction,
+      { ...newChatAction, id: "default-chat", label: "新建默认 Hermes 对话", hint: "⌘⇧N",
+        run: () => { onClose(); onDefaultChat(); } },
+      ...(hasRoster ? [roundtableAction] : []),
       cwdAction,
       {
         id: "toggle-sidebar",
@@ -269,6 +417,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
+      ...context, ...archive, ...rollback,
       ...(canFork ? [forkAction] : []),
       ...profiles.map((p) => ({
         id: `profile-${p.id}`,
@@ -280,65 +429,78 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       })),
-      ...(currentModelOverride
-        ? [
-            {
-              id: "model-reset",
-              label: "恢复节点默认模型",
-              hint: currentModelOverride,
-              icon: <Cpu className="w-4 h-4" />,
-              run: () => {
-                onSelectModelOverride(null);
-                onClose();
-              },
-            },
-          ]
-        : []),
+      ...botActions,
     ];
 
     return [
       ...keep(baseList, Infinity),
-      ...keep(modelActions(models), MODEL_LIMIT),
       ...keep(threadActions, q ? SEARCH_THREAD_LIMIT : THREAD_LIMIT),
+      ...modelActions,
     ];
   }, [
+    open, compute, scope, currentKey, provider, onOpenCompute, onChangeEffort,
     mode,
     query,
     slashKind,
     canFork,
     jobsAvailable,
     currentWorkingDir,
-    currentModelOverride,
     sidebarPinned,
     connection,
     profiles,
     activeProfileId,
     models,
     threads,
-    onNewChat,
-    onOpenJobsSheet,
+    bots,
+    onNewChat, onDefaultChat,
+    onOpenSkills, onOpenRoutines, onOpenMemory,
+    onOpenIdentity,
+    onOpenRoundtable,
+    onSelectBot,
     onToggleSidebarPin,
     onSelectProfile,
-    onSelectModelOverride,
+    onApplyComputeOverride,
     onSelectThread,
-    onForkCurrentThread,
+    onExport, onOpenContext, onRollback, onForkCurrentThread,
     onSetWorkingDir,
     onRefreshHealth,
     onOpenConfig,
     onClose,
   ]);
 
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [query, mode]);
-
-  if (!open) return null;
+  usePaletteLayoutEffect(() => {
+    keyboard.current = true;
+    setStage(undefined);
+    const current = computeMode && !query && provider === "all" ? actions.findIndex(a => a.id === currentKey) : -1;
+    const first = computeMode ? actions.findIndex(a => a.model) : 0;
+    setSelectedIndex(current >= 0 ? current : Math.max(first, 0));
+    if (results.current) results.current.scrollTop = 0;
+  }, [query, mode, open, provider, currentKey, scope, models]);
 
   // 列表变短时高亮项不能停在列表外
   const activeIndex = actions.length
     ? Math.min(selectedIndex, actions.length - 1)
     : 0;
 
+  // 仅滚动结果容器。鼠标停在原处时，滚动引起的 enter 事件不应抢走高亮。
+  usePaletteLayoutEffect(() => {
+    const list = results.current;
+    const row = list?.children[activeIndex];
+    if (!keyboard.current || !list || !row || !actions.length) return;
+    const box = list.getBoundingClientRect();
+    const item = row.getBoundingClientRect();
+    if (item.top < box.top) list.scrollTop -= Math.ceil(box.top - item.top);
+    else if (item.bottom > box.bottom) list.scrollTop += Math.ceil(item.bottom - box.bottom);
+  }, [activeIndex, actions.length, open, mode]);
+
+  if (!open) return null;
+
+  const active = actions[activeIndex];
+  const staged = active?.model && (stage?.id === active.id ? stage.value : stagedFor(scope, active.model, compute));
+  const select = (index: number) => {
+    if (index !== activeIndex) setStage(undefined);
+    setSelectedIndex(index);
+  };
   const confirmCwd = () => {
     const dir = query.trim();
     if (!dir) return;
@@ -349,6 +511,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // 铁律：拦截 macOS 中文输入法候选词上屏回车，否则上屏时会直接执行高亮的命令
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
+    if (computeMode && e.key === "Tab") {
+      e.preventDefault();
+      if (providers.length >= 2) {
+        const options = ["all", ...providers];
+        setProvider(options[(options.indexOf(provider) + (e.shiftKey ? -1 : 1) + options.length) % options.length]);
+      }
+      return;
+    }
+    if (computeMode && (e.key === "ArrowLeft" || e.key === "ArrowRight") &&
+        (!query || e.altKey || e.ctrlKey) && active?.model && effortsForModel(active.model).length) {
+      e.preventDefault();
+      setStage({ id: active.id, value: stepReasoningEffort(effortsForModel(active.model), staged ?? null,
+        e.key === "ArrowLeft" ? -1 : 1) });
       return;
     }
     if (e.key === "Escape") {
@@ -362,8 +539,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!actions.length) return;
+      keyboard.current = true;
       const step = e.key === "ArrowDown" ? 1 : -1;
-      setSelectedIndex((i) => (i + step + actions.length) % actions.length);
+      select((activeIndex + step + actions.length) % actions.length);
     } else if (mode === "cwd" && e.key === "Tab") {
       e.preventDefault();
       confirmCwd();
@@ -376,7 +554,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       const action = actions[activeIndex];
       if (action) {
         e.preventDefault();
-        action.run();
+        if (action.model) commit(action.model, staged ?? null);
+        else action.run();
       }
     }
   };
@@ -389,7 +568,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       <div
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
-        className="w-full max-w-lg rounded-2xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] overflow-hidden"
+        className="w-full max-w-lg max-h-[80vh] flex flex-col rounded-2xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] overflow-hidden"
       >
         <div className="flex items-center gap-2.5 px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.08]">
           {mode === "cwd" ? (
@@ -405,13 +584,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              mode === "cwd"
+              computeMode ? "搜索模型或渠道（如 openrouter/）..." : mode === "cwd"
                 ? "输入工作目录路径，例如 ~/code/hermes"
                 : "搜索命令、切换节点或查找历史对话..."
             }
             className="w-full bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
           />
+          {computeMode && <kbd className="text-xs text-zinc-400">⌘M</kbd>}
         </div>
+        {computeMode && providers.length >= 2 && (
+          <div className="flex gap-1 overflow-x-auto shrink-0 px-3 py-2 text-xs" onMouseDown={e => e.preventDefault()}>
+            {["all", ...providers].map(name => <button type="button" key={name}
+              ref={el => { if (el && provider === name) el.scrollIntoView({ inline: "nearest", block: "nearest" }); }}
+              className="px-2.5 py-1 rounded-full aria-pressed:bg-black/10 dark:aria-pressed:bg-white/15 shrink-0"
+              aria-pressed={provider === name} onClick={() => setProvider(name)}>{name === "all" ? "全部" : name}</button>)}
+          </div>
+        )}
 
         {mode === "cwd" ? (
           <div className="px-4 py-4 text-xs text-zinc-500 dark:text-zinc-400 space-y-1.5">
@@ -426,7 +614,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             </div>
           </div>
         ) : (
-          <div className="max-h-72 overflow-y-auto p-1.5 space-y-0.5">
+          <div ref={results} className="max-h-72 overflow-y-auto overscroll-contain p-1.5 space-y-0.5">
             {actions.length === 0 ? (
               <div className="py-6 text-center text-xs text-zinc-400">
                 无匹配命令
@@ -434,11 +622,44 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             ) : (
               actions.map((item, idx) => {
                 const active = idx === activeIndex;
+                if (item.model) {
+                  const model = item.model;
+                  const levels = effortsForModel(model);
+                  const value = active ? staged ?? null : null;
+                  return <div key={item.id} data-model={item.id} onMouseDown={e => e.preventDefault()}
+                    onMouseMove={e => {
+                      if (!e.movementX && !e.movementY) return;
+                      keyboard.current = false;
+                      select(idx);
+                    }}>
+                    {item.section && <p className="px-3 py-1 text-[11px] text-zinc-500">{item.section}</p>}
+                    <div aria-current={active} className="flex items-center rounded-xl pr-2 aria-current:bg-black/[0.07] dark:aria-current:bg-white/[0.1]">
+                      <button type="button" className="flex flex-1 min-w-0 gap-2 items-center text-left text-[13px] px-3 py-2"
+                        title={model.id} onClick={() => active ? commit(model, value) : item.run()}>
+                        <span className="text-[9px] w-2 shrink-0">{item.icon}</span>
+                        <span className="truncate flex-1">{item.label}</span>
+                        <span className="truncate max-w-[42%] text-[11px] text-zinc-500">{item.hint}</span>
+                      </button>
+                      {active && levels.length > 0 && <div className="flex max-w-[60%] overflow-x-auto rounded-lg bg-black/5 dark:bg-white/10 p-0.5 text-[11px]">
+                        {[null, ...levels].map(level => <button key={level ?? "default"} type="button"
+                          className="px-1.5 py-0.5 shrink-0 rounded-md hover:bg-black/10 aria-pressed:bg-white aria-pressed:text-black"
+                          aria-pressed={level === value} onClick={() => commit(model, level)}>
+                          {formatEffortLabel(level)}
+                        </button>)}
+                      </div>}
+                    </div>
+                  </div>;
+                }
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onMouseEnter={() => setSelectedIndex(idx)}
+                    aria-current={active}
+                    onMouseMove={e => {
+                      if (!e.movementX && !e.movementY) return;
+                      keyboard.current = false;
+                      select(idx);
+                    }}
                     onClick={item.run}
                     className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-left text-[13px] transition-colors ${
                       active
@@ -472,7 +693,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="px-4 py-2 border-t border-black/[0.05] dark:border-white/[0.07] bg-black/[0.015] dark:bg-white/[0.02] flex items-center justify-between gap-3 text-[11px] text-zinc-400">
           <span className="truncate">
             {connection?.ok
-              ? `● 已连接 · ${connection.activeModel}${
+              ? `● 已连接${connection.activeTransport ? ` · ${connection.activeTransport === "gateway" ? "Gateway" : "API"}` : ""} · ${connection.activeModel}${
                   connection.latencyMs !== null
                     ? ` · ${connection.latencyMs}ms`
                     : ""
@@ -480,7 +701,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               : `● 未连接 · ${connection?.error || "请检查 Hermes API Server"}`}
           </span>
           <span className="font-mono text-[10px] shrink-0">
-            {mode === "cwd" ? "↵ 保存 · Esc 返回" : "↑↓ 选择 · ↵ 执行"}
+            {computeMode ? "↑↓ 模型 · Tab 渠道 · ⌥←→ 强度 · ↵ 确认" : mode === "cwd" ? "↵ 保存 · Esc 返回" : "↑↓ 选择 · ↵ 执行"}
           </span>
         </div>
       </div>
