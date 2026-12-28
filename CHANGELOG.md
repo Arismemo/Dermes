@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 0.7.0 - 2026-12-28
+
+- Enabled a strict content security policy for the web view. Scripts load only from the app itself, and the native menu now sends typed events instead of evaluating scripts.
+- Stopped remote images in Markdown from loading on their own. They appear as a button with the image host that opens the browser. Pasted and embedded images still display.
+- Split the Hermes client, the bot workspace and the main React component into smaller modules without changing their behaviour.
+- Capped the approval generation cache at 512 entries, dropping the oldest first instead of clearing everything at 64.
+- Added `tests/run_all.py`, which runs every SSH and browser suite in its own temporary home directory, and runs them in CI.
+
 ## 0.6.2 - 2026-12-28
 
 - Added preferences via the sidebar gear, native application menu, `⌘,`, command search and `/settings` or `/prefs`. Moved the external TOML editor to `⌘⇧,`.

@@ -1,6 +1,6 @@
 [package]
 name = "dermes"
-version = "0.6.2"
+version = "0.7.0"
 description = "Progressive minimalist macOS client for Hermes Agent"
 authors = ["you"]
 edition = "2021"

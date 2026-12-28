@@ -24,8 +24,8 @@ npm run tauri dev
 
 | Path | Contents |
 | --- | --- |
-| `src/` | React interface. `App.tsx` holds the state and the event wiring, `components/` holds the views, and `lib/` holds pure logic together with its tests. |
-| `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `tunnel.rs` manages SSH port forwards; `hermes.rs` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints; `bots.rs` finds the expert bots of a node and reads and writes their files. |
+| `src/` | React interface. `App.tsx` assembles the state and the overlays, `hooks/` holds storage, session directories, streaming, roundtables and shortcuts, `components/` holds the views, and `lib/` holds pure logic together with its tests. |
+| `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `tunnel.rs` manages SSH port forwards; `hermes/` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints; `bots/` finds the expert bots of a node and reads and writes their files. |
 | `src-tauri/tauri.conf.json`, `src-tauri/capabilities/` | Tauri configuration and the permissions granted to the web view. |
 | `docs/` | Design and implementation notes, written in Chinese. Files `01` to `03` belong to v0.2, files `04` to `06` to v0.3, files `07` and `08` to v0.4. |
 | `.github/workflows/` | `ci.yml` runs the checks, `release.yml` builds and publishes tagged releases. |
@@ -42,11 +42,16 @@ npm run build
 cd src-tauri
 cargo check --all-targets
 cargo test
+cd ..
+python3 -m pip install playwright pyyaml
+python3 tests/run_all.py
 ```
 
 - `npm test` runs the frontend logic tests with the test runner built into Node.js. The project does not use a test framework.
 - `cargo test` covers the Rust modules against mock HTTP servers that the tests start locally. No Hermes installation is needed.
 - `npm run build` has to come before cargo: the Rust build embeds `dist/` at compile time and fails without it.
+- `tests/run_all.py` runs the SSH and browser suites against `dist/`, each in a temporary home directory. It uses installed Chrome, or Playwright's Chromium after `python3 -m playwright install chromium`. Add a new suite to `SUITES` in that file.
+- The web view runs under the content security policy in `src-tauri/tauri.conf.json`: no inline scripts, no `eval`, and no remote images.
 - CI uses Node.js 22.12+ and the stable Rust toolchain.
 
 ## Conventions
