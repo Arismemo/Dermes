@@ -2,6 +2,7 @@
 pub mod bots;
 pub mod config;
 mod delegation;
+mod diagnostics;
 mod archive;
 mod artifacts;
 pub mod hermes;
@@ -1365,6 +1366,7 @@ pub fn run() {
             prepare_ssh_workspace,
             get_bootstrap_state,
             check_health,
+            diagnostics::diagnose_active_node,
             switch_profile,
             upsert_profile_config,
             delete_profile_config,

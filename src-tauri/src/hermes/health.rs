@@ -14,9 +14,20 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// 写进错误消息的响应正文上限（字符数）
 const ERROR_DETAIL_LIMIT: usize = 300;
 
-pub async fn check_node_health(client: &Client, profile: &ProfileConfig) -> ConnectionStatus {
-    let start = Instant::now();
+/// 探活失败属于哪一类。诊断按它分支，不去解析给用户看的文案。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeFailure {
+    /// 地址上没有服务在监听
+    Unreachable,
+    AuthRejected,
+    Other,
+}
 
+/// 依次探 `/health` 和 `/v1/models`。成功时返回节点当前的模型，失败时返回类别和原因。
+pub(crate) async fn probe_node(
+    client: &Client,
+    profile: &ProfileConfig,
+) -> Result<String, (NodeFailure, String)> {
     let health = client
         .get(format!("{}/health", profile.base_url))
         .timeout(HEALTH_TIMEOUT)
@@ -25,12 +36,19 @@ pub async fn check_node_health(client: &Client, profile: &ProfileConfig) -> Conn
 
     match health {
         Ok(resp) if !resp.status().is_success() => {
-            return node_down(
-                profile,
-                format!("/health 返回 HTTP {}", resp.status().as_u16()),
-            );
+            let kind = match is_auth_failure(resp.status()) {
+                true => NodeFailure::AuthRejected,
+                false => NodeFailure::Other,
+            };
+            return Err((kind, format!("/health 返回 HTTP {}", resp.status().as_u16())));
         }
-        Err(err) => return node_down(profile, format!("Hermes 不可达: {}", concise_error(err))),
+        Err(err) => {
+            let kind = match err.is_connect() && !err.is_timeout() {
+                true => NodeFailure::Unreachable,
+                false => NodeFailure::Other,
+            };
+            return Err((kind, format!("Hermes 不可达: {}", concise_error(err))));
+        }
         Ok(_) => {}
     }
 
@@ -41,15 +59,12 @@ pub async fn check_node_health(client: &Client, profile: &ProfileConfig) -> Conn
         .send()
         .await;
 
-    let active_model = match models {
+    Ok(match models {
         Ok(resp) if is_auth_failure(resp.status()) => {
-            return ConnectionStatus {
-                ok: false,
-                latency_ms: None,
-                active_model: profile.model.clone(),
-                error: Some(format!("API Key 认证失败 ({})", resp.status().as_u16())),
-                capabilities: NodeCapabilities::default(),
-            };
+            return Err((
+                NodeFailure::AuthRejected,
+                format!("API Key 认证失败 ({})", resp.status().as_u16()),
+            ));
         }
         Ok(resp) if resp.status().is_success() => resp
             .json::<Value>()
@@ -59,6 +74,14 @@ pub async fn check_node_health(client: &Client, profile: &ProfileConfig) -> Conn
             .unwrap_or_else(|| profile.model.clone()),
         // /v1/models 不存在或临时出错不影响"节点在线"的判断
         _ => profile.model.clone(),
+    })
+}
+
+pub async fn check_node_health(client: &Client, profile: &ProfileConfig) -> ConnectionStatus {
+    let start = Instant::now();
+    let active_model = match probe_node(client, profile).await {
+        Ok(model) => model,
+        Err((_, error)) => return node_down(profile, error),
     };
 
     let latency_ms = Some(start.elapsed().as_millis() as u64);

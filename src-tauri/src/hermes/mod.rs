@@ -13,7 +13,9 @@ mod types;
 
 pub use control::{respond_run_approval, steer_run, stop_run};
 pub use health::{check_node_health, probe_capabilities};
-pub(crate) use health::{concise_error, describe_http_failure, describe_request_failure};
+pub(crate) use health::{
+    concise_error, describe_http_failure, describe_request_failure, probe_node, NodeFailure,
+};
 pub(crate) use responses::{build_extra_instructions, encode_path, expand_tilde};
 pub(crate) use types::conversation_history_of;
 pub use types::{
