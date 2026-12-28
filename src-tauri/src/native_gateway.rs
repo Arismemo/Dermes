@@ -181,9 +181,9 @@ fn remote_attach(bot: &str) -> String {
         r#"root=${{HERMES_HOME:-"$HOME/.hermes"}}
 case "$root" in /*) ;; *) exit 1 ;; esac
 case "$root" in */profiles/*) if [ "${{root%/*}}" = "${{root%/profiles/*}}/profiles" ]; then root=${{root%/profiles/*}}; fi ;; esac
-root=$(CDPATH= cd -P "$root" && pwd -P) || exit 1
 export PATH="$PATH:$HOME/.local/bin:$root/hermes-agent/venv/bin:$root/hermes-agent/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 command -v hermes >/dev/null 2>&1 || {{ printf 'no-hermes\n'; exit 127; }}
+root=$(CDPATH= cd -P "$root" && pwd -P) || exit 1
 target="$root"
 if [ '{bot}' != default ]; then target="$root/profiles/{bot}"; fi
 [ "$(CDPATH= cd -P "$target" && pwd -P)" = "$target" ] || exit 1
@@ -1139,6 +1139,21 @@ while [ "$1" != user@mock ]; do shift; done
         let (ticket, _) = mint_ticket(&f.app.gateway, Some(&ssh), "coder").await.unwrap();
         assert_eq!(ticket.endpoint.profile_id, f.home.join("profiles/coder").display().to_string());
         assert_eq!(f.calls(), "-p coder gateway attach --json\n");
+    }
+
+    #[tokio::test]
+    async fn ssh_missing_home_and_cli_reports_absent_for_api_fallback() {
+        let f = Fixture::new().await;
+        script(&f.home.join("mock-ssh"), &format!(r#"
+export HERMES_HOME='{}/missing-home'
+export HOME="$HERMES_HOME"
+export PATH=/usr/bin:/bin
+while [ "$1" != user@mock ]; do shift; done
+[ "$#" = 2 ] && exec /bin/sh -c "$2"
+"#, f.home.display()));
+        let ssh = TunnelManager::with_ssh_program(f.home.join("mock-ssh"))
+            .gateway_ssh("ssh user@mock").unwrap();
+        assert!(matches!(mint_ticket(&f.app.gateway, Some(&ssh), "default").await, Err(Absent)));
     }
 
     #[tokio::test]
