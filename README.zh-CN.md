@@ -1,6 +1,12 @@
-[English](README.md) · [简体中文](README.zh-CN.md)
+<div align="center">
+
+<img src="src-tauri/icons/128x128.png" width="72" alt="">
 
 # Dermes
+
+**为 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 打造的 macOS 客户端**
+
+在对话中切换分身、核对文件改动，随时给正在执行的任务补充指令。
 
 [![CI](https://github.com/Arismemo/Dermes/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/Arismemo/Dermes/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Arismemo/Dermes?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
@@ -8,49 +14,74 @@
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-lightgrey?style=flat-square)](https://github.com/Arismemo/Dermes/releases/latest)
 [![Tauri: v2](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=white&style=flat-square)](https://v2.tauri.app/)
 
-Dermes 是 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 的轻量级 macOS 原生桌面客户端，基于 Tauri 2 构建。它采用渐进式极简的设计：新窗口里只有一个标题和一个输入框，其余内容只在用到的时候出现。
+[下载 Mac 版](https://github.com/Arismemo/Dermes/releases/latest) · [首次配置](#首次配置) · [快捷键](#快捷键) · [English](README.md)
 
-> [!NOTE]
-> 界面文字目前只有中文。发行版只做了 adhoc 签名，没有经过 Apple 公证，首次启动需要手动确认，见[安装](#安装)。
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
+  <img width="100%" src="assets/screenshots/workspace-light.jpg" alt="Dermes 工作区，左侧为分身和会话列表，右侧为搜索性能对比报告">
+</picture>
+
+按 `⌘B` 打开侧栏，在左边选中分身，再从第二栏回到主对话，或按 `⌘N` 另开一个会话。每个空间会记住上次停留的位置。按 `⌘K` 可以搜会话、找命令，也能查看当前连接方式。
+
+界面目前为简体中文。以下截图使用 v0.6 实际界面、示例数据和模拟的 macOS 窗框，点击下方图片可查看大图。
 
 ## 截图
 
-截图连接的是模拟服务端，里面的内容都是构造的示例数据。
+### 任务执行中也能补充要求
 
-首次打开时，窗口里只有标题和输入框。
+测试骑行应用时，突然想起还没检查「首次打开就断网」的情况。直接在输入框追加这条要求，插话会留在当时的回答位置。遇到需要授权的操作，可以在对话里先看清命令，再决定是否允许。
 
-<img src="assets/screenshots/day-0.png" alt="Dermes 首次启动：一个深色窗口，只有居中的标题和一个输入框" width="720">
-
-| 内联审批 | 执行轨迹 |
+| 回答中途追加测试场景 | 在对话里审批终端命令 |
 | --- | --- |
-| <img src="assets/screenshots/inline-approval.png" alt="正在生成的回答下方出现审批卡片，请求执行一条终端命令，带有允许一次、本会话允许、拒绝三个按钮"> | <img src="assets/screenshots/execution-trace.png" alt="展开的执行轨迹，列出两次工具调用和 token 用量，下面是回答正文和一个代码块"> |
+| [![追加的首次离线测试要求出现在更新后的测试结果之前](assets/screenshots/steering.jpg)](assets/screenshots/steering.jpg) | [![终端命令审批卡片提供允许一次、本会话允许和拒绝三个选项](assets/screenshots/approval.jpg)](assets/screenshots/approval.jpg) |
 
-旧版定时任务界面。当前版本在档案台的「例行任务」中管理。
+连接 Gateway 后，展开执行记录即可查看子代理最近 30 行输出。图中搜索索引已经检查完，离线缓存还在跑测试。可以单独给第二个子代理插话或请求中止，其他任务继续执行。已排队的插话可能赶不上最后一次工具调用。HTTP 连接只展示可用的委派输入和结果。
 
-<img src="assets/screenshots/cron-jobs.png" alt="定时任务面板，列出一条定时任务，带有立即运行、暂停、删除操作">
+[![三个子代理并行工作，第二个展开显示测试日志、插话框和中止按钮](assets/screenshots/agents.jpg)](assets/screenshots/agents.jpg)
+
+### 选择模型，查看上下文用量
+
+按 `⌘M` 打开算力透镜，为当前会话选择渠道、模型和支持的思考强度。输入 `/ctx` 查看上下文中各部分的占比估算。可写的 Gateway 会话空闲时，还可以请求压缩。
+
+| 算力透镜 · `⌘M` | 上下文构成 · `/ctx` |
+| --- | --- |
+| [![按渠道筛选模型，当前思考强度为高](assets/screenshots/lens.jpg)](assets/screenshots/lens.jpg) | [![系统与人设、记忆、技能、历史和工具的 Token 占比估算](assets/screenshots/context.jpg)](assets/screenshots/context.jpg) |
+
+### 先看差异，再决定是否恢复
+
+用 `/cwd <路径>` 绑定项目，输入 `@src/App.tsx` 引用文件、`@src/` 引用目录、`@diff` 引用相对 HEAD 的已跟踪改动。发送前请检查内容里是否有密钥。本机连接和 SSH Gateway 支持工作区引用，远端 HTTP 无法读取文件。识别出无法接收引用的托管会话时，Dermes 会保留草稿和附件。
+
+在支持检查点的 Gateway 上输入 `/rollback` 可以逐个文件查看改动。**检查点按目录保存，可能涵盖多个会话。** 恢复需要两次确认，可能覆盖文件或移除最近的聊天记录，操作前请另存手动修改。
+
+[![检查点列表与 TypeScript 文件的逐行增删预览](assets/screenshots/rollback.jpg)](assets/screenshots/rollback.jpg)
+
+### 给每个分身配好工作环境
+
+按 `⌘I` 打开智能体档案台。开发搭档可以每天早上检查构建结果，文案编辑可以记住自己的写作偏好。各自的模型、技能、记忆和例行任务都能在这里查看。
+
+| 人设与算力 | 技能库 |
+| --- | --- |
+| [![开发搭档的模型、默认思考强度与项目常驻指令](assets/screenshots/inspector.jpg)](assets/screenshots/inspector.jpg) | [![分身技能列表，展示来源与启用状态](assets/screenshots/skills.jpg)](assets/screenshots/skills.jpg) |
+
+<details>
+<summary>展开查看长期记忆与例行任务</summary>
+
+| 项目记忆 · `/memory` | 例行任务 · `/jobs` |
+| --- | --- |
+| [![记忆文件中的项目约定与性能目标](assets/screenshots/memory.jpg)](assets/screenshots/memory.jpg) | [![构建简报、数据同步和每周发布草稿](assets/screenshots/routines.jpg)](assets/screenshots/routines.jpg) |
+
+编辑本机记忆时，保存前会检查文件是否已被其他进程修改。新快照请在新会话中使用。远端 Hermes 1.1.1 暂不提供分身的完整记忆快照。Gateway 支持安排、暂停、恢复和删除任务，立即运行需要 HTTP 任务接口。
+
+</details>
 
 ## 特性
 
-- **工作区引用**。先用 `/cwd` 绑定目录，再输入 `@src/`、`@src/App.tsx` 或 `@diff` 引用有限目录清单、文件或相对 HEAD 的已跟踪变更。支持本机 API 和符合条件的本机或 SSH Gateway 工作区。远端 HTTP 不读取文件。已识别的安全模式、忽略用户配置的会话和看板托管会话不支持工作区引用。请移除引用或换用普通会话，原草稿和附件会保留。发送前请检查源码中是否含有密钥。
-- **上下文与归档**。点击展开轨迹底部的 Token 行，或在 `⌘K` 中搜索上下文、导出。网关分类为估算，本地只估算可见对话和工具文本，另列最近一轮输入用量。Markdown 包含可见问答、引用标识和折叠轨迹，省略工具原始载荷、附件正文、子代理日志和审批。分享前请检查正文中的敏感信息。
-
-- 一个窗口，三个阶段。Stage 0 只有一个居中的输入框。发出第一条消息后进入 Stage 1：输入框沉到底部，工具调用显示为一行滚动的状态，有会话或第二位分身时出现侧栏入口（鼠标移到窗口左边缘滑出预览，按 `⌘B` 固定）。Stage 2 把其余能力都收在用到才出现的地方：命令面板（`⌘K` 或 `/`）里是会话、节点、模型、工作目录、分支和定时任务，节点达到两个以上时顶栏才显示切换胶囊。
-- **v0.6.0 双引擎**。本机和 SSH 节点可用原生 Gateway，也可连接 HTTP API 服务。在 `⌘K` 底部查看生效通道。
-- 内联审批。Hermes 要执行受保护的操作时，审批卡片在正在生成的回答下方滑出，写明工具和命令。可以允许一次、本会话允许或拒绝，用鼠标点，或者按 `Y`、`S`、`N`。
-- 运行中插话与真停止。任务运行期间输入框可以继续输入：输入的文字作为插话发送，在下一个工具边界注入。按 `Esc` 会请求服务端停止这次运行，而不只是断开本地的事件流。
-- 可读的执行轨迹。思考摘要、工具调用（可以展开输入和输出）和 token 用量放在一个三级的轨迹里：默认一行，点一下展开步骤列表，再点某一步看原始内容。
-- **子代理协作**。展开 Gateway 回答的执行轨迹，再点一名运行中的子代理，查看最近 30 行日志。在它自己的输入框里写好指令并点击「插话」，或点「中止」只停止该子代理。排队后仍可能错过最后一次工具调用。HTTP 仅显示服务端提供的 `delegate_task` 参数和结果。
-- 没有按钮的附件。粘贴截图（`⌘V`），或者把图片、文本和代码文件拖进窗口。只有带了附件时才出现缩略图和文件胶囊。图片以图片数据发送（最大 8 MB，过大会缩小），文本文件最大 200 KB，作为上下文内联在消息里。看起来像凭据的文件（`.env`、`*.pem`、`*.key`）不会被带入。
-- 技能、工作目录和模型都可以按会话设置。输入 `@` 弹出服务端已安装技能的补全列表。`/cwd <路径>` 把当前对话绑定到一个工作目录，`/model` 只给当前对话换模型，两者都会在输入框下方显示一个可以一键清除的胶囊。
-- **身份空间与会话**。单身份时只显示一列会话。有第二个身份或圆桌记录时，左侧多出身份栏。每个节点的各个空间分别记住上次的会话或新稿。默认空间顶栏省去重复的 Hermes 文字和灰点。
-- **永久 Bot Chat**。具名分身首次进入主对话。点会话列的 + 或按 `⌘N` 在当前空间独立新建，`⌘⇧N` 回默认 Hermes 新建。圆桌中按 `⌘N` 打开参会人选择。
-- **长期记忆**。进入 `/memory` 才读取选中的本机身份对应的 `memories/MEMORY.md` 或 `USER.md`，保存前检查并发更新。建议新开会话使用新快照。远端 Hermes 1.1.1 Gateway 与 HTTP 均无按身份获取完整快照的接口。
-- **智能体档案台**。按 `⌘I` 或点会话列的设置按钮，统一管理人设与算力、技能库、长期记忆和例行任务。默认身份的显式绑定写入 profile.yaml 的 `ui_meta.dermes`，其他分身仍可继承节点默认。`/soul` 或 `/bots` 打开人设与算力- 分身面板。`/bots` 打开面板，可以新建、编辑和删除分身：代号、名称、一句话简介、模型和 `SOUL.md`。这些操作只在本机直连的网关上可用，因为 Dermes 要读写 `~/.hermes` 下的 profile 文件：建分身用 `hermes profile create <id> --clone-from default`，删除用 `hermes profile delete <id>`。其他节点上，面板只列出节点报出来的分身。
-- `@` 分身。节点上有两位以上分身时，输入 `@` 先列出其他分身，再列技能，任何对话里都能把某位分身叫进来。
-- 多专家圆桌。`/group` 选 2 到 4 位分身讨论同一个问题。它们依次发言，最多 2 轮、总共 6 次。没有要补充的分身回 `[PASS]`，不留气泡；发言里用 `@代号` 点到另一位，那位下一轮接着说。按 `Esc` 整场叫停。节点上只有一位分身时，`/group` 打开的是分身面板。
-- 跨端会话。侧栏把本地对话和在别处发起的会话（CLI、Telegram、Slack、定时任务）合成一份列表，并标出每个会话的来源。点开会话会加载它的历史；把鼠标悬停在回答上点“分支”，可以从那条回答派生出新的对话。
-- **例行任务**。`/jobs` 或 `/cron` 默认只列当前身份的任务，也可以切到全局视图。新建任务写入选中身份的任务表，名称带 `[bot:<id>]` 前缀。Gateway 可查看、新建、暂停、恢复和删除，立即运行需 HTTP 任务接口。
-- 多节点与 SSH 隧道。所有节点写在一个 TOML 文件里，节点可以配置成连接前先拉起 SSH 端口转发。节点达到两个以上才出现切换胶囊；只有连接出错时才出现状态胶囊。
+- **跨端历史**　按来源浏览本地和其他客户端的会话，从某条回答创建分支，或按 `⌘⇧N` 回到默认分身新建会话。
+- **圆桌讨论**　用 `@` 邀请另一位分身，或用 `/group` 选择 2 到 4 位分身轮流讨论，最多两轮、共 6 次发言。按 `Esc` 结束整场讨论。
+- **粘贴与拖放**　直接粘贴截图，或把图片、文本和代码文件拖入窗口。图片最大 8 MB，文本文件最大 200 KB。Dermes 会跳过 `.env`、`*.pem` 和 `*.key` 等常见凭据文件。
+- **Markdown 导出**　按 `⌘⇧E` 将可见对话、引用标签和折叠的执行记录保存到「下载」。导出会省略工具原始输入输出、附件、审批与子代理日志。分享前请检查正文是否含有敏感信息。
 
 ## 管理技能
 
@@ -83,14 +114,7 @@ Dermes 要求 macOS 11 或更高版本。发行版在 Apple Silicon 上构建和
 
 ### 首次启动
 
-发行版只做了 adhoc 签名，没有经过 Apple 公证，所以在你确认之前 Gatekeeper 会拒绝打开。两种办法任选其一：
-
-1. 在“访达”里按住 Control 键点按（或右键点按）“应用程序”里的 Dermes，选择“打开”，然后在弹出的对话框里确认。如果对话框里没有打开的选项，到“系统设置”的“隐私与安全性”里点“仍要打开”。
-2. 或者在终端里去掉隔离属性：
-
-   ```sh
-   xattr -dr com.apple.quarantine /Applications/Dermes.app
-   ```
+发行版采用 ad-hoc 签名，未经 Apple 公证。首次启动前建议先校验下载文件。若 macOS 阻止打开，确认下载来源可信后，在「系统设置 → 隐私与安全性」中找到 Dermes，选择「仍要打开」。
 
 ### 校验下载文件
 
@@ -206,6 +230,7 @@ reasoning_models = ["example-model", "lab-*"]
 | `/cwd <路径>` | 把当前对话绑定到指定的工作目录 |
 | `⌘M`、`/m`、`/model` | 打开算力透镜，命令可带搜索词 |
 | `/e`、`/effort` | 定位当前模型。带 `min/l/m/h/xh` 或完整档位名直接改档，`default/off/reset` 恢复默认 |
+| `/skills` | 技能库 |
 | `/jobs`、`/cron` | 例行任务 |
 | `/bots`、`/soul` | 人设与算力 |
 | `/memory` | 长期记忆 |
@@ -246,7 +271,7 @@ codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.ap
 
 ## 文档
 
-设计和实现记录在 [`docs/`](docs)：`01` 到 `03` 对应 v0.2，`04` 到 `06` 对应 v0.3，`07` 和 `08` 对应 v0.3.1 和 v0.4，`09` 到 `11` 对应 v0.5。
+[设计与实现记录](docs/)中，01–08 对应 v0.2 至 v0.4，09–14 对应 v0.5。v0.6 见[设计文档](docs/15-V06-DESIGN.md)和[实施指南](docs/16-V06-IMPLEMENTATION.md)。
 
 [CONTRIBUTING.md](CONTRIBUTING.md) 说明了开发环境、CI 跑的检查和提交流程，[CHANGELOG.md](CHANGELOG.md) 记录每个版本的改动。这两份文档是英文的。
 
