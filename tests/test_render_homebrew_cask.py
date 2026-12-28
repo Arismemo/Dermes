@@ -51,10 +51,10 @@ class RenderCaskTest(unittest.TestCase):
             'name "Dermes"\n',
             'desc "',
             'homepage "https://github.com/Arismemo/Dermes"\n',
-            'depends_on macos: ">= :big_sur"\n',
+            'depends_on macos: :big_sur\n',
             'app "Dermes.app"\n',
-            'postflight do\n    system_command "/usr/bin/xattr",\n',
-            'args: ["-dr", "com.apple.quarantine", "#{appdir}/Dermes.app"]',
+            'postflight_steps do\n    run "/usr/bin/xattr",\n',
+            'args:         ["-dr", "com.apple.quarantine", "{{appdir}}/Dermes.app"]',
             'zap trash: "~/.config/dermes"\n',
         ):
             self.assertIn(expected, text)

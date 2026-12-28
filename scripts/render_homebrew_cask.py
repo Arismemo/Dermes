@@ -23,15 +23,15 @@ cask "dermes" do
   desc "Desktop client for Hermes Agent"
   homepage "https://github.com/Arismemo/Dermes"
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "Dermes.app"
 
   # Release builds are ad-hoc signed and not notarized, so Gatekeeper would block the first launch.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Dermes.app"],
-                   must_succeed: false
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:         ["-dr", "com.apple.quarantine", "{{appdir}}/Dermes.app"],
+        must_succeed: false
   end
 
   zap trash: "~/.config/dermes"
