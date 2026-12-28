@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import React from "react";
 import { ChevronLeft, PanelLeft, Plus, AlertCircle, ChevronDown, Users } from "lucide-react";
 import { BotSummary, ConnectionStatus, ProfilePublic } from "../types";
@@ -39,6 +40,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenCommandPalette,
   onOpenIdentity,
 }) => {
+  const { t } = useI18n();
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) || profiles[0];
 
@@ -65,7 +67,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             type="button"
             onMouseDown={e => e.preventDefault()}
             onClick={onToggleSidebar}
-            title={backToSessions ? "返回会话" : "切换侧栏 (⌘B)"}
+            title={backToSessions ? t("sidebar.backToSessions") : t("sidebar.toggle")}
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 dark:text-zinc-500 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
           >
             {backToSessions ? <ChevronLeft size={16}/> : <PanelLeft className="w-4 h-4" />}
@@ -77,17 +79,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            title={connection?.error || "点击排查连接配置"}
+            title={connection?.error || t("title.disconnected")}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/15 transition-colors"
           >
             <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>未连接 Hermes · 点击排查</span>
+            <span>{t("title.disconnected")}</span>
           </button>
         ) : hasMultipleProfiles ? (
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            title="切换节点 (⌘K)"
+            title={t("title.switchNode")}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
           >
             <span className="max-w-[140px] truncate">
@@ -99,13 +101,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         {/* 分身身份胶囊：一眼看出现在是在跟哪位专家说话，点一下进分身管理 */}
         {roundtable && !sidebarPinned && <span className="flex items-center gap-1.5 text-zinc-500 text-xs">
-          <Users size={14}/>圆桌讨论
+          <Users size={14}/>{t("sidebar.roundtables")}
         </span>}
         {showBotCapsule && activeBot && (
           <button
             type="button"
             onClick={onOpenIdentity}
-            title={`${activeBot.name} (@${activeBot.id}) · 智能体档案台`}
+            title={`${activeBot.name} (@${activeBot.id}) · ${t("shortcut.inspector")}`}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
           >
             <span
@@ -126,7 +128,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             onClick={onNewChat}
-            title="新建对话 (⌘N)"
+            title={t("sidebar.newChat")}
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 dark:text-zinc-500 dark:hover:text-zinc-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
           >
             <Plus className="w-4 h-4" />

@@ -1,0 +1,300 @@
+"""Doc 18. Chromium renderer only, with isolated per-case storage and mock IPC."""
+from functools import partial
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from playwright.sync_api import expect, sync_playwright
+from workspace_browser import Quiet, WORKSPACE, shot
+
+SCRIPT = WORKSPACE + r"""
+const originalInvoke = window.__TAURI_INTERNALS__.invoke;
+const nodes = [
+  {id:"node",name:"Local",model:"test",baseUrl:"http://localhost:8642",transportMode:"auto"},
+  {id:"remote",name:"Second",model:"test",baseUrl:"http://localhost:18642",hasApiKey:true,
+   hasSshTunnel:true,workspaceSshTarget:"opaque",transportMode:"responses"}
+];
+window.syncs = [];
+window.edits = [];
+const boot = () => ({activeProfileId:node,profiles:[...nodes],systemLocale:window.osLocale});
+window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
+  if (cmd==='get_bootstrap_state') return boot();
+  if (cmd==='sync_native_preferences') {syncs.push(args); return;}
+  if (cmd==='open_config_in_editor') {window.configOpened=(window.configOpened||0)+1; return;}
+  if (cmd==='upsert_profile_config') {
+    const i=args.input;
+    edits.push(i);
+    if(i.isNew) nodes.push({id:i.id,name:i.name,baseUrl:i.baseUrl});
+    return boot();
+  }
+  if (cmd==='delete_profile_config') {
+    const index=nodes.findIndex(n=>n.id===args.profileId);
+    if(index<0 || node===args.profileId) throw Error("unsafe delete");
+    nodes.splice(index,1);
+    return boot();
+  }
+  if (cmd==='switch_profile') {
+    node=args.profileId;
+    window.remote=node==='remote';
+    return {...health,activeTransport:"api",latencyMs:13};
+  }
+  if (cmd==='send_message') {
+    const emit=(type,data={})=>args.onEvent.onmessage({type,...data});
+    calls.push({cmd,payload:args.payload});
+    emit('started',{sessionId:args.payload.sessionId,runId:'r',responseId:''});
+    emit('reasoning_delta',{delta:"trace-proof"});
+    emit('text_delta',{delta:"reply\n\n~~~js\nconst test = 1\n~~~"});
+    if(window.hold) await new Promise(resolve=>window.finish=resolve);
+    emit('completed',{sessionId:args.payload.sessionId,responseId:'',runId:'r',incomplete:false});
+    return;
+  }
+  return originalInvoke(cmd,args);
+};
+"""
+
+
+def start(page, flags=""):
+    page.add_init_script(SCRIPT + flags)
+    page.goto(url)
+    page.wait_for_function("records.some(r=>r.cmd==='fetch_sessions_page') && syncs.length>0")
+    return page.locator("main textarea"), page.get_by_role("dialog")
+
+
+def placement(page):
+    _, dialog = start(page)
+    press = page.keyboard.press
+    gear = page.locator("nav button:has(svg.lucide-settings)")
+    press("Meta+b")
+    for width, sizes in [(1200, [152, 220]), (800, [52, 208]), (700, [700])]:
+        page.set_viewport_size({"width": width, "height": 740})
+        if width == 700:
+            expect(page.locator("nav")).to_have_count(0)
+            press("Meta+b")
+        expect(page.locator("nav")).to_have_count(len(sizes))
+        for i, size in enumerate(sizes):
+            expect(page.locator("nav").nth(i)).to_have_css("width", f"{size}px")
+        expect(gear).to_have_count(1)
+        assert page.locator("nav").evaluate_all("els=>els.map(e=>e.offsetWidth)") == sizes
+        assert gear.bounding_box()["y"] > 650
+        gear.click()
+        expect(dialog).to_be_visible()
+        press("Escape")
+        if width == 700:
+            if page.locator("nav[data-level=threads]").count():
+                page.get_by_title("返回身份空间").click()
+            expect(gear).to_have_count(1)
+            page.locator('[data-space="default"]').click()
+            expect(page.locator("nav[data-level=threads] .lucide-settings")).to_have_count(1)
+            gear.click()
+            expect(dialog).to_be_visible()
+            press("Escape")
+    page.set_viewport_size({"width": 1200, "height": 740})
+    expect(page.locator("nav")).to_have_count(2)
+    expect(page.locator("nav .lucide-sliders-horizontal")).to_have_count(1)
+    press("Meta+b")
+    expect(page.locator("nav")).to_have_count(0)
+    page.mouse.move(3, 110)
+    expect(gear).to_have_count(1)
+    gear.click()
+    expect(dialog).to_be_visible()
+    expect(page.locator("aside")).to_have_count(0)
+
+
+def single(page):
+    _, dialog = start(page, "window.dayZero=true;")
+    page.keyboard.press("Meta+b")
+    expect(page.locator("nav")).to_have_css("width", "224px")
+    page.locator("nav button:has(.lucide-settings)").click()
+    expect(dialog).to_be_visible()
+    dialog.locator("[data-font-option=compact]").click()
+    expect(page.locator("nav")).to_have_css("width", "224px")
+
+
+def appearance(page):
+    editor, dialog = start(page, "window.osLocale='ja-JP';")
+    press = page.keyboard.press
+    expect(page.locator("html")).to_have_attribute("lang", "ja")
+    press("Meta+b")
+    press("Meta+,")
+    expect(dialog).to_contain_text("環境設定")
+    for lang, title, hint, placeholder in [
+        ("en", "Preferences", "New Chat (⌘N)", "Message Hermes..."),
+        ("zh-CN", "偏好设置", "新建对话 (⌘N)", "发消息给 Hermes..."),
+        ("ja", "環境設定", "新規チャット (⌘N)", "Hermes にメッセージを送信..."),
+    ]:
+        dialog.locator("select").select_option(lang)
+        expect(dialog).to_have_attribute("aria-label", title)
+        expect(page.locator("html")).to_have_attribute("lang", lang)
+        expect(page.locator("nav").get_by_title(hint)).to_have_count(1)
+        expect(editor).to_have_attribute("placeholder", placeholder)
+        page.wait_for_function("lang=>syncs.at(-1).locale===lang", arg=lang)
+    def theme(mode, system, expected):
+        page.emulate_media(color_scheme=system)
+        dialog.locator(f"[data-theme-option={mode}]").click()
+        dark = expected == "dark"
+        expect(page.locator("html")).to_have_css("color-scheme", expected)
+        assert page.evaluate("document.documentElement.classList.contains('dark')") == dark
+        assert page.locator(".sidebar-resizer").first.evaluate(
+            "e=>getComputedStyle(e,'::after').backgroundColor") == ("rgb(255, 255, 255)" if dark else "rgb(0, 0, 0)")
+    for os_theme, computed in [("dark", "rgb(255, 255, 255)"), ("light", "rgb(0, 0, 0)")]:
+        page.emulate_media(color_scheme=os_theme)
+        assert page.locator(".sidebar-resizer").first.evaluate(
+            "e=>getComputedStyle(e,'::after').backgroundColor") == computed
+    theme("light", "dark", "light")
+    theme("system", "dark", "dark")
+    page.emulate_media(color_scheme="light")
+    expect(page.locator("html")).to_have_css("color-scheme", "light")
+    theme("dark", "light", "dark")
+    shot(page, "settings-dark-ja")
+    page.wait_for_function("syncs.at(-1).theme==='dark'")
+    # With the module blocked, only the synchronous head script can set the first paint.
+    page.route("**/*.js", lambda route: route.abort())
+    page.reload()
+    expect(page.locator("#root")).to_be_empty()
+    expect(page.locator("html")).to_have_css("color-scheme", "dark")
+
+
+def commands(page):
+    editor, dialog = start(page)
+    press = page.keyboard.press
+    for word in ["settings", "设置"]:
+        press("Meta+k")
+        search = page.locator("input[type=text]")
+        search.fill(word)
+        expect(page.get_by_text("编辑 config.toml", exact=False)).to_have_count(1)
+        expect(page.locator('button[aria-current=true]')).to_contain_text("偏好设置")
+        search.press("Enter")
+        expect(dialog).to_be_visible()
+        press("Meta+m")
+        expect(page.locator("input[type=text]")).to_have_count(0)
+        press("Escape")
+    press("Meta+Shift+,")
+    page.wait_for_function("window.configOpened===1")
+    for command in ["/settings", "/prefs"]:
+        editor.fill(command)
+        editor.press("Enter")
+        expect(dialog).to_be_visible()
+        press("Escape")
+    for text, mode in [("/theme dark","dark"),("/theme","light"),("/theme auto","system")]:
+        editor.fill(text)
+        editor.press("Enter")
+        page.wait_for_function("mode=>JSON.parse(localStorage.dermes_ui_prefs_v1).theme===mode", arg=mode)
+    assert not page.evaluate("calls.some(r=>r.cmd==='send_message')")
+
+
+def interaction(page):
+    editor, dialog = start(page)
+    press = page.keyboard.press
+    press("Meta+b")
+    press("Meta+,")
+    dialog.locator("select").select_option("en")
+    dialog.get_by_role("tab").nth(1).click()
+    dialog.locator("[data-sendkey-option=mod_enter]").click()
+    dialog.get_by_text("Auto-expand reasoning & tool calls").click()
+    shot(page, "settings-interaction-en")
+    press("Escape")
+    editor.fill("@cod")
+    editor.press("Enter")
+    expect(editor).to_have_value("@coder ")
+    editor.fill("first")
+    editor.press("Enter")
+    expect(editor).to_have_value("first\n")
+    editor.evaluate("""el=>el.dispatchEvent(new KeyboardEvent('keydown',
+      {key:'Enter',metaKey:true,isComposing:true,bubbles:true}))""")
+    assert not page.evaluate("calls.some(r=>r.cmd==='send_message')")
+    page.evaluate("window.hold=true")
+    editor.fill("first\nsecond")
+    editor.press("Meta+Enter")
+    page.wait_for_function("!!window.finish")
+    expect(page.get_by_text("trace-proof")).to_be_visible()
+    assert page.evaluate("calls.filter(r=>r.cmd==='send_message').map(r=>r.payload.prompt)") == ["first\nsecond"]
+    press("Meta+,")
+    dialog.get_by_role("tab").nth(2).click()
+    expect(dialog.get_by_text("Add Node")).to_be_disabled()
+    press("Escape")
+    assert not page.evaluate("calls.some(r=>r.cmd==='cancel_stream')")
+    page.evaluate("finish()")
+    expect(page.locator("pre.chat-code-scale")).to_be_visible()
+    press("Meta+,")
+    for scale, prose, code in [("compact","13px","11.5px"),("comfortable","16px","13.5px"),("default","14.5px","12.5px")]:
+        dialog.locator(f"[data-font-option={scale}]").click()
+        expect(editor).to_have_css("font-size", prose)
+        for bubble in page.locator("main div.chat-prose-scale").all():
+            expect(bubble).to_have_css("font-size", prose)
+        expect(page.locator("pre.chat-code-scale")).to_have_css("font-size", code)
+        expect(page.locator("nav[data-level=spaces]")).to_have_css("width", "152px")
+        expect(page.locator("nav[data-level=threads]")).to_have_css("width", "220px")
+    page.reload()
+    expect(editor).to_have_attribute("placeholder", "Message Hermes...")
+    editor.fill("ctrl")
+    editor.press("Control+Enter")
+    page.wait_for_function("calls.some(r=>r.cmd==='send_message' && r.payload.prompt==='ctrl')")
+
+
+def nodes(page):
+    _, dialog = start(page)
+    press = page.keyboard.press
+    page.evaluate("dispatchEvent(new Event('dermes-settings'))")
+    dialog.get_by_role("tab").nth(2).click()
+    expect(dialog.get_by_text("在 Finder 中打开", exact=False)).to_be_visible()
+    remote = dialog.locator('[data-profile-row=remote]')
+    remote.get_by_title("编辑").click()
+    expect(dialog.locator("[name=id]")).to_be_disabled()
+    expect(dialog.locator("select")).to_have_value("responses")
+    for name in ["apiKey", "sshTunnel"]:
+        field = dialog.locator(f"[name={name}]")
+        expect(field).to_have_value("")
+        expect(field).to_have_attribute("type", "password")
+    dialog.locator("[name=name]").fill("Revised Node")
+    dialog.get_by_text("保存节点").click()
+    page.wait_for_function("edits.length===1")
+    assert page.evaluate("edits[0].apiKey===null && edits[0].sshTunnel===null && edits[0].expectedSshTarget==='opaque'")
+    remote.get_by_title("删除").click()
+    expect(remote).to_contain_text("确认删除")
+    press("Escape")
+    expect(remote).not_to_contain_text("确认删除")
+    dialog.get_by_text("新增节点").click()
+    dialog.locator("[name=name]").fill("Test")
+    dialog.locator("[name=id]").fill("test-a")
+    dialog.get_by_text("保存节点").click()
+    added = dialog.locator('[data-profile-row=test-a]')
+    expect(added).to_be_visible()
+    added.get_by_title("删除").click()
+    added.get_by_text("确认删除").click()
+    expect(added).to_have_count(0)
+    remote.get_by_text("Second").click()
+    expect(remote).to_contain_text("API · 13ms")
+    expect(remote.get_by_title("删除")).to_have_count(0)
+    expect(dialog.get_by_text("在 Finder 中打开", exact=False)).to_have_count(0)
+    shot(page, "settings-nodes")
+    remote.get_by_title("编辑").click()
+    press("Escape")
+    expect(remote).to_be_visible()
+    press("Escape")
+    expect(dialog).to_have_count(0)
+
+
+if __name__ == "__main__":
+    handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        Thread(target=server.serve_forever, daemon=True).start()
+        browser = pw.chromium.launch(channel="chrome", headless=True)
+        failures = []
+        for case in (placement, single, appearance, commands, interaction, nodes):
+            page = browser.new_page(viewport={"width":1200, "height":800}, reduced_motion="reduce")
+            page.set_default_timeout(5000)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            try:
+                case(page)
+                assert not errors, errors
+                print(case.__name__, "passed")
+            except Exception as error:
+                failures.append(error)
+                print(case.__name__, "failed", error, errors)
+                shot(page, "settings-failure-" + case.__name__)
+            finally:
+                page.close()
+        browser.close()
+        if failures:
+            raise ExceptionGroup("Settings failures", failures)

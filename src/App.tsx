@@ -1,3 +1,9 @@
+import { SettingsModal } from "./components/SettingsModal";
+import { I18nContext, translate, type TranslationKey } from "./lib/i18n";
+import {
+  applyPreferencesToDom, cycleThemePreference, loadUiPreferences, resolveUiLocale,
+  saveUiPreferences, syncNativePreferences, type ThemePreference, type UiPreferences,
+} from "./lib/preferences";
 import { mergeChild, type ChildScope } from "./lib/subagents";
 import { ContextBreakdownModal } from "./components/ContextBreakdownModal";
 import { archiveTitle, serializeThreadToMarkdown } from "./lib/exportMarkdown";
@@ -239,6 +245,30 @@ interface RoundtableInput {
 }
 
 export const App: React.FC = () => {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [preferences, setPreferences] = useState(() => loadUiPreferences());
+  const [systemLocale, setSystemLocale] = useState<string | null>();
+  const locale = resolveUiLocale(preferences.language, systemLocale);
+  const i18n = React.useMemo(() => ({
+    locale, t: (key: TranslationKey, vars?: Record<string, string | number>) => translate(locale, key, vars),
+  }), [locale]);
+  const updatePreferences = (patch: Partial<UiPreferences>) => {
+    const next = { ...preferences, ...patch };
+    saveUiPreferences(next);
+    setPreferences(next);
+  };
+  const cycleTheme = (theme?: ThemePreference) =>
+    updatePreferences({ theme: theme ?? cycleThemePreference(preferences.theme) });
+  React.useLayoutEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => applyPreferencesToDom(preferences, locale, media.matches);
+    apply();
+    if (preferences.theme !== "system") return;
+    media.addEventListener("change", apply);
+    return () => media.removeEventListener("change", apply);
+  }, [preferences, locale]);
+  useEffect(() => syncNativePreferences(preferences.theme, locale), [preferences.theme, locale]);
+
   // 默认不展开常驻侧边栏，保证首屏极致纯净
   const [sidebarPinned, setSidebarPinned] = useState(false);
   const [sidebarPeekOpen, setSidebarPeekOpen] = useState(false);
@@ -503,15 +533,10 @@ export const App: React.FC = () => {
   }, [cacheDirectory]);
 
   // API 的拒绝只在该通道内有效。切换通道时重新核验目录，不复用旧的分页游标。
-  const directoryEngines = useRef(new Map<string, string>());
-  useEffect(() => {
-    if (!connection?.ok || !connection.activeTransport) return;
-    const previous = directoryEngines.current.get(activeProfileId);
-    directoryEngines.current.set(activeProfileId, connection.activeTransport);
-    if (!previous || previous === connection.activeTransport) return;
+  const clearDirectories = useCallback((profileId: string) => {
     const entries = { ...directoryRef.current };
     for (const key of Object.keys(entries)) {
-      if (JSON.parse(key)[0] !== activeProfileId) continue;
+      if (JSON.parse(key)[0] !== profileId) continue;
       beginDirectoryRequest(botSessionsReqSeqRef.current, key);
       delete entries[key];
       remembered.current.delete(key);
@@ -519,7 +544,15 @@ export const App: React.FC = () => {
     }
     directoryRef.current = entries;
     setDirectories(entries);
-  }, [activeProfileId, connection?.ok, connection?.activeTransport]);
+  }, []);
+  const directoryEngines = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!connection?.ok || !connection.activeTransport) return;
+    const previous = directoryEngines.current.get(activeProfileId);
+    directoryEngines.current.set(activeProfileId, connection.activeTransport);
+    if (!previous || previous === connection.activeTransport) return;
+    clearDirectories(activeProfileId);
+  }, [activeProfileId, connection?.ok, connection?.activeTransport, clearDirectories]);
   useEffect(() => {
     if (connection?.ok) void loadPage(activeProfileId, "default");
   }, [activeProfileId, connection?.ok, connection?.activeTransport, revision, loadPage]);
@@ -666,16 +699,20 @@ export const App: React.FC = () => {
   const refreshHealth = useCallback(
     async (silent = false, profileId?: string) => {
       // 保存节点期间，焦点事件读到的旧配置不能抢回导航。
-      if (!profileId && switchingProfileRef.current) return;
+      if (switchingProfileRef.current) return;
+      if (profileId && (streamingRef.current || sendPendingRef.current || activeRequestIdRef.current || roundtableRef.current)) {
+        showToast("请等待当前对话结束后再切换节点");
+        return;
+      }
       switchingProfileRef.current = !!profileId;
       const seq = ++healthSeqRef.current;
       if (!silent) setCheckingHealth(true);
       try {
-        if (profileId) switchProfile(profileId);
-        else {
+        if (!profileId) {
           const boot = await invoke<BootstrapState>("get_bootstrap_state");
           if (seq !== healthSeqRef.current || inspectorRef.current) return;
           setProfiles(boot.profiles);
+          setSystemLocale(boot.systemLocale);
           if (boot.activeProfileId !== navRef.current.activeProfileId) {
             if (streamingRef.current) return;
             switchProfile(boot.activeProfileId);
@@ -685,12 +722,16 @@ export const App: React.FC = () => {
           ? await invoke<ConnectionStatus>("switch_profile", { profileId })
           : await invoke<ConnectionStatus>("check_health");
         if (seq !== healthSeqRef.current) return;
+        if (profileId) switchProfile(profileId);
         setConnection(status);
         if (status.ok) {
           void refreshBots();
         }
       } catch (err) {
-        if (seq === healthSeqRef.current) setConnection(failedConnection(err));
+        if (seq === healthSeqRef.current) {
+          if (profileId) showToast(errorText(err));
+          else setConnection(failedConnection(err));
+        }
       } finally {
         if (seq === healthSeqRef.current) {
           switchingProfileRef.current = false;
@@ -698,7 +739,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [failedConnection, refreshBots, switchProfile]
+    [failedConnection, refreshBots, switchProfile, showToast]
   );
 
   useEffect(() => {
@@ -718,6 +759,18 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("focus", onFocus);
   }, [refreshHealth, inspectorRef]);
 
+  function profilesChanged(next: BootstrapState, id: string) {
+    setProfiles(next.profiles);
+    setSystemLocale(next.systemLocale);
+    clearDirectories(id);
+    directoryEngines.current.delete(id);
+    if (id === next.activeProfileId || next.activeProfileId !== activeProfileId) {
+      switchProfile(next.activeProfileId);
+      setSkillRevision(v => v + 1);
+      if (id === activeProfileId) navigate({ type: "NEW_DEFAULT_HERMES_CHAT" });
+      void refreshHealth();
+    }
+  }
   const handleSelectProfile = (profileId: string) => refreshHealth(false, profileId);
   const handleNewChat = () => {
     if (round) openRoundtable();
@@ -768,8 +821,15 @@ export const App: React.FC = () => {
   };
 
   const handleOpenConfig = useCallback(async () => {
-    await invoke("open_config_in_editor");
-  }, []);
+    await invoke("open_config_in_editor").catch(err => showToast(errorText(err)));
+  }, [showToast]);
+
+  const openSettings = () => {
+    if (inspector || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
+    setPaletteOpen(false);
+    setSidebarPeekOpen(false);
+    setSettingsOpen(true);
+  };
 
   const openPalette = useCallback((query = "", mode: "root" | "compute" = "root") => {
     setPaletteMode(mode);
@@ -1088,7 +1148,7 @@ export const App: React.FC = () => {
     void handleForkFromHere(last.id);
   };
 
-  // 全局快捷键：⌘K 命令面板、⌘B 切换侧边栏、⌘N 新对话、⌘, 编辑配置、
+  // 全局快捷键：⌘K 命令面板、⌘B 切换侧边栏、⌘N 新对话、⌘, 偏好设置、⌘⇧, 编辑配置、
   // Esc 停止生成，以及审批卡片上的 Y / S / A / N
   const keysRef = useLatest({
     cancel: () => void handleCancelStream(),
@@ -1098,23 +1158,31 @@ export const App: React.FC = () => {
       if (id) handleSelectBot(id);
     },
     toggleSidebar,
-    openConfig: () => void handleOpenConfig(),
+    openSettings, openConfig: () => void handleOpenConfig(),
     openPalette,
     exportChat: () => void exportChat(),
     decide: (approval: PendingApproval, choice: ApprovalChoice) =>
       void handleDecideApproval(approval, choice),
   });
   const overlaysRef = useLatest({
-    inspector, confirmCopy, contextOpen, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
+    settingsOpen, inspector, confirmCopy, contextOpen, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
   });
 
   useEffect(() => {
     const togglePalette = (mode: "compute" | "root") => {
-      if (overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
+      if (overlaysRef.current.settingsOpen || overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
       if (overlaysRef.current.paletteOpen && overlaysRef.current.paletteMode === mode) {
         setPaletteOpen(false);
       } else {
         keysRef.current.openPalette("", mode);
+      }
+    };
+    const nativeSettings = () => keysRef.current.openSettings();
+    const nativeConfig = () => {
+      const o = overlaysRef.current;
+      if (!o.inspector && !o.contextOpen && !o.rollbackOpen && !o.confirmCopy && !o.roundtableOpen) {
+        setPaletteOpen(false);
+        keysRef.current.openConfig();
       }
     };
     const nativeCompute = () => {
@@ -1122,7 +1190,12 @@ export const App: React.FC = () => {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      if (overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.inspector) return;
+      if (e.metaKey && !e.altKey && !e.ctrlKey && (e.code === "Comma" || e.key === "," || (e.shiftKey && e.key === "<"))) {
+        e.preventDefault();
+        if (!e.repeat) e.shiftKey ? nativeConfig() : nativeSettings();
+        return;
+      }
+      if (overlaysRef.current.settingsOpen || overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.inspector) return;
       if (overlaysRef.current.roundtableOpen) {
         if (e.key === "Escape") setRoundtableOpen(false);
         return;
@@ -1143,9 +1216,7 @@ export const App: React.FC = () => {
           else if (key === "b") keysRef.current.toggleSidebar();
           else if (key === "i") keysRef.current.openIdentity();
           else keysRef.current.selectNumber(Number(key));
-        } else if (e.metaKey && e.key === ",") {
-          e.preventDefault();
-          keysRef.current.openConfig();
+
         }
         return;
       }
@@ -1173,9 +1244,13 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("dermes-compute", nativeCompute);
+    window.addEventListener("dermes-settings", nativeSettings);
+    window.addEventListener("dermes-config", nativeConfig);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("dermes-compute", nativeCompute);
+      window.removeEventListener("dermes-settings", nativeSettings);
+      window.removeEventListener("dermes-config", nativeConfig);
     };
   }, [keysRef, overlaysRef]);
 
@@ -2093,7 +2168,7 @@ export const App: React.FC = () => {
   const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
     parent.profileId === activeProfileId && liveThread?.id === activeThreadId && liveMessage?.runId === parent.runId &&
     currentThread?.profileId === parent.profileId && showChat && !reading && !denied && !missingSpace &&
-    !contextOpen && !rollbackOpen && !paletteOpen && !inspector && !roundtableOpen && !confirmCopy &&
+    !settingsOpen && !contextOpen && !rollbackOpen && !paletteOpen && !inspector && !roundtableOpen && !confirmCopy &&
     (round ? liveMessage.authorBotId === parent.botId :
       parent.botId === activeBotId && sessionId === parent.sessionId && !currentThread.readOnly)
     ? parent : undefined;
@@ -2266,10 +2341,11 @@ export const App: React.FC = () => {
     draft, draftKey, onDraftChange: updateDraft,
     focusVersion, onOpenSkills: openSkills,
     onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
-    visible: showChat && !contextOpen && !rollbackOpen && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
+    onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode,
+    visible: showChat && !settingsOpen && !contextOpen && !rollbackOpen && !inspector && !paletteOpen && !roundtableOpen && !confirmCopy,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
-    sendBlocked: missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
+    sendBlocked: switchingProfileRef.current || missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
     canSteer: admitted && canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
     skills,
     bots,
@@ -2291,7 +2367,8 @@ export const App: React.FC = () => {
 
   const sidebar = (mode: "pinned" | "floating") => (
     <WorkspaceSidebar mode={mode} bots={bots} nav={nav} layout={layout} streamingBotId={streamingBotId}
-      spaceName={round ? "圆桌讨论" : activeBot?.name ?? scopedBotId} roundtables={roundtables.length}
+      onOpenSettings={openSettings}
+      spaceName={round ? i18n.t("sidebar.roundtables") : activeBot?.name ?? scopedBotId} roundtables={roundtables.length}
       rows={rows.filter(t => !t.isCanonicalBotChat)} main={main} entry={listing}
       onLoad={offset => void loadPage(activeProfileId, scopedBotId, offset, true)}
       onRefresh={() => void loadPage(activeProfileId, scopedBotId, 0, true)}
@@ -2302,6 +2379,7 @@ export const App: React.FC = () => {
   );
 
   return (
+    <I18nContext.Provider value={i18n}>
     <div className="h-screen w-screen flex overflow-hidden bg-transparent text-zinc-900 dark:text-zinc-100">
       {narrow ? !showChat && sidebar("pinned") :
         <SidebarMotion open={sidebarPinned}>{sidebar("pinned")}</SidebarMotion>}
@@ -2388,7 +2466,7 @@ export const App: React.FC = () => {
             </div>
           ) : (
             /* Stage 1+：沉浸阅读 */
-            <MessageList
+            <MessageList autoExpandTrace={preferences.autoExpandTrace}
               key={activeThreadId}
               messages={currentMessages}
               childScope={native ? childTarget : null}
@@ -2460,7 +2538,17 @@ export const App: React.FC = () => {
           if (!result) throw Error();
           return result;
         } : undefined} />}
-      <CommandPalette
+      {settingsOpen && <SettingsModal
+        preferences={preferences} onUpdatePreferences={updatePreferences}
+        systemLocale={resolveUiLocale("system", systemLocale)}
+        onClose={() => setSettingsOpen(false)}
+        profiles={profiles} activeProfileId={activeProfileId} connection={connection}
+        checkingHealth={checkingHealth} isLocalGateway={!!botsWorkspace?.isLocalGateway}
+        isStreaming={!!activeRequestId || !!sendPendingRef.current || !!roundtableRef.current}
+        onSelectProfile={handleSelectProfile} onRefreshHealth={() => void refreshHealth()}
+        onProfilesChanged={profilesChanged} onOpenConfigInEditor={handleOpenConfig}
+      />}
+      <CommandPalette onOpenSettings={openSettings} onCycleTheme={cycleTheme}
         onOpenContext={openContext} onExport={exportChat}
         onRollback={target && available === target ? openRollback : undefined}
         onOpenSkills={openSkills}
@@ -2533,6 +2621,7 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </I18nContext.Provider>
   );
 };
 

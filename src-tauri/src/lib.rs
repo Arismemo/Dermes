@@ -50,20 +50,13 @@ pub struct AppState {
 /// 每次调用都从磁盘读最新的 `config.toml`。用户在外部改了密钥、隧道或新增节点，
 /// 切回窗口后的下一次调用就要生效，所以这里不再信任内存里的旧配置。
 async fn active_profile(state: &AppState) -> Result<ProfileConfig, String> {
-    let fresh = (state.config_loader)()?;
+    let fresh = replace_config(state, || (state.config_loader)()).await?;
     let profile = fresh
         .profiles
         .iter()
         .find(|profile| profile.id == fresh.active_profile)
         .cloned()
         .ok_or_else(|| "config.toml 中至少需要配置一个 [[profiles]]".to_string())?;
-    // 删除节点或轮换凭据时释放旧缓存，已登记的轮次独立保留自己的快照。
-    state
-        .capabilities
-        .lock()
-        .await
-        .retain(|_, node| fresh.profiles.iter().any(|p| node.matches(p)));
-    *state.config.lock().await = fresh;
     Ok(profile)
 }
 
@@ -556,19 +549,113 @@ async fn expand_local_context_refs(
     .await
 }
 
+fn system_locale() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLanguages"]).output()
+    {
+        if output.status.success() {
+            if let Some(lang) = String::from_utf8_lossy(&output.stdout)
+                .split(['(', ')', ',', '"']).map(str::trim).find(|s| !s.is_empty())
+            {
+                return Some(lang.into());
+            }
+        }
+    }
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|key| {
+        std::env::var(key).ok().filter(|s| !s.is_empty() && s != "C" && s != "POSIX")
+    })
+}
+
+fn bootstrap(config: &AppConfig) -> BootstrapState {
+    BootstrapState {
+        profiles: config.profiles.iter().map(ProfileConfig::to_public).collect(),
+        active_profile_id: config.active_profile.clone(),
+        config_path: config::config_file_path().display().to_string(),
+        system_locale: system_locale(),
+    }
+}
+
+async fn replace_config(state: &AppState, load: impl FnOnce() -> Result<AppConfig, String>) -> Result<AppConfig, String> {
+    let mut current = state.config.lock().await;
+    let next = load()?;
+    state.capabilities.lock().await.retain(|_, node| next.profiles.iter().any(|p| node.matches(p)));
+    *current = next.clone();
+    Ok(next)
+}
+
+async fn change_config(state: &AppState, edit: impl FnOnce() -> Result<AppConfig, String>) -> Result<AppConfig, String> {
+    // send_turn holds this read lock from before loading the profile to cleanup.
+    let _turn = state.gateway.turns.try_write().map_err(|_| "请等待当前对话结束后再修改节点")?;
+    if !state.active_streams.lock().await.is_empty() {
+        return Err("请等待当前对话流结束后再修改节点配置".into());
+    }
+    replace_config(state, edit).await
+}
+
 #[tauri::command]
 async fn get_bootstrap_state(state: State<'_, Arc<AppState>>) -> Result<BootstrapState, String> {
-    let config = config::load_or_init_config()?;
-    *state.config.lock().await = config.clone();
-    Ok(BootstrapState {
-        profiles: config
-            .profiles
-            .iter()
-            .map(ProfileConfig::to_public)
-            .collect(),
-        active_profile_id: config.active_profile,
-        config_path: config::config_file_path().display().to_string(),
-    })
+    Ok(bootstrap(&replace_config(&state, || (state.config_loader)()).await?))
+}
+
+#[tauri::command]
+async fn upsert_profile_config(input: config::UpsertProfileInput, state: State<'_, Arc<AppState>>) -> Result<BootstrapState, String> {
+    let next = change_config(&state, || config::upsert_profile_at(&config::config_file_path(), input)).await?;
+    Ok(bootstrap(&next))
+}
+
+#[tauri::command]
+async fn delete_profile_config(profile_id: String, state: State<'_, Arc<AppState>>) -> Result<BootstrapState, String> {
+    let next = change_config(&state, || config::delete_profile_at(&config::config_file_path(), &profile_id)).await?;
+    Ok(bootstrap(&next))
+}
+
+#[tauri::command]
+async fn reveal_hermes_home_in_finder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    ensure_local_gateway(&active_profile(&state).await?)?;
+    std::process::Command::new("open").arg(bots::hermes_home_dir()).spawn()
+        .map_err(|_| "无法打开 Hermes 目录")?;
+    Ok(())
+}
+
+#[tauri::command]
+fn sync_native_preferences(app: tauri::AppHandle, theme: Option<String>, locale: String) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("main") {
+        window.set_theme(match theme.as_deref() {
+            Some("light") => Some(tauri::Theme::Light),
+            Some("dark") => Some(tauri::Theme::Dark),
+            _ => None,
+        })?;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(menu) = app.menu() {
+        let index = match locale.as_str() { "ja" => 2, "en" => 1, _ => 0 };
+        for parent in menu.items()? {
+            let Some(sub) = parent.as_submenu() else { continue };
+            for child in sub.items()? {
+                let Some(item) = child.as_menuitem() else { continue };
+                let labels = match item.id().as_ref() {
+                    "dermes-settings" => ["偏好设置…", "Settings…", "環境設定…"],
+                    "dermes-config" => ["编辑 config.toml…", "Edit config.toml…", "config.toml を編集…"],
+                    "dermes-compute" => ["算力透镜", "Model & Reasoning", "モデルと推論"],
+                    "dermes-minimize" => ["最小化", "Minimize", "最小化"],
+                    "dermes-key-B" => ["切换侧栏", "Toggle Sidebar", "サイドバー切替"],
+                    "dermes-key-I" => ["智能体档案台", "Agent Inspector", "エージェント管理台"],
+                    "dermes-key-N" => ["新建对话", "New Chat", "新規チャット"],
+                    "dermes-key-Shift+N" => ["新建默认 Hermes 对话", "New Hermes Chat", "新規 Hermes チャット"],
+                    "dermes-key-Shift+E" => ["导出当前对话为 Markdown", "Export Markdown", "Markdown で書き出す"],
+                    id => {
+                        if let Some(n) = id.strip_prefix("dermes-key-") {
+                            item.set_text(format!("{} {n}", ["身份空间", "Space", "スペース"][index]))?;
+                        }
+                        continue;
+                    }
+                };
+                item.set_text(labels[index])?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -582,14 +669,13 @@ async fn switch_profile(
     profile_id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ConnectionStatus, String> {
-    let config = config::save_active_profile(&profile_id)?;
+    let config = change_config(&state, || config::save_active_profile(&profile_id)).await?;
     let profile = config
         .profiles
         .iter()
         .find(|profile| profile.id == config.active_profile)
         .cloned()
         .ok_or_else(|| "config.toml 中至少需要配置一个 [[profiles]]".to_string())?;
-    *state.config.lock().await = config;
     Ok(TransportRouter(&state).health(&profile).await)
 }
 
@@ -964,6 +1050,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn profile_changes_exclude_live_turns_and_evict_changed_routes() {
+        let state = app_state(None, "http://127.0.0.1:8642", PathBuf::new());
+        let profile = active_profile(&state).await.unwrap();
+        TransportRouter(&state).known_gateway(&profile).await;
+        assert_eq!(state.capabilities.lock().await.len(), 1);
+        let turn = state.gateway.turns.read().await;
+        assert!(change_config(&state, || panic!("write during admission")).await.is_err());
+        drop(turn);
+        let task = tokio::spawn(async {});
+        state.active_streams.lock().await.insert("live".into(), ActiveStreamEntry {
+            abort_handle: task.abort_handle(), run_id: Default::default(), backend: Default::default(),
+        });
+        assert!(change_config(&state, || panic!("write during stream")).await.is_err());
+        state.active_streams.lock().await.clear();
+        let mut next = (state.config_loader)().unwrap();
+        next.profiles[0].api_key = "rotated".into();
+        change_config(&state, || Ok(next)).await.unwrap();
+        assert!(state.capabilities.lock().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn approval_response_brings_a_dead_tunnel_back_before_sending() {
         let (port, seen) = spawn_hermes().await;
         let dir = TempDir::new("tunnel");
@@ -1135,6 +1242,11 @@ pub fn run() {
     let builder = builder.menu(|app| {
         use tauri::menu::{Menu, MenuItem, WINDOW_SUBMENU_ID};
         let menu = Menu::default(app)?;
+        if let Some(application) = menu.items()?.first().and_then(|i| i.as_submenu().cloned()) {
+            application.insert(&MenuItem::with_id(app, "dermes-settings", "偏好设置…", true, Some("Cmd+Comma"))?, 2)?;
+            application.insert(&MenuItem::with_id(app, "dermes-config", "编辑 config.toml…", true, Some("Cmd+Shift+Comma"))?, 3)?;
+            application.insert(&tauri::menu::PredefinedMenuItem::separator(app)?, 4)?;
+        }
         if let Some(item) = menu.get(WINDOW_SUBMENU_ID) {
             if let Some(window) = item.as_submenu() {
                 window.remove_at(0)?;
@@ -1165,6 +1277,10 @@ pub fn run() {
                         "window.dispatchEvent(new KeyboardEvent('keydown',{{key:'{key}',metaKey:true,shiftKey:{shift}}}))"
                     ));
                 }
+            } else if event.id() == "dermes-settings" {
+                let _ = window.eval("window.dispatchEvent(new Event('dermes-settings'))");
+            } else if event.id() == "dermes-config" {
+                let _ = window.eval("window.dispatchEvent(new Event('dermes-config'))");
             } else if event.id() == "dermes-minimize" {
                 let _ = window.minimize();
             } else if event.id() == "dermes-compute" {
@@ -1198,6 +1314,10 @@ pub fn run() {
             get_bootstrap_state,
             check_health,
             switch_profile,
+            upsert_profile_config,
+            delete_profile_config,
+            reveal_hermes_home_in_finder,
+            sync_native_preferences,
             send_message,
             cancel_stream,
             steer_stream,

@@ -1,3 +1,5 @@
+import { useI18n } from "../lib/i18n";
+import type { SendKeyMode, ThemePreference } from "../lib/preferences";
 import { ComputeCapsule } from "./ComputeCapsule";
 import { parseEffortAlias, formatEffortLabel, type EffectiveCompute } from "../lib/computeLens";
 import React, { useState, useRef, useEffect, useMemo } from "react";
@@ -59,6 +61,9 @@ export interface ComposerProps {
   onSteer: (text: string) => Promise<void>;
   onCancel: () => void;
   onNotify: (text: string) => void;
+  sendKeyMode?: SendKeyMode;
+  onOpenSettings?: () => void;
+  onCycleTheme?: (mode?: ThemePreference) => void;
   onOpenCommandPalette: (query: string) => void;
   onOpenSkills: (entry: import("../lib/skills").SkillEntry) => void;
   focusVersion: number;
@@ -104,7 +109,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSteer,
   onCancel,
   onNotify,
-  onOpenCommandPalette,
+  onOpenCommandPalette, sendKeyMode = "enter", onOpenSettings, onCycleTheme,
   focusVersion, onOpenSkills, onOpenRoutines, onOpenMemory,
   onOpenIdentity,
   onOpenRoundtable,
@@ -113,6 +118,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSetWorkingDir,
   onOpenCompute, onChangeEffort, onClearCompute,
 }) => {
+  const { t } = useI18n();
   // update 由父组件绑定到本次渲染的槽位，异步读文件及插话失败也写回原槽。
   const { text: input, attachments } = draft;
   const setInput = (text: string) => update(d => ({ ...d, text, textVersion: (d.textVersion ?? 0) + 1 }));
@@ -279,6 +285,12 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const runCommand = (command: SlashCommand) => {
     switch (command.kind) {
+      case "settings":
+        onOpenSettings?.();
+        break;
+      case "theme":
+        onCycleTheme?.(command.mode);
+        break;
       case "palette":
         onOpenCommandPalette("");
         break;
@@ -345,8 +357,9 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const submit = () => {
-    if (readOnly || sendBlocked) return;
     const trimmed = input.trim();
+    const command = trimmed ? parseSlashCommand(trimmed) : null;
+    if (readOnly || (sendBlocked && command?.kind !== "theme" && command?.kind !== "settings")) return;
     if (/^\/compact\s/i.test(trimmed)) {
       onNotify("请单独输入 /compact，未发送消息");
       return;
@@ -355,7 +368,6 @@ export const Composer: React.FC<ComposerProps> = ({
       onSend("/compact", [], null, true);
       return;
     }
-    const command = trimmed ? parseSlashCommand(trimmed) : null;
     if (command) {
       runCommand(command);
       if (command.kind !== "new-or-reset" || !isCanonicalBotChat) setInput("");
@@ -419,7 +431,7 @@ export const Composer: React.FC<ComposerProps> = ({
       }
     }
 
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && (sendKeyMode === "enter" || e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       submit();
     }
@@ -430,10 +442,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const showStop = isStreaming && !(steerMode && input.trim());
   const canSubmit = input.trim().length > 0 || attachments.length > 0;
   const buttonTitle = showStop
-    ? "停止生成 (Esc)"
+    ? t("composer.stop")
     : steerMode
-      ? "插话给正在运行的任务 (Enter)"
-      : "发送 (Enter)";
+      ? t("composer.steer", { key: sendKeyMode === "enter" ? "Enter" : "⌘↵" })
+      : t(sendKeyMode === "enter" ? "composer.send.hint.enter" : "composer.send.hint.modEnter");
 
   return (
     <div className={centered ? "w-full max-w-xl mx-auto px-6" : "shrink-0 px-6 pb-5 pt-1.5"}>
@@ -470,7 +482,7 @@ export const Composer: React.FC<ComposerProps> = ({
                     onClick={() =>
                       setAttachments((prev) => prev.filter((a) => a.id !== item.id))
                     }
-                    title="移除"
+                    title={t("composer.remove")}
                     className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-zinc-700 text-white dark:bg-zinc-200 dark:text-zinc-900 flex items-center justify-center shadow hover:bg-zinc-900 dark:hover:bg-white"
                   >
                     <X className="w-2.5 h-2.5" />
@@ -491,8 +503,12 @@ export const Composer: React.FC<ComposerProps> = ({
               onClick={syncCaret}
               onPaste={handlePaste}
               disabled={readOnly}
-              placeholder="发消息给 Hermes..."
-              className="flex-1 max-h-[180px] resize-none bg-transparent text-[14.5px] leading-6 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none selectable-text disabled:opacity-60"
+              placeholder={readOnly ? t("composer.placeholder.readOnly")
+                : steerMode ? t(sendKeyMode === "enter" ? "composer.placeholder.steer" : "composer.modSteer")
+                : activeBotId && activeBotId !== "default"
+                  ? t("composer.placeholder.bot", { name: bots.find(b => b.id === activeBotId)?.name ?? activeBotId })
+                  : t("composer.placeholder.default")}
+              className="flex-1 max-h-[180px] resize-none bg-transparent chat-prose-scale text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none selectable-text disabled:opacity-60"
             />
 
             {showStop ? (
@@ -526,7 +542,7 @@ export const Composer: React.FC<ComposerProps> = ({
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {workingDir && (
                 <span
-                  title={`本对话的工作目录：${workingDir}`}
+                  title={t("composer.cwd", { dir:workingDir })}
                   className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.08] text-[11px] text-zinc-600 dark:text-zinc-300 select-none"
                 >
                   <Folder className="w-3 h-3 opacity-70 shrink-0" />
@@ -534,7 +550,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   <button
                     type="button"
                     onClick={() => onSetWorkingDir(null)}
-                    title="恢复默认工作目录"
+                    title={t("composer.reset")}
                     className="p-0.5 rounded hover:bg-black/[0.08] dark:hover:bg-white/[0.12]"
                   >
                     <X className="w-3 h-3" />

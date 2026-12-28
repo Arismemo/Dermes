@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export function ContextBreakdownModal({target, messages, onCompact, onClose}: Props) {
+  const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [remote, setRemote] = useState<Breakdown | null>();
   const [notice, setNotice] = useState("");
@@ -50,13 +52,13 @@ export function ContextBreakdownModal({target, messages, onCompact, onClose}: Pr
       setNotice("未确认压缩完成，请核对原会话。未自动重试。");
     } finally { setBusy(false); }
   };
-  return <dialog ref={dialog} aria-label="上下文构成" onCancel={onClose}
+  return <dialog ref={dialog} aria-label={t("context.title")} onCancel={onClose}
     onClick={e => { if (e.target === dialog.current) onClose(); }}
     className="m-auto p-0 w-[420px] max-w-[94vw] max-h-[90vh] rounded-2xl bg-white text-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 shadow-2xl backdrop:bg-black/30">
     <div className="p-5 text-xs space-y-4">
       <header className="flex items-center justify-between">
-        <h2 className="text-sm font-semibold">上下文构成</h2>
-        <button aria-label="关闭" onClick={onClose}><X size={16}/></button>
+        <h2 className="text-sm font-semibold">{t("context.title")}</h2>
+        <button aria-label={t("close")} onClick={onClose}><X size={16}/></button>
       </header>
       {loading ? <p>正在读取网关数据…</p> : <>
         <p>{view.local ? "本地估算" : view.slash ? "网关 /context · 分类估算" : "网关 · 分类估算"}

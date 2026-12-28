@@ -51,7 +51,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
         {({ style, tokens, getLineProps, getTokenProps }) => (
           <pre
             style={{ ...style, backgroundColor: "transparent" }}
-            className="p-3.5 overflow-x-auto text-[12.5px] leading-relaxed font-mono m-0"
+            className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0"
           >
             {tokens.map((line, i) => (
               <div key={i} {...getLineProps({ line })}>
@@ -77,20 +77,20 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content, notes = [], renderNote,
 }) => {
   return (
-    <div className="selectable-text text-[14.5px] leading-7 text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
+    <div className="selectable-text chat-prose-scale text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={notes.length ? [() => tree => { placeAdditions(tree, content, notes); }] : []}
         components={{
           aside: ({ node }) => renderNote?.(notes[Number(node?.properties.index)]),
-          p: ({ children }) => <p className="my-2 leading-7">{children}</p>,
+          p: ({ children }) => <p className="my-2">{children}</p>,
           ul: ({ children }) => (
             <ul className="list-disc pl-5 my-2 space-y-1">{children}</ul>
           ),
           ol: ({ children }) => (
             <ol className="list-decimal pl-5 my-2 space-y-1">{children}</ol>
           ),
-          li: ({ children }) => <li className="leading-7">{children}</li>,
+          li: ({ children }) => <li>{children}</li>,
           h1: ({ children }) => (
             <h1 className="text-lg font-semibold mt-4 mb-2 text-zinc-900 dark:text-zinc-100">
               {children}
@@ -159,7 +159,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             }
             return (
               <code
-                className="px-1.5 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.1] font-mono text-[12.5px] text-zinc-800 dark:text-zinc-200"
+                className="px-1.5 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.1] font-mono chat-code-scale text-zinc-800 dark:text-zinc-200"
                 {...props}
               >
                 {children}

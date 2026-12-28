@@ -114,6 +114,8 @@ export function skillHintOf(
 }
 
 export type SlashCommand =
+  | { kind: "settings" }
+  | { kind: "theme"; mode?: "system" | "light" | "dark" }
   | { kind: "cwd"; path: string }
   | { kind: "clear-cwd" }
   | { kind: "skills"; installTarget?: string }
@@ -144,6 +146,15 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (trimmed === "/") return { kind: "palette" };
   const [head, ...rest] = trimmed.split(/\s+/);
   const command = head.toLowerCase();
+  if (!rest.length && (command === "/settings" || command === "/prefs")) return { kind: "settings" };
+  if (command === "/theme") {
+    if (!rest.length) return { kind: "theme" };
+    const mode = rest[0].toLowerCase();
+    if (rest.length === 1 && (mode === "light" || mode === "dark" || mode === "system" || mode === "auto")) {
+      return { kind: "theme", mode: mode === "auto" ? "system" : mode };
+    }
+    return null;
+  }
   if (command === "/ctx" || command === "/context") return { kind: "context" };
   if (command === "/export") return { kind: "export" };
   if (command === "/rollback") return { kind: "rollback" };

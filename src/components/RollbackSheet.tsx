@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { History, X } from "lucide-react";
@@ -67,6 +68,7 @@ function Changes({ patch, parsed, cut }: {
 }
 
 export function RollbackSheet({ target, streaming, workingDir, onClose, onRestore }: Props) {
+  const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [list, setList] = useState<CheckpointList>();
   const [hash, select] = useState<string>();
@@ -153,17 +155,17 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
     }
   }
 
-  return <dialog ref={dialog} aria-label="文件检查点与安全回滚"
+  return <dialog ref={dialog} aria-label={t("rollback.title")}
     onCancel={e => { e.preventDefault(); if (!saving) armed ? arm(false) : onClose(); }}
     onKeyDown={e => { if (e.repeat && ["Enter", " "].includes(e.key)) e.preventDefault(); }}
     className="m-auto w-[min(94vw,940px)] h-[min(85vh,680px)] bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200
       backdrop:bg-black/30 rounded-2xl shadow-2xl text-xs overflow-hidden">
     <div className="flex flex-col h-full">
       <header className="px-4 py-3 flex items-center gap-2 border-b border-zinc-500/15">
-        <History size={16}/><h2 className="font-semibold text-sm flex-1">文件检查点与安全回滚</h2>
+        <History size={16}/><h2 className="font-semibold text-sm flex-1">{t("rollback.title")}</h2>
         {scope && <button disabled={saving} className={button + (hash === "" ? " " + selected : "")}
           onClick={() => load(scope, "")}>本会话总变更</button>}
-        <button disabled={saving} className={button} aria-label="关闭" onClick={onClose}><X size={15}/></button>
+        <button disabled={saving} className={button} aria-label={t("close")} onClick={onClose}><X size={15}/></button>
       </header>
       {scope && <div className={`px-5 py-2 break-all ${subtle}`}>
         {target.profileId} · @{target.botId} · {target.sessionId}　<bdi className="selectable-text">{scope.cwd}</bdi>

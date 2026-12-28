@@ -136,7 +136,7 @@ Dermes is tested against Hermes Agent v1.1.1.
 
 ### 2. Fill in the config file
 
-On first launch Dermes creates `~/.config/dermes/config.toml` with a placeholder key. Press `⌘,` to open it in your default editor, or create it yourself:
+On first launch Dermes creates `~/.config/dermes/config.toml` with a placeholder key. Press `⌘⇧,` to open it in your default editor, or create it yourself:
 
 ```toml
 active_profile = "local"
@@ -200,11 +200,21 @@ Optional fields inside a `[[profiles]]` entry, before `[profiles.bot_keys]`, inc
 
 Steers appear on the right at the point reached when you submitted them, after any list, code block or table in progress. Unprocessed and unconfirmed instructions stay labeled. Older notes with no reliable position appear in a turn summary. Copy and fork still operate on the full reply.
 
+## Preferences in v0.6.2
+
+Use the gear at the bottom left of the sidebar, Dermes → Settings, `⌘,`, or `/settings` (`/prefs`). The sliders open the agent inspector (`⌘I`). The command palette finds both preferences and the external editor under `settings` or `设置`.
+
+- **Appearance** follows macOS or uses light or dark mode. Type `/theme` to cycle, or pass `system`, `auto`, `light` or `dark`. Choose system language, Simplified Chinese, English or Japanese. Reading sizes of 13, 14.5 and 16 px affect message text, code and the composer only.
+- **Interaction** can require ⌘+Enter (also Ctrl+Enter) to send or steer. Enter then inserts a newline or accepts a visible completion. You can expand new execution traces by default. These client settings stay in local storage under `dermes_ui_prefs_v1` and leave prompts unchanged.
+- **Nodes & Advanced** shows the current transport and latency. Refresh, switch, add, edit or confirm removal of an inactive node when idle. Press Esc to leave the form or confirmation, then Esc to close preferences. Open the Hermes home folder in Finder on direct local connections.
+
+Node settings are written atomically to `~/.config/dermes/config.toml` with mode `0600`. Stored keys and SSH commands stay in Rust. Leave the password fields empty to keep existing values, replace them, or check the removal boxes. Use a credential-free HTTP(S) URL without query or fragment. When changing the URL or SSH route, clear or replace the API key and explicitly review the tunnel. Create a separate node for a different destination with per-agent keys. Manage advanced fields such as `bot_keys` and `reasoning_models` in the external editor. Editing a node preserves these values but can reformat TOML and remove comments.
+
 ## Keyboard shortcuts
 
 | Keys | Action |
 | --- | --- |
-| `Enter` | Send the message |
+| `Enter` | Send the message by default |
 | `Shift`+`Enter` | Insert a new line |
 | `Esc` | Close the top overlay; otherwise stop the running task |
 | `⌘K`, or `/` followed by Enter | Open the command palette |
@@ -213,9 +223,10 @@ Steers appear on the right at the point reached when you submitted them, after a
 | `⌘1`–`⌘9` | Default agent / up to eight named agents |
 | `⌘I` | Agent inspector |
 | `⌘B` | Show or hide the sidebar |
-| `⌘,` | Open `config.toml` in the default editor |
+| `⌘,` | Open preferences |
+| `⌘⇧,` | Open `config.toml` in the default editor |
 | `@` | Pick a bot or a skill installed on the server: `↑` `↓` to move, `Enter` or `Tab` to insert |
-| `Enter` while a task is running | Send the text as a steer message |
+| Send shortcut while a task is running | Send the text as a steer message |
 | `Y`, `S`, `N` | On an approval card: allow once, allow for this session, deny |
 
 Commands typed into the composer

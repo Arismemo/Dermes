@@ -574,3 +574,24 @@ test("M10 仅有子代理事件也能展开轨迹，默认不挂载日志与控�
   const settled = render(React.createElement(MessageItem,{message:{...message,status:"done"}}));
   assert.doesNotMatch(settled,/运行中|animate-spin/);
 });
+
+test("one settings gear per visible sidebar, with sliders reserved for the inspector", () => {
+  const { WorkspaceSidebar } = components("WorkspaceSidebar.tsx");
+  for (const [spaces, compact, narrow, narrowPane, level] of [
+    [0,false,false,"chat","threads"], [152,false,false,"chat","spaces"],
+    [52,true,false,"chat","spaces"], [680,false,true,"threads","threads"],
+    [680,false,true,"spaces","spaces"],
+  ]) {
+    for (const mode of ["pinned","floating"]) {
+      const html = render(React.createElement(WorkspaceSidebar, {
+        mode, bots, nav:{activeSpaceId:"default",narrowPane}, rows:[], spaceName:"Hermes",
+        layout:{spaces,compact,narrow,threads:220}, onOpenSettings(){}, onCreateBot(){},
+      }));
+      assert.equal((html.match(/lucide-settings/g) ?? []).length, 1);
+      const anchor = html.split("</nav>").find(part => part.includes("lucide-settings"));
+      assert.ok(anchor.includes('data-level="' + level + '"'));
+      assert.match(anchor,/偏好设置 \(⌘,\)/);
+      if (html.includes('data-level="threads"')) assert.match(html, /lucide-sliders-horizontal/);
+    }
+  }
+});

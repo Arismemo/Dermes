@@ -1,0 +1,54 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  DEFAULT_UI_PREFERENCES, UI_PREFS_STORAGE_KEY, cycleThemePreference, loadUiPreferences,
+  resolveIsDark, resolveUiLocale, sanitizePreferences, saveUiPreferences,
+} from "./preferences.ts";
+import { translate, ZH_CN, EN_US, JA_JP } from "./i18n.ts";
+import { parseSlashCommand } from "./composerInput.ts";
+
+test("only typed UI fields survive storage, including strict boolean defaults", () => {
+  assert.deepEqual(sanitizePreferences({ language: "fr", sendKeyMode: "other", autoExpandTrace: "false",
+    theme: [], fontScale: null, apiKey: "ignored" }), DEFAULT_UI_PREFERENCES);
+  const sample = {language:"ja",sendKeyMode:"mod_enter",autoExpandTrace:true,theme:"dark",fontScale:"compact"};
+  let data;
+  saveUiPreferences(sample, { setItem(key, value) { assert.equal(key, UI_PREFS_STORAGE_KEY); data = value; } });
+  assert.deepEqual(loadUiPreferences({ getItem: () => data }), sample);
+  for (const getItem of [() => "{", () => null, () => { throw Error("denied"); }]) {
+    assert.deepEqual(loadUiPreferences({getItem}), DEFAULT_UI_PREFERENCES);
+  }
+  assert.doesNotThrow(() => saveUiPreferences(sample, { setItem() { throw Error("quota"); } }));
+});
+
+test("system language prefers native locale and falls back to Chinese for SSR", () => {
+  assert.equal(resolveUiLocale("system"), "zh-CN");
+  for (const [os, tag] of [["ja_JP","ja"], ["EN-gb","en"], ["zh-Hant","zh-CN"], ["de-DE","en"]]) {
+    assert.equal(resolveUiLocale("system", os), tag);
+    assert.equal(resolveUiLocale("ja", os), "ja");
+  }
+  assert.equal(translate("en", "composer.placeholder.bot", {name:"Test"}), "Message Test...");
+  for (const other of [EN_US, JA_JP]) {
+    assert.deepEqual(Object.keys(other).sort(), Object.keys(ZH_CN).sort());
+    for (const key of Object.keys(ZH_CN)) {
+      const slots = s => (s.match(/\{\w+\}/g) ?? []).sort();
+      assert.deepEqual(slots(other[key]), slots(ZH_CN[key]), key);
+    }
+  }
+});
+
+test("manual theme wins, and local commands consume only the documented forms", () => {
+  for (const system of [false,true]) {
+    assert.equal(resolveIsDark("system",system),system);
+    assert.equal(resolveIsDark("light",system),false);
+    assert.equal(resolveIsDark("dark",system),true);
+  }
+  assert.deepEqual(["system","dark","light"].map(cycleThemePreference), ["dark","light","system"]);
+  for (const cmd of ["/settings"," /prefs "]) assert.deepEqual(parseSlashCommand(cmd), {kind:"settings"});
+  assert.deepEqual(parseSlashCommand("/theme"), {kind:"theme"});
+  for (const mode of ["system","dark","light","auto"]) {
+    assert.deepEqual(parseSlashCommand("/theme "+mode), {kind:"theme",mode:mode==="auto"?"system":mode});
+  }
+  for (const cmd of ["/theme invalid","/theme light dark","/settings path","/prefs/dev"]) {
+    assert.equal(parseSlashCommand(cmd), null);
+  }
+});

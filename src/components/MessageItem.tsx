@@ -18,6 +18,7 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
 
 interface MessageItemProps {
+  autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   message: ChatMessage;
   onDecideApproval?: (
@@ -32,7 +33,7 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
     const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
@@ -77,7 +78,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
             </div>
           )}
           {message.content && (
-            <div className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words selectable-text">
+            <div className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 chat-prose-scale whitespace-pre-wrap break-words selectable-text">
               {message.content}
             </div>
           )}
@@ -128,7 +129,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
             )}
           </div>
         )}
-        <ExecutionTrace
+        <ExecutionTrace defaultExpanded={autoExpandTrace}
           onOpenContext={onOpenContext}
           childScope={childScope}
           subagents={childScope === null ? undefined : message.subagents}

@@ -4,6 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Dermes</title>
+    <script>
+      (function () {
+        try {
+          var prefs = {};
+          try { prefs = JSON.parse(localStorage.getItem("dermes_ui_prefs_v1")) || {}; } catch (_) {}
+          var theme = prefs.theme === "light" || prefs.theme === "dark" ? prefs.theme : "system";
+          var dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var root = document.documentElement;
+          root.dataset.theme = theme;
+          root.classList.toggle("dark", dark);
+          root.style.colorScheme = dark ? "dark" : "light";
+          if (prefs.fontScale === "compact" || prefs.fontScale === "comfortable") {
+            root.dataset.fontScale = prefs.fontScale;
+          }
+        } catch (_) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

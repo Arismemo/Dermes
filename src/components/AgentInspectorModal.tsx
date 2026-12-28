@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { botAccentHex } from "../lib/bots";
@@ -41,6 +42,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
   const [routineCount, setRoutineCount] = useState<number>();
   const [pending, setPending] = useState<() => void>();
   const state = useRef<PanelState>({dirty: false});
+  const { t } = useI18n();
   const dialog = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const request = useCallback((action: () => void) => {
@@ -91,7 +93,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
   });
   return <div className="fixed inset-0 z-50 bg-black/25 dark:bg-black/50 backdrop-blur-[2px] grid place-items-center px-4 select-none"
     onMouseDown={e => { if (e.target === e.currentTarget && !pending) exit(); }}>
-    <div role="dialog" aria-modal="true" aria-label="智能体档案台" ref={dialog} tabIndex={-1}
+    <div role="dialog" aria-modal="true" aria-label={t("shortcut.inspector")} ref={dialog} tabIndex={-1}
       className="relative flex flex-col w-full max-w-2xl rounded-2xl border border-black/[.08] dark:border-white/10 bg-white dark:bg-zinc-900 shadow-2xl text-xs overflow-hidden outline-none">
       <div ref={el => { if (el) el.inert = !!pending; }}>
         <div className="flex items-center gap-2 px-3 py-2 border-b border-zinc-500/15">
@@ -108,7 +110,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
               <Plus size={13}/>新建分身
             </button>}
           </div>
-          <button className={chip} title="关闭档案台" onClick={exit}><X size={16}/></button>
+          <button className={chip} title={t("inspector.close")} onClick={exit}><X size={16}/></button>
         </div>
         <div className="flex gap-4 px-4 border-b border-zinc-500/15" role="tablist">
           {(Object.keys(labels) as Tab[]).map(key => {
@@ -118,7 +120,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
               title={disabled ? "当前节点未提供例行任务接口" : undefined}
               className="px-1 py-3 border-b-2 border-transparent text-zinc-500 aria-selected:border-current aria-selected:text-zinc-950 dark:aria-selected:text-white disabled:opacity-40"
               onClick={() => key !== tab && request(() => setTab(key))}>
-              {labels[key]}{count != null && !creating && <span className="ml-1 text-[11px]">({count})</span>}
+              {t(`inspector.${key}`)}{count != null && !creating && <span className="ml-1 text-[11px]">({count})</span>}
             </button>;
           })}
         </div>

@@ -3,6 +3,7 @@
 @import "tailwindcss" source(none);
 @source "../src";
 @source "../index.html";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   html,
@@ -44,6 +45,31 @@
   background: rgba(128, 128, 128, 0.38);
 }
 
+/* The compositor can resolve a new system appearance before matchMedia delivers
+   its change event. Keep the large surfaces and divider in sync during that frame.
+   Manual themes never match these selectors. */
+:root[data-theme="system"] {
+  --system-sidebar: color-mix(in oklab, var(--color-zinc-100) 80%, transparent);
+  --system-stage: rgb(255 255 255 / 95%);
+  --system-divider: black;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --system-sidebar: color-mix(in oklab, var(--color-zinc-900) 90%, transparent);
+    --system-stage: rgb(20 20 22 / 95%);
+    --system-divider: white;
+  }
+}
+:root[data-theme="system"] .column-motion > div {
+  background-color: var(--system-sidebar);
+}
+:root[data-theme="system"] main {
+  background-color: var(--system-stage);
+}
+:root[data-theme="system"] .sidebar-resizer::after {
+  background: var(--system-divider);
+}
+
 /* 拖动区骑跨两栏，右边框在中线左侧占 1px。 */
 .sidebar-resizer::after {
   content: "";
@@ -56,10 +82,8 @@
   opacity: 0;
   transition: opacity 120ms ease;
 }
-@media (prefers-color-scheme: dark) {
-  .sidebar-resizer::after {
-    background: white;
-  }
+.dark .sidebar-resizer::after {
+  background: white;
 }
 .sidebar-resizer:hover::after {
   opacity: .2;
@@ -105,4 +129,27 @@
     transition: none !important;
     animation: none !important;
   }
+}
+
+:root {
+  --dermes-chat-text: 14.5px;
+  --dermes-chat-leading: 1.72;
+  --dermes-code-text: 12.5px;
+}
+:root[data-font-scale="compact"] {
+  --dermes-chat-text: 13px;
+  --dermes-chat-leading: 1.62;
+  --dermes-code-text: 11.5px;
+}
+:root[data-font-scale="comfortable"] {
+  --dermes-chat-text: 16px;
+  --dermes-chat-leading: 1.78;
+  --dermes-code-text: 13.5px;
+}
+.chat-prose-scale {
+  font-size: var(--dermes-chat-text);
+  line-height: var(--dermes-chat-leading);
+}
+.chat-code-scale {
+  font-size: var(--dermes-code-text);
 }

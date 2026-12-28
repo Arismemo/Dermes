@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import { SubagentTree } from "./SubagentTree";
 import { collaboration } from "../lib/subagents";
 import type { SubagentItem } from "../types";
@@ -8,6 +9,7 @@ import { PendingApproval, TokenUsage, ToolCallItem } from "../types";
 import { approvalRecordsOf } from "../lib/threads";
 
 interface ExecutionTraceProps {
+  defaultExpanded?: boolean;
   onOpenContext?: () => void;
   childScope?: ChildScope | null;
   subagents?: SubagentItem[];
@@ -110,7 +112,7 @@ function summarizeArgs(rawArgs: string): string {
 }
 
 export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
-  onOpenContext, subagents, childScope, reasoning,
+  defaultExpanded = false, onOpenContext, subagents, childScope, reasoning,
   toolCalls,
   steeredNotes,
   usage,
@@ -118,7 +120,8 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   approvalHistory,
   isStreaming,
 }) => {
-  const [listOpen, setListOpen] = useState(false);
+  const { t } = useI18n();
+  const [listOpen, setListOpen] = useState(defaultExpanded);
   const [expandedToolIds, setExpandedToolIds] = useState<
     Record<string, boolean>
   >({});
@@ -164,17 +167,17 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
         : `正在执行 ${runningTool.name}...`;
     }
   } else if (isStreaming && hasReasoning && tools.length === 0) {
-    summaryLabel = "正在思考...";
+    summaryLabel = t("trace.thinking");
   } else if (tools.length > 0 && hasReasoning) {
-    summaryLabel = `已完成思考与 ${tools.length} 项操作`;
+    summaryLabel = t("trace.completed", { count: tools.length });
   } else if (tools.length > 0) {
-    summaryLabel = `已执行 ${tools.length} 项操作`;
+    summaryLabel = t("trace.actions", { count:tools.length });
   } else if (hasReasoning) {
-    summaryLabel = "思考过程";
+    summaryLabel = t("trace.reasoning");
   } else if (hasDecisions) {
-    summaryLabel = "审批记录";
+    summaryLabel = t("trace.approvals");
   } else {
-    summaryLabel = "执行记录";
+    summaryLabel = t("trace.history");
   }
 
   if (steers.length) summaryLabel += ` · ${steers.length} 条插话`;

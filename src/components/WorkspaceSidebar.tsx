@@ -1,5 +1,6 @@
+import { useI18n } from "../lib/i18n";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { ChevronLeft, PanelLeft, Plus, RefreshCw, Settings, Trash2, Users } from "lucide-react";
+import { ChevronLeft, PanelLeft, Plus, RefreshCw, Settings, SlidersHorizontal, Trash2, Users } from "lucide-react";
 import { botAccentHex } from "../lib/bots";
 import { accessDenied, type Directory } from "../lib/sessionDirectory";
 import { spaceForBot, type Widths, type WorkspaceNavState, workspaceLayout } from "../lib/workspaceNav";
@@ -25,6 +26,7 @@ interface Props {
   onSelectSpace: (id: string) => void;
   onOpen: (thread: ChatThread) => void;
   onDelete: (id: string) => void;
+  onOpenSettings?: () => void;
   onInspector: () => void;
   onCreateBot?: () => void;
   onNewChat: () => void;
@@ -65,11 +67,12 @@ function Column({ width, label, onResize, children }: {
 }
 
 function Spaces({ bots, streamingBotId, nav, layout: { compact, narrow }, mode, roundtables, onToggle,
-  onSelectSpace, onCreateBot }: Props) {
-  const toggle = <button className={icon} title="收起侧栏 (⌘B)" onClick={onToggle}><PanelLeft size={16}/></button>;
+  onSelectSpace, onCreateBot, onOpenSettings }: Props) {
+  const { t } = useI18n();
+  const toggle = <button className={icon} title={t("sidebar.collapse")} onClick={onToggle}><PanelLeft size={16}/></button>;
   function space(id: string, name: string, hint: string, badge: ReactNode) {
     const round = id === "roundtables";
-    return <button key={id} title={round ? name : `${name} (@${id === "bot:roundtables" ? "roundtables" : id}) · 查看会话`}
+    return <button key={id} title={round ? name : `${name} (@${id === "bot:roundtables" ? "roundtables" : id}) · ${t("sidebar.view")}`}
       aria-current={nav.activeSpaceId === id} data-space={id} onClick={() => onSelectSpace(id)}
       className={item + (compact ? " justify-center py-1.5" : " px-2.5 py-2")}>
       {badge}
@@ -85,25 +88,36 @@ function Spaces({ bots, streamingBotId, nav, layout: { compact, narrow }, mode, 
         ? "size-7 grid place-items-center text-xs font-semibold" : "size-2")}
         style={{ backgroundColor: compact ? color + "28" : color }}>
         {compact && Array.from(bot.name || bot.id)[0]?.toUpperCase()}
-        {busy && <span aria-label="忙碌" className="absolute -inset-0.5 rounded-full border-2 motion-safe:animate-pulse" style={{ borderColor: color }}/>}
+        {busy && <span aria-label={t("sidebar.busy")} className="absolute -inset-0.5 rounded-full border-2 motion-safe:animate-pulse" style={{ borderColor: color }}/>}
       </span>);
   };
   const primary = bots.find(b => b.id === "default");
-  return <nav data-level="spaces" aria-label="身份空间" className={column + " px-1.5"}>
+  return <nav data-level="spaces" aria-label={t("sidebar.spaces")} className={column + " px-1.5"}>
     <div data-tauri-drag-region className={top + " justify-end"}>
       {mode === "pinned" && !compact && (narrow
-        ? <button className={icon} title="返回聊天 (⌘B)" onClick={onToggle}><PanelLeft size={16}/></button> : toggle)}
+        ? <button className={icon} title={t("sidebar.backToChat")} onClick={onToggle}><PanelLeft size={16}/></button> : toggle)}
     </div>
     <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5">
       {primary && botRow(primary, 0)}
-      {roundtables > 0 && space("roundtables", "圆桌讨论", String(roundtables), <Users size={compact ? 17 : 14}/>)}
+      {roundtables > 0 && space("roundtables", t("sidebar.roundtables"), String(roundtables), <Users size={compact ? 17 : 14}/>)}
       {bots.some(b => b.id !== "default") && <div className="mx-1 my-2 border-b border-black/[.06] dark:border-white/10"/>}
       {bots.filter(b => b.id !== "default").map((b, i) => botRow(b, i + 1))}
     </div>
-    {onCreateBot && <button className={item + " px-2.5 py-2 mb-2 text-zinc-600 dark:text-zinc-300"} title="新建分身" onClick={onCreateBot}>
-      <Plus size={15}/>{!compact && "新建分身"}
-    </button>}
+    <div className={"flex items-center gap-1 mb-1 " + (compact ? "flex-col" : "")}>
+      {onCreateBot && <button className={icon + " flex items-center gap-1.5 min-w-0 text-[13px] flex-1"} title={t("sidebar.newBot")} onClick={onCreateBot}>
+        <Plus className="shrink-0" size={15}/>{!compact && <span className="truncate">{t("sidebar.newBot")}</span>}
+      </button>}
+      <SettingsButton onClick={onOpenSettings} label={!compact && !onCreateBot}/>
+    </div>
   </nav>;
+}
+
+function SettingsButton({ onClick, label }: { onClick?: () => void; label: boolean }) {
+  const { t } = useI18n();
+  return <button title={t("app.settings.hint")} onClick={onClick}
+    className={icon + " flex items-center gap-1.5 text-[13px]" + (label ? " flex-1" : "")}>
+    <Settings size={15}/>{label && t("app.settings.short")}
+  </button>;
 }
 
 const category = (thread: ChatThread) => thread.archived ? "归档"
@@ -116,7 +130,8 @@ function sourceLabel(source?: string | null) {
 }
 
 function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
-  onToggle, onBack, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete }: Props) {
+  onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete }: Props) {
+  const { t } = useI18n();
   const [group, setGroup] = useState("全部");
   const groups = ["全部", ...["自动任务", "归档"].filter(g => rows.some(t => category(t) === g))];
   const selected = groups.includes(group) ? group : "全部";
@@ -129,58 +144,62 @@ function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, en
     return <div key={thread.id} data-thread={thread.id} aria-current={nav.activeThreadId === thread.id}
       className={item + " group px-2 gap-0" + (denied ? " opacity-60" : "")}>
       <button className="flex-1 min-w-0 py-2 flex items-center gap-1.5 text-left" title={thread.title} onClick={() => onOpen(thread)}>
-        <span className="truncate">{canonical ? "主对话 · Bot Chat" : thread.title || "新对话"}</span>
-        {denied && (!canonical || thread.messages.length > 0) && <span className="text-[10px] shrink-0">仅本地缓存</span>}
-        {thread.readOnly && <span className="shrink-0 text-[10px]">只读</span>}
+        <span className="truncate">{canonical ? t("sidebar.botChat") : thread.title || t("sidebar.untitled")}</span>
+        {denied && (!canonical || thread.messages.length > 0) && <span className="text-[10px] shrink-0">{t("sidebar.cachedOnly")}</span>}
+        {thread.readOnly && <span className="shrink-0 text-[10px]">{t("sidebar.readOnly")}</span>}
         {!canonical && source && <span className="shrink-0 ml-auto text-[10px] font-mono text-zinc-500 dark:text-zinc-400">{source}</span>}
       </button>
-      {!canonical && <button title="删除" aria-label={`删除 ${thread.title}`} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 rounded hover:bg-black/5 hover:text-rose-500" onClick={() => onDelete(thread.id)}>
+      {!canonical && <button title={t("settings.nodes.delete")} aria-label={`${t("settings.nodes.delete")} ${thread.title}`} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 rounded hover:bg-black/5 hover:text-rose-500" onClick={() => onDelete(thread.id)}>
         <Trash2 size={12}/>
       </button>}
     </div>;
   };
-  return <nav data-level="threads" aria-label={spaceName + " 的会话"} className={column + " px-2"}>
+  return <nav data-level="threads" aria-label={t("sidebar.sessions", { name: spaceName })} className={column + " px-2"}>
     <div data-tauri-drag-region className={top}
       style={{ paddingLeft: pinned ? (narrow || !spaces ? 76 : compact ? 40 : 0) : 0 }}>
-      {narrow && <button title={spaces ? "返回身份空间" : "返回聊天"} onClick={onBack} className={icon}><ChevronLeft size={16}/></button>}
-      {compact && pinned && <button title="收起侧栏 (⌘B)" onClick={onToggle} className={icon}><PanelLeft size={16}/></button>}
+      {narrow && <button title={spaces ? t("sidebar.backToSpaces") : t("sidebar.back")} onClick={onBack} className={icon}><ChevronLeft size={16}/></button>}
+      {compact && pinned && <button title={t("sidebar.collapse")} onClick={onToggle} className={icon}><PanelLeft size={16}/></button>}
       {spaces && nav.activeSpaceId !== "default"
         ? <span data-tauri-drag-region className="flex-1 text-[13px] font-medium truncate pl-1" title={spaceName}>{spaceName}</span>
         : <div data-tauri-drag-region className="flex-1 h-full"/>}
-      {!round && <button title="智能体档案台 (⌘I)" onClick={onInspector} className={icon}><Settings size={15}/></button>}
-      <button title={round ? "发起圆桌 (⌘N)" : "新建对话 (⌘N)"} onClick={onNewChat} className={icon}><Plus size={16}/></button>
+      {!round && <button title={t("sidebar.inspector")} onClick={onInspector} className={icon}><SlidersHorizontal size={15}/></button>}
+      <button title={round ? t("sidebar.newRoundtable") : t("sidebar.newChat")} onClick={onNewChat} className={icon}><Plus size={16}/></button>
     </div>
     {main && <div className="pb-1 mb-1 border-b border-black/[.05] dark:border-white/10">{row(main, true)}</div>}
     {groups.length > 1 && <div className="flex gap-1 py-1 text-xs">{groups.map(g =>
       <button key={g} aria-pressed={selected === g} className="p-1.5 rounded-md aria-pressed:bg-black/10 dark:aria-pressed:bg-white/15"
-        onClick={() => setGroup(g)}>{g}</button>)}</div>}
+        onClick={() => setGroup(g)}>{t(g === "全部" ? "sidebar.filter.all" : g === "自动任务" ? "sidebar.filter.auto" : "sidebar.filter.archived")}</button>)}</div>}
     <div className="flex-1 min-h-0 overflow-y-auto text-xs">
       {denied && <div className="rounded-lg bg-amber-500/10">
         <SessionFooter entry={entry} onLoad={onLoad}/>
         {entry?.status === "unauthorized" && nav.activeSpaceId !== "default" &&
-          <p className="px-2 pb-2">请授权该分身的 API_SERVER_KEY，或切换至 Native Gateway。</p>}
+          <p className="px-2 pb-2">{t("sidebar.permission")}</p>}
       </div>}
       {visible.map(t => row(t))}
       {!visible.length && entry?.status === "ok" && !entry.hasMore && !entry.loading &&
-        <p className="p-2 text-zinc-500">暂无会话</p>}
+        <p className="p-2 text-zinc-500">{t("sidebar.empty")}</p>}
       {!denied && <SessionFooter entry={entry} onLoad={onLoad}/>}
     </div>
-    {entry && !denied && <button className={icon + " self-end mb-1"} title="刷新会话" onClick={onRefresh}>
+    <div className="flex items-center justify-between mb-1">
+      {(!spaces || narrow) && <SettingsButton onClick={onOpenSettings} label/>}
+      {entry && !denied && <button className={icon + " ml-auto"} title={t("sidebar.refresh")} onClick={onRefresh}>
       <RefreshCw size={13} className={entry.loading ? "animate-spin" : ""}/>
-    </button>}
+      </button>}
+    </div>
   </nav>;
 }
 
 export function WorkspaceSidebar(props: Props) {
+  const { t } = useI18n();
   const { nav, layout: { narrow, compact, spaces, threads }, mode, onResize } = props;
   const floating = mode === "floating";
   const resize = (key: keyof Widths) => narrow || compact || floating ? undefined : (width: number) => onResize(key, width);
   const pane = nav.narrowPane === "spaces" && !spaces ? "threads" : nav.narrowPane;
   const content = <>
-    {spaces > 0 && (!narrow || pane === "spaces") && <Column width={spaces} label="调整身份栏宽度" onResize={resize("spaces")}>
+    {spaces > 0 && (!narrow || pane === "spaces") && <Column width={spaces} label={t("sidebar.resizeSpaces")} onResize={resize("spaces")}>
       <Spaces {...props}/>
     </Column>}
-    {(!narrow || pane === "threads") && <Column width={threads} label="调整会话栏宽度" onResize={resize(spaces ? "threads" : "single")}>
+    {(!narrow || pane === "threads") && <Column width={threads} label={t("sidebar.resizeThreads")} onResize={resize(spaces ? "threads" : "single")}>
       <Threads key={JSON.stringify([nav.activeProfileId, nav.activeSpaceId])} {...props}/>
     </Column>}
   </>;

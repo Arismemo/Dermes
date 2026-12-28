@@ -6,6 +6,8 @@ export interface ProfilePublic {
   baseUrl: string;
   model: string;
   hasSshTunnel: boolean;
+  hasApiKey?: boolean;
+  transportMode?: "auto" | "gateway" | "api" | "runs" | "responses";
   workspaceSshTarget?: string;
 }
 
@@ -13,6 +15,7 @@ export interface BootstrapState {
   profiles: ProfilePublic[];
   activeProfileId: string;
   configPath: string;
+  systemLocale?: string | null;
 }
 
 export interface NodeCapabilities {

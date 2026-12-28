@@ -5,6 +5,7 @@ import { ChatMessage, PendingApproval } from "../types";
 import { MessageItem } from "./MessageItem";
 
 interface MessageListProps {
+  autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   messages: ChatMessage[];
   onDecideApproval: (
@@ -20,7 +21,7 @@ interface MessageListProps {
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
-  messages,
+  messages, autoExpandTrace,
   onDecideApproval,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
@@ -120,7 +121,7 @@ export const MessageList: React.FC<MessageListProps> = ({
         <div className="max-w-2xl mx-auto pb-4">
           {messages.flatMap((msg) => [
             ...notesUntil(msg.createdAt),
-            <MessageItem
+            <MessageItem autoExpandTrace={autoExpandTrace}
               key={msg.id}
               message={msg}
               childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}

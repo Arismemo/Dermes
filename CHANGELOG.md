@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 0.6.2 - 2026-12-28
+
+- Added preferences via the sidebar gear, native application menu, `⌘,`, command search and `/settings` or `/prefs`. Moved the external TOML editor to `⌘⇧,`.
+- Added system, light and dark appearance with native window sync, three interface languages, local reading sizes, configurable send and steer shortcuts, and expandable execution traces.
+- Added connection management with write-only credentials, route-change checks, private atomic writes and protection for running conversations. Advanced profile values survive edits.
+
 ## 0.6.1 - 2026-12-28
 
 - Refined both sidebar dividers with a thin neutral hover line and a stronger drag indicator, keeping the same grab area.

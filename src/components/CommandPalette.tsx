@@ -1,10 +1,12 @@
+import { useI18n } from "../lib/i18n";
+import type { ThemePreference } from "../lib/preferences";
 import {
   extractProviders, effortsForModel, filterModelsForLens, formatEffortLabel, keyOf, modelKeyOf,
   MAX_RENDERED_MODELS, recentModels, stagedFor, stepReasoningEffort, type EffectiveCompute,
 } from "../lib/computeLens";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
-  Sparkles, Search,
+  Sparkles, Search, Settings,
   Plus,
   PanelLeft,
   Bot,
@@ -76,6 +78,8 @@ interface CommandPaletteProps {
   /** 传空字符串表示恢复默认 */
   onSetWorkingDir: (dir: string) => void;
   onRefreshHealth: () => void;
+  onOpenSettings?: () => void;
+  onCycleTheme?: (mode?: ThemePreference) => void;
   onOpenConfig: () => void;
 }
 
@@ -102,6 +106,7 @@ const commandAliases: Record<string, string> = {
   "open-roundtable": "group roundtable round table 群聊",
   "set-cwd": "cwd working directory workspace folder 工作区 文件夹",
   "toggle-sidebar": "toggle sidebar side bar 侧栏 边栏",
+  "open-settings": "settings preferences theme language appearance shortcuts nodes 设置 偏好设置 主题 语言 外观 交互 字号 快捷键 节点 設定",
   "open-config": "settings preferences configuration api key 设置 偏好设置",
   "refresh-health": "refresh health status connection reconnect 刷新 重连",
   context: "context usage tokens 上下文用量",
@@ -141,8 +146,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onExport, onOpenContext, onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onRefreshHealth,
-  onOpenConfig,
+  onOpenConfig, onOpenSettings, onCycleTheme,
 }) => {
+  const { t } = useI18n();
   // 初值直接取预填的搜索词：面板第一次渲染时列的就是这条命令要的东西
   const [query, setQuery] = useState(initialQuery);
   const [mode, setMode] = useState(initialMode);
@@ -251,7 +257,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }));
 
     const skillsAction: PaletteAction = {
-      id: "skills", label: "技能库管理 (Hermes Skills)...", hint: "/skills", icon: <Sparkles size={16}/>,
+      id: "skills", label: t("palette.skills"), hint: "/skills", icon: <Sparkles size={16}/>,
       run: () => {
         onClose();
         onOpenSkills?.({learn: slash?.kind === "learn-sheet",
@@ -260,7 +266,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
     const jobsAction: PaletteAction = {
       id: "open-jobs",
-      label: "定时自动化任务 (Cron Jobs)",
+      label: t("palette.jobs"),
       hint: "/jobs",
       icon: <Clock className="w-4 h-4" />,
       run: () => {
@@ -270,14 +276,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
     const cwdAction: PaletteAction = {
       id: "set-cwd",
-      label: "设置当前会话工作目录 (Working Directory)...",
+      label: t("palette.cwd"),
       hint: "/cwd",
       icon: <FolderOpen className="w-4 h-4" />,
       run: enterCwdMode,
     };
     const newChatAction: PaletteAction = {
       id: "new-chat",
-      label: "新建对话",
+      label: t("palette.new"),
       hint: "⌘N",
       icon: <Plus className="w-4 h-4" />,
       run: () => {
@@ -286,12 +292,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     };
     const memoryAction: PaletteAction = {
-      id: "memory", label: "长期记忆 (Memory)", hint: "/memory", icon: <Sparkles size={16}/>,
+      id: "memory", label: t("palette.memory"), hint: "/memory", icon: <Sparkles size={16}/>,
       run: () => { onClose(); onOpenMemory(); },
     };
     const botsAction: PaletteAction = {
       id: "open-bots",
-      label: "智能体档案台 · 人设与算力 (Hermes Bots)",
+      label: t("palette.bots"),
       hint: "⌘I · /bots",
       icon: <Bot className="w-4 h-4" />,
       run: () => {
@@ -301,7 +307,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
     const roundtableAction: PaletteAction = {
       id: "open-roundtable",
-      label: "发起多专家圆桌讨论 (Roundtable)...",
+      label: t("palette.group"),
       hint: "/group",
       icon: <Users className="w-4 h-4" />,
       run: () => {
@@ -332,7 +338,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       : [];
     const forkAction: PaletteAction = {
       id: "fork",
-      label: "复制会话分支 (Fork)",
+      label: t("palette.fork"),
       hint: canFork ? "/fork" : "当前对话还没有回答",
       icon: <GitBranch className="w-4 h-4" />,
       run: () => {
@@ -342,17 +348,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     };
 
     const context: PaletteAction[] = onOpenContext ? [{
-      id: "context", label: "查看上下文构成", hint: "/ctx · /context", icon: "◒",
+      id: "context", label: t("palette.context"), hint: "/ctx · /context", icon: "◒",
       run: () => { onClose(); onOpenContext(); },
     }] : [];
     const archive: PaletteAction[] = onExport ? [{
-      id: "export", label: "导出当前对话为 Markdown…", hint: "/export · ⌘⇧E", icon: "↓",
+      id: "export", label: t("palette.export"), hint: "/export · ⌘⇧E", icon: "↓",
       run: () => { onClose(); onExport(); },
     }] : [];
     if (slashKind === "context") return context;
     if (slashKind === "export") return archive;
     const rollback: PaletteAction[] = onRollback ? [{
-      id: "rollback", label: "查看与回滚工作区文件检查点…", hint: "/rollback", icon: "↺",
+      id: "rollback", label: t("palette.rollback"), hint: "/rollback", icon: "↺",
       run: () => { onClose(); onRollback(); },
     }] : [];
     if (slashKind === "rollback") return rollback;
@@ -382,7 +388,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     const computeAction: PaletteAction = {
-      id: "compute", label: "切换渠道、模型与思考强度...", hint: "⌘M", icon: <Cpu size={16}/>,
+      id: "compute", label: t("palette.compute"), hint: "⌘M", icon: <Cpu size={16}/>,
       run: () => onOpenCompute(""),
     };
     if (effortQuery) {
@@ -398,18 +404,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ];
     }
 
+    const settings: PaletteAction = {
+      id: "open-settings", label: t("palette.openSettings"), hint: "⌘,", icon: <Settings size={16}/>,
+      run: () => { onClose(); onOpenSettings?.(); },
+    };
+    if (slash?.kind === "settings") return [settings];
+    if (slash?.kind === "theme") return [{
+      ...settings, label: t("settings.theme.label"), hint: query,
+      run: () => { onClose(); onCycleTheme?.(slash.mode); },
+    }];
     const baseList: PaletteAction[] = [
       computeAction,
       newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
       botsAction, skillsAction, memoryAction,
-      { ...newChatAction, id: "default-chat", label: "新建默认 Hermes 对话", hint: "⌘⇧N",
+      { ...newChatAction, id: "default-chat", label: t("palette.defaultChat"), hint: "⌘⇧N",
         run: () => { onClose(); onDefaultChat(); } },
       ...(hasRoster ? [roundtableAction] : []),
       cwdAction,
       {
         id: "toggle-sidebar",
-        label: sidebarPinned ? "收起历史侧边栏" : "固定显示历史侧边栏",
+        label: sidebarPinned ? t("palette.collapse") : t("palette.pin"),
         hint: "⌘B",
         icon: <PanelLeft className="w-4 h-4" />,
         run: () => {
@@ -417,10 +432,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
+      settings,
       {
         id: "open-config",
-        label: "编辑 config.toml 节点与密钥配置",
-        hint: "⌘,",
+        label: t("palette.openConfig"),
+        hint: "⌘⇧,",
         icon: <SlidersHorizontal className="w-4 h-4" />,
         run: () => {
           onOpenConfig();
@@ -429,10 +445,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
       {
         id: "refresh-health",
-        label: "重新检测 Hermes 连接与能力状态",
+        label: t("palette.health"),
         hint: connection?.ok
           ? `${connection.latencyMs ?? "-"}ms`
-          : "未连通",
+          : t("nodes.offline"),
         icon: <RefreshCw className="w-4 h-4" />,
         run: () => {
           onRefreshHealth();
@@ -443,8 +459,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ...(canFork ? [forkAction] : []),
       ...profiles.map((p) => ({
         id: `profile-${p.id}`,
-        label: `切换节点：${p.name}${p.hasSshTunnel ? " (SSH)" : ""}`,
-        hint: p.id === activeProfileId ? "当前节点" : p.model,
+        label: `${t("palette.switch")}${p.name}${p.hasSshTunnel ? " (SSH)" : ""}`,
+        hint: p.id === activeProfileId ? t("palette.active") : p.model,
         icon: <Server className="w-4 h-4" />,
         run: () => {
           if (p.id !== activeProfileId) onSelectProfile(p.id);
@@ -487,7 +503,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onExport, onOpenContext, onRollback, onForkCurrentThread,
     onSetWorkingDir,
     onRefreshHealth,
-    onOpenConfig,
+    onOpenConfig, onOpenSettings, onCycleTheme, t,
     onClose,
   ]);
 
@@ -609,7 +625,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             placeholder={
               computeMode ? "搜索模型或渠道（如 openrouter/）..." : mode === "cwd"
                 ? "输入工作目录路径，例如 ~/code/hermes"
-                : "搜索命令、切换节点或查找历史对话..."
+                : t("palette.search")
             }
             className="w-full bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
           />

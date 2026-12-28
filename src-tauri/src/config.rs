@@ -61,6 +61,8 @@ pub struct ProfilePublic {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    pub has_api_key: bool,
+    pub transport_mode: String,
     pub has_ssh_tunnel: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_ssh_target: Option<String>,
@@ -72,12 +74,16 @@ pub struct BootstrapState {
     pub profiles: Vec<ProfilePublic>,
     pub active_profile_id: String,
     pub config_path: String,
+    pub system_locale: Option<String>,
 }
 
 impl ProfileConfig {
     // 反向代理偶尔在诊断中回显请求头，在截断或传到 IPC 之前脱敏。
     pub fn redact(&self, raw: &str) -> String {
         let mut text = raw.to_owned();
+        if let Some(cmd) = self.ssh_tunnel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            text = text.replace(cmd, "[redacted]");
+        }
         for key in std::iter::once(&self.api_key).chain(self.bot_keys.values()) {
             let key = key.trim();
             if !key.is_empty() && text.contains(key) {
@@ -105,6 +111,8 @@ impl ProfileConfig {
             model: self.model.clone(),
             provider: self.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
             reasoning_effort: self.reasoning_effort.as_ref().map(|s| s.trim().to_ascii_lowercase()),
+            has_api_key: !matches!(self.api_key.trim(), "" | "change-me-local-dev"),
+            transport_mode: format!("{:?}", self.transport_mode()).to_ascii_lowercase(),
             workspace_ssh_target: self.workspace_ssh_target(),
             has_ssh_tunnel: self
                 .ssh_tunnel
@@ -264,7 +272,13 @@ fn parse_config(raw: &str) -> Result<AppConfig, String> {
     if cfg.profiles.is_empty() {
         return Err("config.toml 中至少需要配置一个 [[profiles]]".to_string());
     }
+    let mut ids = std::collections::HashSet::new();
     for profile in cfg.profiles.iter_mut() {
+        if !ids.insert(&profile.id) {
+            return Err("config.toml 中节点代号重复".into());
+        }
+        // Public endpoints must never contain embedded credentials or query tokens.
+        validate_url(&profile.base_url)?;
         profile.base_url = normalize_base_url(&profile.base_url);
     }
     // active_profile 指向不存在的节点时退回第一个，避免启动即报错
@@ -275,16 +289,157 @@ fn parse_config(raw: &str) -> Result<AppConfig, String> {
 }
 
 fn save_active_profile_at(path: &Path, profile_id: &str) -> Result<AppConfig, String> {
-    let mut cfg = load_config_at(path)?;
-    if !cfg.profiles.iter().any(|p| p.id == profile_id) {
-        return Err(format!(
-            "config.toml 中不存在 ID 为 \"{}\" 的节点",
-            profile_id
-        ));
+    update_document(path, |doc, cfg| {
+        if !cfg.profiles.iter().any(|p| p.id == profile_id) {
+            return Err(format!("config.toml 中不存在 ID 为 \"{}\" 的节点", profile_id));
+        }
+        doc.insert("active_profile".into(), profile_id.into());
+        Ok(())
+    })
+}
+
+// Edit the original TOML values so unknown advanced options survive a save or switch.
+// Never report parser/serializer diagnostics that may contain a source line.
+fn update_document(
+    path: &Path,
+    edit: impl FnOnce(&mut toml::Table, &AppConfig) -> Result<(), String>,
+) -> Result<AppConfig, String> {
+    if !path.exists() {
+        load_config_at(path)?;
     }
-    cfg.active_profile = profile_id.to_string();
-    write_config(path, &cfg)?;
-    Ok(cfg)
+    let raw = fs::read_to_string(path).map_err(|_| "无法读取 config.toml")?;
+    let cfg = parse_config(&raw)?;
+    let mut doc = raw.parse::<toml::Table>().map_err(|_| "config.toml 格式有误")?;
+    edit(&mut doc, &cfg)?;
+    let next = toml::to_string_pretty(&doc).map_err(|_| "无法序列化 config.toml")?;
+    let saved = parse_config(&next)?;
+    if fs::read_to_string(path).ok().as_ref() != Some(&raw) {
+        return Err("config.toml 已变化，请刷新后重试".into());
+    }
+    write_private_file(path, next.as_bytes())?;
+    Ok(saved)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertProfileInput {
+    is_new: bool,
+    id: String,
+    name: String,
+    base_url: String,
+    transport: Option<String>,
+    api_key: Option<String>,
+    ssh_tunnel: Option<String>,
+    #[serde(default)]
+    clear_api_key: bool,
+    #[serde(default)]
+    clear_ssh_tunnel: bool,
+    expected_base_url: Option<String>,
+    expected_ssh_target: Option<String>,
+}
+
+fn validate_url(raw: &str) -> Result<(), String> {
+    let raw = raw.trim();
+    let url = url::Url::parse(raw).map_err(|_| "服务地址必须是合法的 HTTP(S) URL")?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host()
+        || !raw.contains("://") || raw.chars().any(char::is_whitespace)
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+    {
+        return Err("请使用不含凭据、查询参数或片段的 HTTP(S) 服务地址".into());
+    }
+    Ok(())
+}
+
+pub fn upsert_profile_at(path: &Path, input: UpsertProfileInput) -> Result<AppConfig, String> {
+    let id = input.id.trim();
+    if id.is_empty() || id.len() > 48 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err("节点代号只允许 1–48 位字母、数字、连字符或下划线".into());
+    }
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err("节点名称不能为空".into());
+    }
+    let url = normalize_base_url(&input.base_url);
+    validate_url(&url)?;
+    let mode = input.transport.as_deref().unwrap_or("auto").trim();
+    if !matches!(mode, "auto" | "gateway" | "api" | "runs" | "responses") {
+        return Err("无效的传输引擎策略".into());
+    }
+    let key = input.api_key.as_deref().unwrap_or_default().trim();
+    let ssh = input.ssh_tunnel.as_deref().unwrap_or_default().trim();
+    if !ssh.is_empty() && (!ssh.starts_with("ssh ") || ssh.lines().count() != 1) {
+        return Err("请输入单行 ssh 隧道命令".into());
+    }
+    update_document(path, |doc, cfg| {
+        let rows = doc["profiles"].as_array_mut().ok_or("节点配置无效")?;
+        let row = match cfg.profiles.iter().position(|p| p.id == id) {
+            Some(_) if input.is_new => return Err("节点代号已存在".into()),
+            None if !input.is_new => return Err("节点不存在，请刷新".into()),
+            Some(index) => {
+                let old = &cfg.profiles[index];
+                if input.expected_base_url.as_ref().is_some_and(|u| u != &old.base_url ||
+                    input.expected_ssh_target != old.workspace_ssh_target()) {
+                    return Err("节点地址或隧道已在外部更改，请重新编辑".into());
+                }
+                let old_ssh = old.ssh_tunnel.as_deref().unwrap_or_default().trim();
+                let ssh_changed = if input.clear_ssh_tunnel { !old_ssh.is_empty() }
+                    else { !ssh.is_empty() && ssh != old_ssh };
+                if old.base_url != url || ssh_changed {
+                    if old.bot_keys.values().any(|k| !k.trim().is_empty()) {
+                        return Err("该节点有分身密钥，请新建节点或在 config.toml 中同步更新地址和凭据".into());
+                    }
+                    if !input.clear_api_key && !old.api_key.trim().is_empty()
+                        && old.api_key.trim() != "change-me-local-dev" && (key.is_empty() || key == old.api_key.trim()) {
+                        return Err("更改地址或隧道时请清空密钥或提供新密钥".into());
+                    }
+                    if !old_ssh.is_empty() && !input.clear_ssh_tunnel && ssh.is_empty() {
+                        return Err("更改地址时请移除或重新输入 SSH 隧道".into());
+                    }
+                }
+                let row = rows[index].as_table_mut().ok_or("节点配置无效")?;
+                if (old.base_url != url || ssh_changed) && old.api_key.trim() == "change-me-local-dev" {
+                    row.insert("api_key".into(), "".into());
+                }
+                row
+            }
+            None => {
+                let mut row = toml::Table::new();
+                row.insert("id".into(), id.into());
+                row.insert("api_key".into(), "".into());
+                row.insert("model".into(), default_model().into());
+                rows.push(row.into());
+                rows.last_mut().unwrap().as_table_mut().unwrap()
+            }
+        };
+        row.insert("name".into(), name.into());
+        row.insert("base_url".into(), url.into());
+        if mode == "auto" {
+            row.remove("transport");
+        } else {
+            row.insert("transport".into(), mode.into());
+        }
+        if input.clear_api_key || !key.is_empty() {
+            row.insert("api_key".into(), if input.clear_api_key { "" } else { key }.into());
+        }
+        if input.clear_ssh_tunnel {
+            row.remove("ssh_tunnel");
+        } else if !ssh.is_empty() {
+            row.insert("ssh_tunnel".into(), ssh.into());
+        }
+        Ok(())
+    })
+}
+
+pub fn delete_profile_at(path: &Path, id: &str) -> Result<AppConfig, String> {
+    update_document(path, |doc, cfg| {
+        if cfg.profiles.len() <= 1 || cfg.active_profile == id {
+            return Err("不能删除当前节点或最后一个节点".into());
+        }
+        let index = cfg.profiles.iter().position(|p| p.id == id).ok_or("目标节点不存在")?;
+        doc["profiles"].as_array_mut().ok_or("节点配置无效")?.remove(index);
+        Ok(())
+    })
 }
 
 fn write_config(path: &Path, cfg: &AppConfig) -> Result<(), String> {
@@ -305,7 +460,7 @@ fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
         // 上次中途失败留下的临时文件先清掉，不然它原来的权限会被带进新文件
         let _ = fs::remove_file(&staging);
         let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -313,6 +468,7 @@ fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
         }
         let mut file = options.open(&staging)?;
         file.write_all(content)?;
+        file.sync_all()?;
         fs::rename(&staging, path)
     };
     write().map_err(|e| {
@@ -663,6 +819,8 @@ mod tests {
                 "baseUrl": "http://127.0.0.1:8642",
                 "model": "hermes-agent",
                 "hasSshTunnel": false,
+                "hasApiKey": true,
+                "transportMode": "auto",
             })
         );
         assert_eq!(public[1].has_ssh_tunnel, true);
@@ -673,11 +831,13 @@ mod tests {
         assert_ne!(changed.workspace_ssh_target().as_ref(), Some(bound));
 
         let state = BootstrapState {
+            system_locale: Some("ja-JP".into()),
             profiles: public,
             active_profile_id: cfg.active_profile.clone(),
             config_path: "/Users/me/.config/dermes/config.toml".to_string(),
         };
         let state = serde_json::to_value(&state).unwrap();
+        assert_eq!(state["systemLocale"], "ja-JP");
         assert_eq!(state["activeProfileId"], "local");
         assert_eq!(state["configPath"], "/Users/me/.config/dermes/config.toml");
         assert_eq!(state["profiles"][1]["hasSshTunnel"], true);
@@ -802,5 +962,111 @@ other=" "
         assert!(!format!("{cfg:?}").contains("secret"));
         assert!(!serde_json::to_string(&profile.to_public()).unwrap().contains("secret"));
         assert!(!parse_config(&raw.replace("bot-secret", "bot-secret\n")).unwrap_err().contains("secret"));
+    }
+
+    fn edit_input() -> UpsertProfileInput {
+        serde_json::from_value(serde_json::json!({
+            "isNew":false, "id":"remote-dev", "name":"Updated",
+            "baseUrl":"http://127.0.0.1:18642/v1/", "transport":"gateway",
+            "apiKey":" ", "sshTunnel":""
+        })).unwrap()
+    }
+
+    #[test]
+    fn write_only_edit_preserves_all_advanced_options_and_permissions() {
+        let dir = TempDir::new("settings");
+        let path = dir.config_path();
+        let mut initial = sample_config();
+        let profile = &mut initial.profiles[1];
+        profile.provider = Some("lab".into());
+        profile.model = "model-name".into();
+        profile.reasoning_effort = Some("high".into());
+        profile.reasoning_models = vec!["model-*".into()];
+        profile.bot_keys.insert("alice".into(), "bot-secret".into());
+        write_config(&path, &initial).unwrap();
+        let raw = fs::read_to_string(&path).unwrap().replace("name = \"Remote Workstation\"",
+            "name = \"Remote Workstation\"\nfuture_option = 17");
+        fs::write(&path, raw).unwrap();
+
+        let updated = upsert_profile_at(&path, edit_input()).unwrap();
+        let mut expected = initial.profiles[1].clone();
+        expected.name = "Updated".into();
+        expected.transport = Some("gateway".into());
+        assert_eq!(updated.profiles[1], expected);
+        let public = serde_json::to_value(updated.profiles[1].to_public()).unwrap();
+        assert_eq!(public["transportMode"], "gateway");
+        assert_eq!(public["hasApiKey"], true);
+        assert_eq!(public["hasSshTunnel"], true);
+        for value in ["bot-secret", "sk-remote-secret", "user@remote-host", "ssh -N", "botKeys"] {
+            assert!(!public.to_string().contains(value));
+        }
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path), 0o600);
+        save_active_profile_at(&path, "remote-dev").unwrap();
+        assert_eq!(load_config_at(&path).unwrap().profiles[1], expected);
+        assert!(fs::read_to_string(&path).unwrap().contains("future_option = 17"));
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path), 0o600);
+    }
+
+    #[test]
+    fn route_change_never_reuses_old_secrets_and_rejects_stale_forms() {
+        let dir = TempDir::new("route");
+        let path = dir.config_path();
+        let mut cfg = sample_config();
+        write_config(&path, &cfg).unwrap();
+        let before = fs::read(&path).unwrap();
+        let changed = || UpsertProfileInput {
+            base_url: "https://different.invalid".into(),
+            clear_ssh_tunnel: true,
+            ..edit_input()
+        };
+        for input in [
+            changed(),
+            UpsertProfileInput { api_key: Some("sk-remote-secret".into()), ..changed() },
+            UpsertProfileInput { clear_ssh_tunnel: true, ..edit_input() },
+            UpsertProfileInput { ssh_tunnel: Some("ssh -N changed".into()), ..edit_input() },
+            UpsertProfileInput { expected_base_url: Some("https://stale.invalid".into()), ..edit_input() },
+            UpsertProfileInput { base_url: "https://u:secret@host.invalid".into(), clear_api_key: true, ..changed() },
+        ] {
+            assert!(upsert_profile_at(&path, input).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+        cfg.profiles[1].bot_keys.insert("bot".into(), "extra".into());
+        write_config(&path, &cfg).unwrap();
+        assert!(upsert_profile_at(&path, UpsertProfileInput { clear_api_key: true, ..changed() }).is_err());
+        cfg.profiles[1].bot_keys.clear();
+        write_config(&path, &cfg).unwrap();
+        let saved = upsert_profile_at(&path, UpsertProfileInput { api_key: Some("new".into()), ..changed() }).unwrap();
+        assert_eq!(saved.profiles[1].api_key, "new");
+        assert_eq!(saved.profiles[1].ssh_tunnel, None);
+    }
+
+    #[test]
+    fn isolated_create_clear_delete_and_validation() {
+        let dir = TempDir::new("crud");
+        let path = dir.config_path();
+        assert!(!load_config_at(&path).unwrap().profiles[0].to_public().has_api_key);
+        let new_node = || UpsertProfileInput { is_new: true, api_key: Some("test".into()),
+            ssh_tunnel: Some("ssh -N example.invalid".into()), ..edit_input() };
+        for id in ["", "../invalid", "a b", &"x".repeat(49)] {
+            assert!(upsert_profile_at(&path, UpsertProfileInput { id: id.into(), ..new_node() }).is_err());
+        }
+        assert!(upsert_profile_at(&path, UpsertProfileInput { transport:Some("bad".into()), ..new_node() }).is_err());
+        assert!(upsert_profile_at(&path, edit_input()).is_err());
+        assert_eq!(upsert_profile_at(&path, new_node()).unwrap().profiles.len(), 2);
+        assert!(upsert_profile_at(&path, new_node()).is_err());
+        let cleared = upsert_profile_at(&path, UpsertProfileInput {
+            transport: None, clear_api_key: true, clear_ssh_tunnel: true, ..edit_input()
+        }).unwrap();
+        assert_eq!(cleared.profiles[1].api_key, "");
+        assert_eq!(cleared.profiles[1].ssh_tunnel, None);
+        assert_eq!(cleared.profiles[1].transport, None);
+        assert!(delete_profile_at(&path, "local").is_err());
+        assert!(delete_profile_at(&path, "missing").is_err());
+        assert_eq!(delete_profile_at(&path, "remote-dev").unwrap().profiles.len(), 1);
+        assert!(delete_profile_at(&path, "local").is_err());
+        #[cfg(unix)]
+        assert_eq!(mode_of(&path), 0o600);
     }
 }
