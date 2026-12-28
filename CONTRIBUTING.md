@@ -7,7 +7,7 @@ This document covers the development setup, the checks that CI runs, and the pul
 You need:
 
 - macOS with the Xcode Command Line Tools (`xcode-select --install`)
-- Node.js 22
+- Node.js 22.12+
 - A stable Rust toolchain; `rustup` is the simplest way to install one
 - A running Hermes API server, only for testing against a real agent
 
@@ -47,7 +47,7 @@ cargo test
 - `npm test` runs the frontend logic tests with the test runner built into Node.js. The project does not use a test framework.
 - `cargo test` covers the Rust modules against mock HTTP servers that the tests start locally. No Hermes installation is needed.
 - `npm run build` has to come before cargo: the Rust build embeds `dist/` at compile time and fails without it.
-- CI uses Node.js 22 and the stable Rust toolchain.
+- CI uses Node.js 22.12+ and the stable Rust toolchain.
 
 ## Conventions
 

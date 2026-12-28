@@ -211,7 +211,7 @@ Commands typed into the composer
 
 ## Build from source
 
-You need macOS with the Xcode Command Line Tools, Node.js 22, and a stable Rust toolchain.
+You need macOS with the Xcode Command Line Tools, Node.js 22.12+, and a stable Rust toolchain.
 
 ```sh
 git clone https://github.com/Arismemo/Dermes.git
