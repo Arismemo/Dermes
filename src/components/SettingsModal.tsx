@@ -80,6 +80,12 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
       onProfilesChanged(next, id);
       reset();
     } catch (err) {
+      // 节点可能已经存好，只是钥匙串没清理干净：以磁盘上的配置为准刷新列表，错误照样显示
+      const next = await invoke<BootstrapState>("get_bootstrap_state").catch(() => null);
+      if (next && JSON.stringify(next.profiles) !== JSON.stringify(profiles)) {
+        onProfilesChanged(next, id);
+        reset();
+      }
       setError(String(err));
     } finally {
       setSaving(false);

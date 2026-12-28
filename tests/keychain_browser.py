@@ -32,6 +32,7 @@ window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
     if (i.credentialStore==="keychain") target.keychain=state("ready");
     else if (i.credentialStore==="file") delete target.keychain;
     else if (target.keychain) target.keychain=state("ready");
+    if (window.leftover) throw window.leftover;
     return boot();
   }
   return originalInvoke(cmd,args);
@@ -127,7 +128,7 @@ def choice(page):
 def problems(page):
     dialog = open_nodes(page)
     edit(dialog, "denied")
-    expect(dialog.get_by_role("status")).to_have_count(1)
+    expect(dialog.locator("form").get_by_role("status")).to_have_count(1)
     page.evaluate("window.failure='读取 macOS 钥匙串失败：访问被拒绝或取消'")
     dialog.get_by_text("重新读取", exact=True).click()
     expect(dialog.get_by_role("alert")).to_contain_text("访问被拒绝或取消")
@@ -138,17 +139,29 @@ def problems(page):
     assert page.evaluate("edits.map(e=>[e.id,e.credentialStore,e.apiKey])") == [["denied", None, None]] * 2
 
     edit(dialog, "copied")
-    expect(dialog.get_by_role("status")).to_have_count(2)
+    expect(dialog.locator("form").get_by_role("status")).to_have_count(2)
     expect(dialog).to_contain_text("architect, coder")
     shot(page, "keychain-copied")
     dialog.locator("[name=apiKey]").fill("new-key")
     assert save(page, dialog)["apiKey"] == "new-key"
 
     edit(dialog, "typed")
-    expect(dialog.get_by_role("status")).to_contain_text("明文密钥")
+    expect(dialog.locator("form").get_by_role("status")).to_contain_text("明文密钥")
     # Nothing to warn about once the node is set to go back to the file.
     option(dialog, "file").click()
-    expect(dialog.get_by_role("status")).to_have_count(0)
+    expect(dialog.locator("form").get_by_role("status")).to_have_count(0)
+
+
+def saved_with_leftovers(page):
+    """The node is saved but the old Keychain entry stays: the list is current and the reason is shown."""
+    dialog = open_nodes(page)
+    edit(dialog, "ready")
+    option(dialog, "file").click()
+    page.evaluate("window.leftover='节点已保存，但钥匙串里的旧条目没有清理干净'")
+    save(page, dialog)
+    expect(dialog.get_by_role("alert")).to_contain_text("没有清理干净")
+    expect(row(dialog, "ready")).to_be_visible()
+    expect(row(dialog, "ready").locator("[data-keychain-badge]")).to_have_count(0)
 
 
 def languages(page):
@@ -176,7 +189,7 @@ if __name__ == "__main__":
         url = f"http://127.0.0.1:{server.server_port}/"
         Thread(target=server.serve_forever, daemon=True).start()
         failures = []
-        for case in (badges, choice, problems, languages):
+        for case in (badges, choice, problems, saved_with_leftovers, languages):
             page = browser.new_page(viewport={"width": 1200, "height": 900}, reduced_motion="reduce")
             page.set_default_timeout(5000)
             errors = []
