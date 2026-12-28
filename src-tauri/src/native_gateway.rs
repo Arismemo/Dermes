@@ -1124,7 +1124,7 @@ JSON"#
 
     fn description(profile: PathBuf) -> Value {
         json!({"instance_id":"inst","profile_id":profile,"authority_epoch":4,"capabilities":["client-identity-v1"],
-            "session_create":{"parameters":["client","source","request_id","title","cwd","follow_profile_config"],"sources":["tui"]}})
+            "session_create":{"parameters":["client","source","request_id","title","cwd","follow_profile_config","toolsets"],"sources":["tui"]}})
     }
 
     #[tokio::test]

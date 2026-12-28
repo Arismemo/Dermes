@@ -1,4 +1,7 @@
-import { useRef, type RefObject } from "react";
+import { sameThread, sameGroup } from "../lib/turnVariants";
+import { ARCHIVE_KEY, archiveKey, bookmark, type ThreadArchive } from "../lib/threadArchive";
+import { threadLabels } from "../lib/threadLabels";
+import { useEffect, useRef, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ProfilePublic, ChatThread } from "../types";
 import { prepareReadonlyContinuation } from "../lib/apiErrors";
@@ -20,6 +23,7 @@ import type { ThreadStorage } from "./useThreadStorage";
 export type ReadonlyCopy = ReturnType<typeof prepareReadonlyContinuation>;
 
 interface Args {
+  locale: keyof typeof threadLabels;
   stream: StreamState;
   storage: ThreadStorage;
   session: SessionDirectories;
@@ -41,7 +45,7 @@ interface Args {
 
 /** 对整段对话的操作：派生分支、只读会话迁移、从列表移除、导出 */
 export function useThreadActions({
-  stream, storage, session, sessionCompute, nav, navRef, navigate, draft, draftKey, roundtables, activeProfile,
+  locale, stream, storage, session, sessionCompute, nav, navRef, navigate, draft, draftKey, roundtables, activeProfile,
   missingSpace, confirmCopy, setConfirmCopy, viewKey, latestScope, showToast,
 }: Args) {
   const { streamingThreadIdRef } = stream;
@@ -53,6 +57,7 @@ export function useThreadActions({
   const { activeModelOverride } = sessionCompute;
   const activeWorkingDir = draft.workingDir;
   const exporting = useRef(false);
+  const labels = threadLabels[locale];
   const askToCopy = (source: ChatThread) => setConfirmCopy(prepareReadonlyContinuation(source, "th_" + crypto.randomUUID()));
   const canCopy = currentThread?.readOnly && !blockedByRecovery && !denied && !draft.hold && !readError && !reading && !currentThread.participantBotIds;
   const continueHere = () => {
@@ -71,23 +76,86 @@ export function useThreadActions({
     showToast("已创建本地会话。确认内容后再发送");
   };
 
-  const handleDeleteThread = (id: string) => {
-    if (id === streamingThreadIdRef.current) {
-      showToast("这一轮还在生成，先按 Esc 停止再删除");
-      return;
+  const { threadArchive, setThreadArchive, restoredRows, threads } = storage;
+  const { rows, preview } = session;
+  const { roundtableRef, sendPendingRef } = stream;
+  const saveArchive = (next: ThreadArchive) => {
+    try { localStorage.setItem(ARCHIVE_KEY, JSON.stringify([...next])); }
+    catch { showToast(threadLabels[locale].failed); return false; }
+    setThreadArchive(next);
+    return true;
+  };
+
+  // When a variant is created in the archive, or a local fork gains a server id,
+  // carry the device bookmark forward without modifying server metadata.
+  useEffect(() => {
+    if (!threadArchive.size) return;
+    let next: ThreadArchive | undefined;
+    for (const t of threads) {
+      if (t.isCanonicalBotChat || t.archived || threadArchive.has(archiveKey(t))) continue;
+      const local = archiveKey({ ...t, remoteSessionId: null });
+      if (!threadArchive.has(local) && !(t.branchGroupId && threads.some(s =>
+        sameGroup(t, s) && threadArchive.has(archiveKey(s))))) continue;
+      next ??= new Map(threadArchive);
+      next.delete(local);
+      next.set(archiveKey(t), bookmark(t));
     }
-    const thread = visibleThreads.find(t => t.id === id);
-    const sessionId = thread?.remoteSessionId && scopeKey(activeProfileId, thread.botId ?? "default", thread.remoteSessionId);
-    setThreads((prev) => prev.filter((t) => t.id !== id));
-    if (navRef.current.activeThreadId === id) {
-      navigate({ type: "ACTIVE_THREAD_DELETED", nextRoundtableId: roundtables.find(t => t.id !== id)?.id });
+    if (next) saveArchive(next);
+  }, [threadArchive, threads]);
+
+  const managedGroup = (thread: ChatThread) => {
+    if (thread.profileId !== navRef.current.activeProfileId ||
+        !rows.some(t => sameThread(t, thread) && archiveKey(t) === archiveKey(thread))) return;
+    const group = rows.filter(t => sameGroup(t, thread));
+    for (const member of group) {
+      const detail = preview && sameThread(preview, member) ? preview : member;
+      if (member.isCanonicalBotChat) return;
+      if (member.id === streamingThreadIdRef.current || member.id === roundtableRef.current?.threadId ||
+          sendPendingRef.current || (reading && member.id === navRef.current.activeThreadId) ||
+          detail.pausedUnknown || detail.recoveredApprovals?.length) {
+        showToast(threadLabels[locale].busy);
+        return;
+      }
     }
-    if (sessionId) {
-      if (remembered.current.get(scope)?.id === id) remembered.current.delete(scope);
-      // 服务端上的会话不删：别的平台可能还在用。只是从这里不再列出来
-      hideRemoteSession(sessionId);
-      showToast("已从列表移除，服务端上的会话原样保留");
+    return group;
+  };
+
+  const handleArchiveThread = (thread: ChatThread) => {
+    const group = managedGroup(thread);
+    if (!group || group.some(t => t.archived)) return false;
+    const restoring = threadArchive.has(archiveKey(thread));
+    const next = new Map(threadArchive);
+    for (const t of group) {
+      if (restoring) next.delete(archiveKey(t));
+      else next.set(archiveKey(t), bookmark(t));
     }
+    if (!saveArchive(next)) return false;
+    for (const t of group) {
+      if (restoring && t.remoteSessionId && !listing?.rows.some(r => r.id === t.remoteSessionId))
+        restoredRows.current.set(archiveKey(t), bookmark(t));
+      else restoredRows.current.delete(archiveKey(t));
+    }
+    return true;
+  };
+
+  const handleDeleteThread = (thread: ChatThread) => {
+    const group = managedGroup(thread);
+    if (!group) return;
+    const next = new Map(threadArchive);
+    for (const t of group) next.delete(archiveKey(t));
+    if (next.size !== threadArchive.size && !saveArchive(next)) return;
+    setThreads(prev => prev.filter(t => !group.some(g => sameThread(g, t) && archiveKey(g) === archiveKey(t))));
+    if (group.some(t => navRef.current.activeThreadId === t.id)) {
+      navigate({ type: "ACTIVE_THREAD_DELETED", nextRoundtableId: roundtables.find(t =>
+        !sameGroup(thread, t) && !threadArchive.has(archiveKey(t)))?.id });
+    }
+    for (const t of group) {
+      restoredRows.current.delete(archiveKey(t));
+      if (!t.remoteSessionId) continue;
+      if (remembered.current.get(scope)?.remoteSessionId === t.remoteSessionId) remembered.current.delete(scope);
+      hideRemoteSession(scopeKey(activeProfileId, t.botId ?? "default", t.remoteSessionId));
+    }
+    if (group.some(t => t.remoteSessionId)) showToast(threadLabels[locale].removed);
   };
 
   const handleForkFromHere = async (messageId: string) => {
@@ -165,13 +233,16 @@ export function useThreadActions({
         title: archiveTitle(currentThread.title),
         content: serializeThreadToMarkdown(currentThread, new Date(), activeProfile?.name),
       });
-      if (origin === selection.current && latestScope.current === viewKey) showToast("已导出到下载目录", path);
-    } catch {
-      if (origin === selection.current && latestScope.current === viewKey) showToast("导出失败，请检查下载目录权限和可用空间");
+      if (origin === selection.current && latestScope.current === viewKey) showToast(labels.exported, path);
+    } catch (error) {
+      if (origin === selection.current && latestScope.current === viewKey) {
+        showToast(errorText(error) === "archive_redaction_unavailable"
+          ? labels.redactionFailed : labels.writeFailed);
+      }
     } finally { exporting.current = false; }
   };
 
   return {
-    canCopy, askToCopy, continueHere, handleDeleteThread, handleForkFromHere, handleForkCurrentThread, exportChat,
+    canCopy, askToCopy, continueHere, handleArchiveThread, handleDeleteThread, handleForkFromHere, handleForkCurrentThread, exportChat,
   };
 }

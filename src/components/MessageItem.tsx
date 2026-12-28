@@ -1,3 +1,5 @@
+import { TurnVariants, type VariantActions } from "./TurnVariants";
+import { useI18n } from "../lib/i18n";
 import type { ChildScope } from "../lib/subagents";
 import { fileTurn } from "../lib/rollback";
 import { validAnchor } from "../lib/additions";
@@ -24,6 +26,8 @@ interface MessageItemProps {
   autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   message: ChatMessage;
+  variants?: VariantActions;
+  index?: number;
   onDecideApproval?: (
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
@@ -36,7 +40,8 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+    const { t } = useI18n();
     const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
 
@@ -48,7 +53,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
     if (message.role === "user") {
       return (
-        <div className="flex flex-col items-end py-2.5 gap-1.5">
+        <div className="group flex flex-col items-end py-2.5 gap-1.5">
           {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">追加指令</span>}
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
@@ -80,11 +85,18 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               {message.contextRefs.map(label => <span key={label} className="rounded-md bg-zinc-500/10 px-2 py-0.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 break-all">@{label}</span>)}
             </div>
           )}
+          {message.pastedSnippets?.map(s => <details data-pasted key={s.id} className="max-w-[80%] px-3 py-2 text-xs bg-zinc-500/10 rounded-xl">
+            <summary className="cursor-pointer flex gap-2"><b>PASTED</b><span className="truncate">{s.preview}</span>
+              <span className="shrink-0">{t("paste.lines", { n: s.lineCount })}</span></summary>
+            <pre className="whitespace-pre-wrap break-all selectable-text mt-2">{s.content}</pre>
+            {s.truncated && <p>{t("paste.short")}</p>}
+          </details>)}
           {message.content && (
-            <div className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 chat-prose-scale whitespace-pre-wrap break-words selectable-text">
+            <div data-user-bubble className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 chat-prose-scale whitespace-pre-wrap break-words selectable-text">
               {message.content}
             </div>
           )}
+          {variants && index != null && <TurnVariants actions={variants} index={index}/>}
         </div>
       );
     }
@@ -116,7 +128,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
       Boolean(message.toolCalls && message.toolCalls.length > 0);
 
     return (
-      <div className="group py-3">
+      <div className={message.status === "streaming" ? "group py-3 min-h-[32vh]" : "group py-3"}>
         {/* 圆桌讨论里的一条发言：先写明是哪位专家说的 */}
         {message.role === "assistant" && message.authorBotName && (
           <div className="flex items-center gap-1.5 mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 select-none">
@@ -136,6 +148,8 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           onOpenContext={onOpenContext}
           childScope={childScope}
           subagents={childScope === null ? undefined : message.subagents}
+          thinkingStartedAtMs={message.thinkingStartedAtMs}
+          thinkingDurationMs={message.thinkingDurationMs}
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}
           steeredNotes={notes.filter(n => n.status === "accepted").map(n => n.text)}
@@ -174,7 +188,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         )}
         {message.status === "streaming" && !message.activities?.length && !message.content && (
           <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300">
-            {message.queued ? "已排队，等待运行" : message.runId || message.responseId ? "正在生成…" : "正在发送…"}
+            {message.queued ? t("message.queued") : message.runId || message.responseId ? t("message.generating") : t("message.sending")}
           </p>
         )}
         {summary.length > 0 && <section className="my-3 border-t border-black/10 dark:border-white/10 pt-2">
@@ -217,12 +231,12 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               {copied ? (
                 <>
                   <Check className="w-3 h-3 text-emerald-500" />
-                  <span>已复制</span>
+                  <span>{t("message.copied")}</span>
                 </>
               ) : (
                 <>
                   <Copy className="w-3 h-3" />
-                  <span>复制</span>
+                  <span>{t("message.copy")}</span>
                 </>
               )}
             </button>}
@@ -235,18 +249,18 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
                 className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
               >
                 <GitBranch className="w-3 h-3" />
-                <span>分支</span>
+                <span>{t("message.branch")}</span>
               </button>
             )}
             {message.content && message.status === "done" && onLearnFromMessage && (
               <button type="button" onClick={onLearnFromMessage} title="填入 /learn 草稿"
                 className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">
-                <Sparkles size={12}/>沉淀为技能
+                <Sparkles size={12}/>{t("message.learn")}
               </button>
             )}
             {rollback && <button type="button" onClick={onRollback} title="查看工作区检查点，不限定为本轮"
               className="text-[11px] text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200">
-              ↺ 回滚变更
+              {t("message.rollback")}
             </button>}
           </div>
         )}

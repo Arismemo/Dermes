@@ -49,6 +49,7 @@ fn payload(prompt: &str, previous: Option<&str>) -> SendMessagePayload {
         model_override: None,
         provider_override: None,
         pin_session_model: false,
+        no_tools: false,
         reasoning_effort: None,
         skill_hint: None,
         session_id: None,

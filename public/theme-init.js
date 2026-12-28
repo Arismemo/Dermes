@@ -8,6 +8,8 @@
     var dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     var root = document.documentElement;
     root.dataset.theme = theme;
+    root.dataset.surface = prefs.surfaceStyle === "warm" ? "warm" : "neutral";
+    root.dataset.typography = prefs.typographyMode === "editorial" ? "editorial" : "sans";
     root.classList.toggle("dark", dark);
     root.style.colorScheme = dark ? "dark" : "light";
     if (prefs.fontScale === "compact" || prefs.fontScale === "comfortable") {

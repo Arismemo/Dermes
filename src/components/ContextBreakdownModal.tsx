@@ -6,7 +6,7 @@ import type { ChatMessage } from "../types";
 import type { Target } from "../lib/rollback";
 import { estimate, type Breakdown } from "../lib/context";
 
-const labels = ["系统与人设", "持久记忆", "技能索引", "对话历史", "工具"];
+const labels = ["context.system", "context.memory", "context.skills", "context.history", "context.tools"] as const;
 const colors = ["bg-indigo-500", "bg-rose-400", "bg-amber-400", "bg-teal-500", "bg-sky-500"];
 const fmt = (n: number) => n.toLocaleString("zh-CN");
 
@@ -49,7 +49,7 @@ export function ContextBreakdownModal({target, messages, onCompact, onClose}: Pr
       setNotice(await onCompact());
       refresh(v => v + 1);
     } catch {
-      setNotice("未确认压缩完成，请核对原会话。未自动重试。");
+      setNotice(t("context.failed"));
     } finally { setBusy(false); }
   };
   return <dialog ref={dialog} aria-label={t("context.title")} onCancel={onClose}
@@ -60,10 +60,10 @@ export function ContextBreakdownModal({target, messages, onCompact, onClose}: Pr
         <h2 className="text-sm font-semibold">{t("context.title")}</h2>
         <button aria-label={t("close")} onClick={onClose}><X size={16}/></button>
       </header>
-      {loading ? <p>正在读取网关数据…</p> : <>
-        <p>{view.local ? "本地估算" : view.slash ? "网关 /context · 分类估算" : "网关 · 分类估算"}
+      {loading ? <p>{t("context.loading")}</p> : <>
+        <p>{view.local ? t("context.local") : view.slash ? t("context.slash") : t("context.gateway")}
           {total > 0 && " · " + fmt(total) + " Tokens"}</p>
-        {view.used != null && <p>{view.local ? "最近一轮输入" : view.measured ? "服务商用量" : "网关估计占用"} · {fmt(view.used)}
+        {view.used != null && <p>{view.local ? t("context.lastInput") : view.measured ? t("context.measured") : t("context.estimated")} · {fmt(view.used)}
           {view.limit ? " / " + fmt(view.limit) : ""} Tokens</p>}
         {total > 0 ? <>
           <div className="flex rounded-full h-2.5 overflow-hidden" data-context-bar>
@@ -73,22 +73,22 @@ export function ContextBreakdownModal({target, messages, onCompact, onClose}: Pr
             {labels.map((name,i) => {
               const n = view.counts[i];
               return <li key={name} className="flex gap-2 items-center">
-                <span className={"w-2 h-2 rounded-full " + colors[i]}/><span className="flex-1">{name}</span>
-                {n == null ? "未知" : fmt(n)}
+                <span className={"w-2 h-2 rounded-full " + colors[i]}/><span className="flex-1">{t(name)}</span>
+                {n == null ? t("context.unknown") : fmt(n)}
                 <span className="text-right text-zinc-500 dark:text-zinc-400 w-14">{n == null ? "—" : (n / total * 100).toFixed(1) + "%"}</span>
               </li>;
             })}
           </ul>
-        </> : <p>暂无可用的分类数据</p>}
+        </> : <p>{t("context.empty")}</p>}
         <p className="text-zinc-500 dark:text-zinc-400 leading-relaxed">
-          {view.local ? (target ? "网关未提供可用分类。" : "") + "按可见消息和工具文本每 4 个字符约 1 Token 估算，最近一轮输入单独列出。"
-            : "工具含工具定义、MCP 与委派定义，工具结果计入对话历史。占比按分类合计计算，可能与实际占用不同。"}
+          {view.local ? (target ? t("context.missing") : "") + t("context.estimate")
+            : t("context.note")}
         </p>
       </>}
       {notice && <p role="status">{notice}</p>}
       {target && <button disabled={busy || !onCompact || !!loading} onClick={compact}
         className="w-full rounded-lg bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 py-2 disabled:opacity-40">
-        {busy ? "正在压缩…" : "立即压缩会话上下文 (/compact)"}
+        {busy ? t("context.busy") : t("context.compact")}
       </button>}
     </div>
   </dialog>;

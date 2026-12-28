@@ -31,6 +31,7 @@ export interface TurnRequest {
   workingDir: string | null;
   modelOverride: ModelOption | null;
   pinSessionModel?: boolean;
+  noTools?: boolean;
   reasoningEffort?: string | null;
   skillHint: string | null;
   /** 发给哪位专家分身，null 就是 default */
@@ -152,6 +153,8 @@ export function useStreamController({
             ? {
                 ...message,
                 status: "cancelled" as const,
+                thinkingDurationMs: message.thinkingDurationMs ?? (message.thinkingStartedAtMs
+                  ? Math.max(0, Date.now() - message.thinkingStartedAtMs) : undefined),
                 activities: undefined,
                 toolCalls: (message.toolCalls || []).map((call) =>
                   call.status === "running"
@@ -293,6 +296,15 @@ export function useStreamController({
             }
       );
 
+    let thinkingStartedAtMs: number | undefined;
+    let thinkingDurationMs: number | undefined;
+    const freezeThinking = () => {
+      if (thinkingStartedAtMs === undefined || thinkingDurationMs !== undefined) return;
+      const elapsed = Math.max(0, Date.now() - thinkingStartedAtMs);
+      thinkingDurationMs = elapsed;
+      setThreads(prev => patchMessage(prev, m => ({ ...m, thinkingDurationMs: elapsed })));
+    };
+
     const flushPendingDeltas = () => {
       if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
@@ -306,6 +318,7 @@ export function useStreamController({
           ...message,
           queued: false,
           content: message.content + textChunk,
+          thinkingStartedAtMs,
           reasoning: (message.reasoning || "") + reasoningChunk,
         }))
       );
@@ -333,6 +346,7 @@ export function useStreamController({
     const finish = () => {
       if (settled) return false;
       settled = true;
+      freezeThinking();
       flushPendingDeltas();
       if (!options.speaker) releaseStream();
       return true;
@@ -449,17 +463,20 @@ export function useStreamController({
           break;
         }
         case "text_delta": {
+          freezeThinking();
           text += ev.delta;
           pendingTextRef.current += ev.delta;
           scheduleFlush();
           break;
         }
         case "reasoning_delta": {
+          thinkingStartedAtMs ??= Date.now();
           pendingReasoningRef.current += ev.delta;
           scheduleFlush();
           break;
         }
         case "tool_call_started": {
+          freezeThinking();
           if (ev.name === "skill_manage") mayChangeSkills = true;
           flushPendingDeltas();
           setThreads((prev) =>
@@ -613,6 +630,7 @@ export function useStreamController({
           sessionKey: request.sessionKey,
           previousResponseId: request.previousResponseId,
           sessionId: request.sessionId,
+          noTools: request.noTools,
           conversationHistory: request.conversationHistory,
           workingDir: request.workingDir,
           modelOverride: request.modelOverride?.id ?? null,

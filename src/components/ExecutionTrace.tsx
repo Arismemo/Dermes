@@ -14,6 +14,8 @@ interface ExecutionTraceProps {
   childScope?: ChildScope | null;
   subagents?: SubagentItem[];
   reasoning?: string;
+  thinkingStartedAtMs?: number;
+  thinkingDurationMs?: number;
   toolCalls?: ToolCallItem[];
   steeredNotes?: string[];
   usage?: TokenUsage;
@@ -112,6 +114,7 @@ function summarizeArgs(rawArgs: string): string {
 }
 
 export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
+  thinkingStartedAtMs, thinkingDurationMs,
   defaultExpanded = false, onOpenContext, subagents, childScope, reasoning,
   toolCalls,
   steeredNotes,
@@ -122,6 +125,21 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
 }) => {
   const { t } = useI18n();
   const [listOpen, setListOpen] = useState(defaultExpanded);
+  const [closing, setClosing] = useState(false);
+  const thinking = isStreaming && thinkingStartedAtMs != null && thinkingDurationMs == null;
+  const [now, setNow] = useState(Date.now);
+  React.useEffect(() => {
+    if (!thinking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [thinking, thinkingStartedAtMs]);
+  React.useEffect(() => {
+    if (!closing) return;
+    // transitionend is not emitted when the window is hidden or the transition is interrupted.
+    const timer = setTimeout(() => setClosing(false), 210);
+    return () => clearTimeout(timer);
+  }, [closing]);
   const [expandedToolIds, setExpandedToolIds] = useState<
     Record<string, boolean>
   >({});
@@ -151,7 +169,7 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
 
   let summaryLabel = "";
   if (subagents?.length) {
-    summaryLabel = collaboration(subagents, isStreaming);
+    summaryLabel = collaboration(subagents, isStreaming, t);
   } else if (runningTool) {
     const argPreview = summarizeArgs(runningTool.arguments);
     if (runningTool.name === "delegate_task" && childScope === null) {
@@ -180,7 +198,13 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     summaryLabel = t("trace.history");
   }
 
-  if (steers.length) summaryLabel += ` · ${steers.length} 条插话`;
+  if (thinking || thinkingDurationMs != null) {
+    const seconds = Math.max(0, Math.floor((thinkingDurationMs ?? now - thinkingStartedAtMs!) / 1000));
+    const clock = t(thinking ? "trace.thinkingLive" : "trace.thought", { n: seconds });
+    summaryLabel = clock + (subagents?.length || runningTool ? " · " + summaryLabel
+      : tools.length ? " · " + t("trace.actions", { count: tools.length }) : "");
+  }
+  if (steers.length) summaryLabel += " · " + t(steers.length === 1 ? "trace.steer" : "trace.steers", { count: steers.length });
 
   const isActivelyWorking =
     (isStreaming && subagents?.some(s => s.status === "running")) || Boolean(runningTool) || (isStreaming && hasReasoning && tools.length === 0);
@@ -190,10 +214,13 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
       <button
         type="button"
         aria-expanded={listOpen}
-        onClick={() => setListOpen((v) => !v)}
+        onClick={() => {
+          setClosing(listOpen && !window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+          setListOpen(!listOpen);
+        }}
         className="inline-flex items-center gap-1.5 py-0.5 text-xs text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300 transition-colors max-w-full"
       >
-        {isActivelyWorking ? (
+        {thinking ? <span className="editor-dot"/> : isActivelyWorking && thinkingDurationMs == null ? (
           <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
         ) : (
           <ChevronRight
@@ -205,9 +232,14 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
         <span className="truncate font-mono text-[11.5px]">{summaryLabel}</span>
       </button>
 
-      {listOpen && (
+      <div className="trace-collapse-grid" data-expanded={listOpen}
+        onTransitionEnd={e => {
+          if (e.target === e.currentTarget && e.propertyName === "grid-template-rows" && !listOpen) setClosing(false);
+        }}>
+        <div className="trace-collapse-inner" inert={!listOpen}>
+      {(listOpen || closing) && (
         <div className="mt-1.5 ml-1.5 pl-3 border-l border-black/[0.08] dark:border-white/[0.1] space-y-1.5">
-          {!!subagents?.length && <SubagentTree rows={subagents} scope={childScope ?? undefined} streaming={isStreaming} />}
+          {!!subagents?.length && <SubagentTree key={String(listOpen)} rows={subagents} scope={listOpen ? childScope ?? undefined : undefined} streaming={isStreaming} />}
           {hasReasoning && (
             <div className="text-xs leading-relaxed text-zinc-500 dark:text-zinc-400 whitespace-pre-wrap selectable-text py-0.5">
               {reasoning}
@@ -288,6 +320,8 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
           )}
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 };

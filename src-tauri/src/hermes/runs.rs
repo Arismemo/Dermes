@@ -184,7 +184,7 @@ pub(super) async fn settle_interrupted_run(
             // 服务端记了原因就照它报，没记才按断流报
             let message = stated_error_of(status)
                 .unwrap_or_else(|| RUN_STREAM_ENDED_EARLY.to_string());
-            return Err(ApiFailure::stream(status, message).report(emit));
+            return Err(ApiFailure::stream(status, message).redacted(profile).report(emit));
         }
         // 仅在 GET 证实已完成时按原始 UTF-8 前缀补尾。失败、取消和部分结果均不能补发。
         if kind == "completed" && !incomplete && status["completed"] != false

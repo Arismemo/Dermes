@@ -16,7 +16,7 @@ test("only typed UI fields survive storage, including strict boolean defaults", 
   assert.equal(sanitizePreferences({theme:"dark"}).notifications, "all");
   let data;
   saveUiPreferences(sample, { setItem(key, value) { assert.equal(key, UI_PREFS_STORAGE_KEY); data = value; } });
-  assert.deepEqual(loadUiPreferences({ getItem: () => data }), sample);
+  assert.deepEqual(loadUiPreferences({ getItem: () => data }), { ...sample, surfaceStyle:"neutral", typographyMode:"sans" });
   for (const getItem of [() => "{", () => null, () => { throw Error("denied"); }]) {
     assert.deepEqual(loadUiPreferences({getItem}), DEFAULT_UI_PREFERENCES);
   }
@@ -54,4 +54,15 @@ test("manual theme wins, and local commands consume only the documented forms", 
   for (const cmd of ["/theme invalid","/theme light dark","/settings path","/prefs/dev"]) {
     assert.equal(parseSlashCommand(cmd), null);
   }
+});
+
+test("English effort labels leave model identifiers and unknown levels intact", async () => {
+  const { formatEffortLabel } = await import("./computeLens.ts");
+  const en = (key, vars) => translate("en", key, vars);
+  assert.equal(formatEffortLabel(null, en), "Default");
+  assert.equal(formatEffortLabel("high", en), "High");
+  assert.equal(formatEffortLabel("provider-level", en), "provider-level");
+  assert.equal(formatEffortLabel("high"), "高");
+  assert.equal(translate("ja", "approval.once"), "允许一次");
+  assert.equal(translate("en", "skills.count", { enabled: 3, total: 5 }), "Enabled 3 / 5");
 });

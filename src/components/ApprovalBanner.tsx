@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import React, { useEffect, useState } from "react";
 import { ShieldAlert, Check, X, ChevronRight } from "lucide-react";
 import { PendingApproval } from "../types";
@@ -14,6 +15,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
   approval,
   onDecide,
 }) => {
+  const { t } = useI18n();
   const [showDetail, setShowDetail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -41,7 +43,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
           <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="min-w-0">
             <div className="font-medium text-zinc-900 dark:text-zinc-100">
-              Hermes 请求执行受保护操作（{approval.toolName}）
+              {t("approval.request", { tool: approval.toolName })}
             </div>
             {approval.commandPreview && (
               <div className="mt-0.5 font-mono text-[11.5px] text-zinc-600 dark:text-zinc-300 break-all selectable-text">
@@ -57,7 +59,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
             onClick={() => setShowDetail((v) => !v)}
             className="text-[11px] text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 flex items-center gap-0.5 shrink-0"
           >
-            <span>详情</span>
+            <span>{t("approval.details")}</span>
             <ChevronRight
               className={`w-3 h-3 transition-transform ${
                 showDetail ? "rotate-90" : ""
@@ -81,7 +83,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium hover:opacity-90 disabled:opacity-40 transition-opacity"
         >
           <Check className="w-3 h-3" />
-          <span>允许一次</span>
+          <span>{t("approval.once")}</span>
         </button>}
         {allowed("session") && <button
           type="button"
@@ -89,16 +91,16 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
           onClick={() => choose("session")}
           className="px-2.5 py-1 rounded-lg bg-black/[0.06] dark:bg-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-black/[0.1] dark:hover:bg-white/[0.16] disabled:opacity-40 transition-colors"
         >
-          本会话允许
+          {t("approval.session")}
         </button>}
         {allowed("always") && <button
           type="button"
           disabled={submitting}
           onClick={() => choose("always")}
-          title="写进审批策略，以后同类操作不再询问"
+          title={t("approval.policy")}
           className="px-2.5 py-1 rounded-lg text-zinc-500 dark:text-zinc-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.08] disabled:opacity-40 transition-colors"
         >
-          始终允许
+          {t("approval.always")}
         </button>}
         {allowed("deny") && <button
           type="button"
@@ -107,7 +109,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 transition-colors"
         >
           <X className="w-3 h-3" />
-          <span>拒绝</span>
+          <span>{t("approval.deny")}</span>
         </button>}
       </div>
     </div>

@@ -1,3 +1,5 @@
+import { useI18n } from "../lib/i18n";
+import { nextDetachedOnUserScroll, shouldDisengageOnWheel } from "../lib/streamScroll";
 import type { ChildScope } from "../lib/subagents";
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
@@ -13,6 +15,7 @@ interface MessageListProps {
   autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   messages: ChatMessage[];
+  variants?: import("./TurnVariants").VariantActions;
   onDecideApproval: (
     approval: PendingApproval,
     choice: "once" | "session" | "always" | "deny"
@@ -26,7 +29,7 @@ interface MessageListProps {
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
-  messages, autoExpandTrace, scrollRef, artifactScope,
+  messages, variants, autoExpandTrace, scrollRef, artifactScope,
   onDecideApproval,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
@@ -35,17 +38,14 @@ export const MessageList: React.FC<MessageListProps> = ({
   const containerRef = scrollRef ?? ownRef;
   const [userScrolledUp, setUserScrolledUp] = useState(false);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
-    const el = containerRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-    setUserScrolledUp(false);
-  }, []);
-
-  // 保留第一条可见消息与视口顶部之间的距离，底部阅读时继续跟底。
+  const { t } = useI18n();
+  const detached = useRef(false);
+  const [unread, setUnread] = useState(false);
+  const previous = useRef({ top: 0, height: 0 });
   const anchor = useRef<{ row: Element; offset: number } | null>(null);
   const remember = (el: HTMLDivElement) => {
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 90) {
+    previous.current = { top: el.scrollTop, height: el.scrollHeight };
+    if (!detached.current) {
       anchor.current = null;
       return;
     }
@@ -60,54 +60,57 @@ export const MessageList: React.FC<MessageListProps> = ({
     }
     anchor.current = { row: rows[lo], offset: rows[lo].getBoundingClientRect().top - top };
   };
+  const lock = (el: HTMLDivElement, value: boolean) => {
+    detached.current = value;
+    setUserScrolledUp(value);
+    if (!value) setUnread(false);
+    remember(el);
+  };
+
+  const handleScroll = () => {
+    const el = containerRef.current!;
+    lock(el, nextDetachedOnUserScroll({
+      currentlyDetached: detached.current, prevScrollTop: previous.current.top,
+      prevScrollHeight: previous.current.height, current: el,
+    }));
+  };
+
   const keepPosition = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
+    // A scrollbar drag may precede delivery of the scroll event by one frame.
+    if (el.scrollTop < previous.current.top - 4 && el.scrollHeight >= previous.current.height - 2) {
+      lock(el, true);
+      return;
+    }
     const saved = anchor.current;
-    if (saved?.row.isConnected) {
+    if (!detached.current) el.scrollTop = el.scrollHeight;
+    else if (saved?.row.isConnected) {
       el.scrollTop += saved.row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
-    } else el.scrollTop = el.scrollHeight;
-  }, []);
-  React.useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    let width = el.clientWidth;
-    const observer = new ResizeObserver(() => {
-      if (width === el.clientWidth) return;
-      width = el.clientWidth;
-      keepPosition();
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
-  const handleScroll = () => {
-    const el = containerRef.current;
-    if (!el) return;
+    }
     remember(el);
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setUserScrolledUp(distanceFromBottom > 90);
-  };
+  }, []);
 
   const lastMsg = messages[messages.length - 1];
-  const sent = lastMsg?.status === "streaming" ? lastMsg.id + ":" + (lastMsg.additions?.length ?? 0) : null;
+  const sent = lastMsg?.status === "streaming" && messages[messages.length - 2]?.role === "user"
+    ? lastMsg.id : null;
   React.useLayoutEffect(() => {
-    if (sent) scrollToBottom();
-  }, [sent, scrollToBottom]);
+    const el = containerRef.current;
+    if (!el) return;
+    if (sent) lock(el, false);
+    keepPosition();
+  }, [sent]);
+  React.useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(keepPosition);
+    observer.observe(el);
+    observer.observe(el.firstElementChild!);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
-    if (!userScrolledUp) {
-      scrollToBottom("auto");
-    }
-  }, [
-    messages.length,
-    lastMsg?.content,
-    lastMsg?.additions,
-    lastMsg?.status,
-    lastMsg?.toolCalls?.length,
-    lastMsg?.pendingApproval?.approvalId,
-    userScrolledUp,
-    scrollToBottom,
-  ]);
+    if (detached.current && sent) setUnread(true);
+  }, [sent, lastMsg?.content, lastMsg?.reasoning, lastMsg?.toolCalls, lastMsg?.additions]);
 
   // These local annotations are never ChatMessages, including when forking or seeding.
   let cursor = 0;
@@ -126,15 +129,21 @@ export const MessageList: React.FC<MessageListProps> = ({
     <div className="relative flex-1 min-h-0">
       <div
         ref={containerRef}
+        data-message-list
+        onWheel={e => {
+          if (shouldDisengageOnWheel(e.deltaY)) lock(e.currentTarget, true);
+          else if (e.deltaY > 0 && e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight <= 24)
+            lock(e.currentTarget, false);
+        }}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto px-6 py-3"
+        className="h-full overflow-y-auto px-6 py-3 [overflow-anchor:none]"
       >
         <div className="max-w-2xl mx-auto pb-4">
-          {messages.flatMap((msg) => [
+          {messages.flatMap((msg, index) => [
             ...notesUntil(msg.createdAt),
             <MessageItem autoExpandTrace={autoExpandTrace}
               key={msg.id}
-              message={msg}
+              message={msg} index={index} variants={msg.role === "user" ? variants : undefined}
               artifactScope={artifactScope}
               onResize={keepPosition}
               childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
@@ -153,11 +162,17 @@ export const MessageList: React.FC<MessageListProps> = ({
       {userScrolledUp && (
         <button
           type="button"
-          onClick={() => scrollToBottom("smooth")}
+          data-scroll-end
+          onClick={() => {
+            const el = containerRef.current!;
+            el.scrollTop = el.scrollHeight;
+            lock(el, false);
+          }}
           className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-white/95 dark:bg-zinc-800/95 border border-black/[0.08] dark:border-white/[0.1] shadow-md text-xs text-zinc-600 dark:text-zinc-200 flex items-center gap-1 hover:scale-105 transition-transform"
         >
           <ArrowDown className="w-3.5 h-3.5" />
-          <span>回到底部</span>
+          <span>{t("scroll.end")}</span>
+          {unread && <span className="editor-dot" aria-label={t("scroll.new")}/>}
         </button>
       )}
     </div>

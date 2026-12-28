@@ -210,11 +210,13 @@ function escapeName(name: string): string {
 
 /** 文本附件的内容跟在正文后面，每份文件包一层带文件名的标签 */
 export function buildPrompt(text: string, attachments: ComposerAttachment[]): string {
-  const files = attachments.filter((item) => item.kind === "text");
+  const files = attachments.filter((item) => item.kind !== "image");
+  let pasted = 0;
   if (files.length === 0) return text;
   const blocks = files.map(
-    (file) =>
-      `<attached_file name="${escapeName(file.name)}">\n${file.textContent ?? ""}\n</attached_file>`
+    (file) => file.kind === "pasted"
+      ? `<pasted_text index="${++pasted}" lines="${file.lineCount}">\n${file.textContent}\n</pasted_text>`
+      : `<attached_file name="${escapeName(file.name)}">\n${file.textContent ?? ""}\n</attached_file>`
   );
   return [text.trim(), ...blocks].join("\n\n");
 }

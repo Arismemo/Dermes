@@ -42,6 +42,8 @@ SUITES = [
     "native_experience_browser.py",
     "keychain_browser.py",
     "updates_browser.py",
+    "editorial_craft_browser.py",
+    "showcase_browser.py",
 ]
 
 

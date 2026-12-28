@@ -1,3 +1,4 @@
+import { useI18n } from "../../lib/i18n";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
@@ -27,15 +28,6 @@ const action =
   "rounded-lg px-2.5 py-1.5 bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 disabled:opacity-40";
 const subtle = "rounded-lg px-2 py-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-500/10 disabled:opacity-40";
 const line = "flex items-center gap-2 border-b border-zinc-500/15 px-4 py-2";
-const labels = {
-  custom: "自建",
-  hub: "Hub",
-  bundled: "内置",
-  external: "外部",
-  remote: "远端",
-  unknown: "来源未确认",
-};
-
 async function fetchWorkspace(scope: SkillScope) {
   const result = await invoke<SkillsWorkspaceState>("fetch_skills_workspace", { scope });
   if (result.botId !== scope.botId) throw Error("技能目录与分身不匹配");
@@ -96,6 +88,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
   const matches = useMemo(() => filterManagedSkills(skills, query, filter), [skills, query, filter]);
   const request = useRef(0);
   const targetInfo = normalizeSkillInstallTarget(target);
+  const { t } = useI18n();
   const writing = !!busy && busy !== "读取";
   const back = () => {
     if (edit) setEdit(undefined);
@@ -189,7 +182,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
         <div className={line}>
           <Sparkles size={16} className="text-zinc-400" />
           <h2 className="text-sm font-medium flex-1 truncate">
-            {edit ? (edit.path ? "编辑技能" : "新建技能") : "Hermes 技能库 (Skills)"}
+            {edit ? (edit.path ? "编辑技能" : "新建技能") : t("skills.title")}
           </h2>
           <span className="text-zinc-500 truncate max-w-32">
             @{scope.botId}
@@ -208,16 +201,16 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                 >
                   <Plus size={13} />
                   {workspace?.canCliInstall
-                    ? "安装 / 提炼"
+                    ? t("skills.install")
                     : workspace?.canEditFiles
-                      ? "新建 / 提炼"
-                      : "AI 提炼技能"}
+                      ? t("skills.new")
+                      : t("skills.learn")}
                 </button>
               )}
               <button
                 className={subtle}
                 disabled={!!busy}
-                title="重新扫描技能目录"
+                title={t("skills.refresh")}
                 onClick={() => {
                   setDeleting("");
                   void load();
@@ -233,7 +226,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
           <>
             {workspace?.canEditFiles && (
               <div className={line + " justify-between text-[11px] text-zinc-500"}>
-                <span>保留已有和必需技能，仅影响后续内置同步</span>
+                <span>{t("skills.note")}</span>
                 <button
                   disabled={!!busy}
                   className={subtle}
@@ -246,7 +239,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                     )
                   }
                 >
-                  {workspace.bundledOptedOut ? "● 拒收新内置 · 恢复同步" : "○ 同步内置 · 拒收新内置"}
+                  {workspace.bundledOptedOut ? t("skills.optIn") : t("skills.optOut")}
                 </button>
               </div>
             )}
@@ -425,7 +418,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
               <Search size={14} />
               <input
                 className="min-w-0 flex-1 outline-none"
-                placeholder="搜索名称、分类、描述或标签"
+                placeholder={t("skills.search")}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -433,14 +426,14 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                 }}
               />
               <span className="text-zinc-500">
-                启用 {skills.filter((s) => s.enabled).length} / {skills.length}
+                {t("skills.count", { enabled: skills.filter((s) => s.enabled).length, total: skills.length })}
               </span>
               {(
                 [
-                  ["all", "全部"],
-                  ["enabled", "已启用"],
-                  ["custom", "自建/Hub"],
-                  ["disabled", "已停用"],
+                  ["all", t("skills.all")],
+                  ["enabled", t("skills.enabled")],
+                  ["custom", t("skills.customFilter")],
+                  ["disabled", t("skills.disabled")],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -457,7 +450,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
             </div>
             <div className="max-h-80 overflow-y-auto p-2">
               {!matches.length && (
-                <p className="text-center py-7 text-zinc-500">{busy ? "正在读取技能…" : "没有匹配的技能"}</p>
+                <p className="text-center py-7 text-zinc-500">{busy ? t("skills.loading") : t("skills.empty")}</p>
               )}
               {matches.map((s) => (
                 <div
@@ -477,7 +470,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                         void operate(
                           "toggle_skill_enabled",
                           { skillName: s.name, enabled: !s.enabled },
-                          s.enabled ? "已停用" : "已启用",
+                          s.enabled ? t("skills.disabled") : t("skills.enabled"),
                         )
                       }
                     >
@@ -502,7 +495,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                       <strong className="truncate font-mono">@{s.name}</strong>
                       <span className="text-zinc-500 text-[10px] truncate">{s.category}</span>
                       <span className="text-[10px] shrink-0 bg-zinc-500/10 px-1 rounded">
-                        {labels[s.sourceKind]}
+                        {t(`skills.${s.sourceKind}`)}
                       </span>
                       {s.hasSupportFiles && <FolderOpen size={12} />}
                     </span>
@@ -549,7 +542,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
             </div>
             <div className="text-[11px] text-zinc-500 border-t border-zinc-500/15 px-4 py-2">
               {current
-                ? (workspace?.canToggle ? "点圆点启停 · " : "") + "点名称插入对话 · 新技能可在下一轮使用"
+                ? (workspace?.canToggle ? t("skills.toggle") : "") + t("skills.insert")
                 : "仅管理此分身，切换到该分身对话后可插入或提炼"}
             </div>
           </>

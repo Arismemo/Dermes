@@ -66,6 +66,8 @@ pub struct CredentialState {
     pub issue: CredentialIssue,
     /// 钥匙串节点的明文密钥还写在 config.toml 里
     pub plaintext: bool,
+    /// 分身覆盖鉴权值后仍用于脱敏。整个 credential_state 跳过序列化。
+    node_key_for_redaction: Option<String>,
 }
 
 impl std::fmt::Debug for ProfileConfig {
@@ -160,15 +162,22 @@ impl ProfileConfig {
         Some(KeychainPublic { status, missing_bots, plaintext_in_file: self.credential_state.plaintext })
     }
 
+    pub(crate) fn redaction_keys(&self) -> impl Iterator<Item = &str> {
+        self.credential_state.node_key_for_redaction.iter()
+            .chain(std::iter::once(&self.api_key))
+            .chain(self.bot_keys.values())
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
+    }
+
     // 反向代理偶尔在诊断中回显请求头，在截断或传到 IPC 之前脱敏。
     pub fn redact(&self, raw: &str) -> String {
         let mut text = raw.to_owned();
         if let Some(cmd) = self.ssh_tunnel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             text = text.replace(cmd, "[redacted]");
         }
-        for key in std::iter::once(&self.api_key).chain(self.bot_keys.values()) {
-            let key = key.trim();
-            if !key.is_empty() && text.contains(key) {
+        for key in self.redaction_keys() {
+            if text.contains(key) {
                 text = text.replace(key, "[redacted]");
             }
         }
@@ -264,7 +273,9 @@ impl ProfileConfig {
         let mut derived = self.clone();
         derived.base_url = with_bot_prefix(&self.base_url, &bot);
         if let Some(key) = self.bot_keys.get(&bot).map(|k| k.trim()).filter(|k| !k.is_empty()) {
-            derived.api_key = key.to_string();
+            let previous = std::mem::replace(&mut derived.api_key, key.to_owned());
+            // 重复派生时保留最初的节点密钥，分身密钥仍在 bot_keys 中。
+            derived.credential_state.node_key_for_redaction.get_or_insert(previous);
         } else if self.uses_keychain() && self.keychain_bots.contains(&bot) {
             // 这个分身有自己的密钥，只是现在拿不到。不能悄悄换成节点密钥去请求
             return Err(match &self.credential_state.issue {

@@ -1,3 +1,4 @@
+import { useI18n } from "../../lib/i18n";
 import { extractProviders, filterModelsForLens, findCatalogModel, keyOf, modelKeyOf,
   formatEffortLabel, effortsForModel, uniqueModels } from "../../lib/computeLens";
 import React, { useState, useEffect } from "react";
@@ -33,6 +34,7 @@ type Props = {
 // The inspector remounts this panel on deliberate identity changes, never on a roster refresh.
 export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex, onCreated,
   onCancelCreate, onDeleted, onRefreshBots, onNotify, onOpenSkills, onOpenMain }: Props) {
+  const { t } = useI18n();
   const profileId = activeProfile.id;
   const creating = !bot;
   const [initial, setInitial] = useState(bot);
@@ -147,9 +149,9 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
   if (!local) return <div className="p-5 space-y-3">
     <h3 className="font-medium">{bot?.name} · @{bot?.id}</h3>
     <p>{bot?.description}</p>
-    <p>{[bot?.provider, bot?.model, bot?.reasoningEffort].filter(Boolean).join(" / ") || "沿用节点默认"}</p>
+    <p>{[bot?.provider, bot?.model, bot?.reasoningEffort].filter(Boolean).join(" / ") || t("identity.inherit")}</p>
     <p className="text-zinc-500">远端节点的人设与默认算力请在服务器上管理。</p>
-    <button className="underline" onClick={onOpenMain}>打开主对话</button>
+    <button className="underline" onClick={onOpenMain}>{t("identity.main")}</button>
   </div>;
 
   return <fieldset disabled={saving} className="min-w-0">
@@ -166,7 +168,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
         <div className="grid grid-cols-2 gap-2.5">
           <div>
             <label className={labelClass}>
-              代号 (@handle，小写字母、数字、- 、_)
+              {t("identity.handle")}
             </label>
             <input
               type="text"
@@ -180,7 +182,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
             />
           </div>
           <div>
-            <label className={labelClass}>显示名称</label>
+            <label className={labelClass}>{t("identity.name")}</label>
             <input
               type="text"
               value={nameInput}
@@ -193,7 +195,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
 
         <div className="space-y-2">
           <div>
-            <label className={labelClass}>一句话职责简介</label>
+            <label className={labelClass}>{t("identity.description")}</label>
             <input
               type="text"
               value={descInput}
@@ -204,23 +206,23 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
           </div>
           <div className="flex gap-2 items-end">
             {providers.length >= 2 && <label className="w-[28%]">
-              <span className={labelClass}>渠道</span>
-              <select aria-label="渠道" value={provider} className={inputClass} onChange={e => {
+              <span className={labelClass}>{t("identity.provider")}</span>
+              <select aria-label={t("identity.provider")} value={provider} className={inputClass} onChange={e => {
                 setProvider(e.target.value); setModelInput(""); setLevel(""); setQuery(""); setEdited(true);
               }}>
-                <option value="">自动</option>
+                <option value="">{t("identity.auto")}</option>
                 {providers.map(name => <option key={name}>{name}</option>)}
               </select>
             </label>}
             <label className="flex-1 min-w-0">
-              <span className={labelClass}>绑定模型</span>
-              <select aria-label="绑定模型" value={modelInput ? modelKeyOf(provider, modelInput) : ""}
+              <span className={labelClass}>{t("identity.model")}</span>
+              <select aria-label={t("identity.model")} value={modelInput ? modelKeyOf(provider, modelInput) : ""}
                 className={inputClass} onChange={e => {
                   const model = choices.find(m => keyOf(m) === e.target.value);
                   if (!model) { resetBinding(); return; }
                   setProvider(model.provider ?? ""); setModelInput(model.id); setLevel(""); setEdited(true);
                 }}>
-                <option value="">沿用节点默认</option>
+                <option value="">{t("identity.inherit")}</option>
                 {modelInput && !filtered.some(m => keyOf(m) === modelKeyOf(provider, modelInput)) &&
                   <option value={modelKeyOf(provider, modelInput)}>{modelInput}</option>}
                 {filtered.map(m => <option key={keyOf(m)} value={keyOf(m)}>
@@ -229,11 +231,11 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
               </select>
             </label>
             {levels.length > 0 && <label className="w-[24%]">
-              <span className={labelClass}>默认思考强度</span>
-              <select aria-label="默认思考强度" className={inputClass} value={level}
+              <span className={labelClass}>{t("identity.reasoning")}</span>
+              <select aria-label={t("identity.reasoning")} className={inputClass} value={level}
                 onChange={e => { setLevel(e.target.value); setEdited(true); }}>
-                <option value="">默认</option>
-                {levels.map(v => <option key={v} value={v}>{formatEffortLabel(v)}</option>)}
+                <option value="">{t("effort.default")}</option>
+                {levels.map(v => <option key={v} value={v}>{formatEffortLabel(v, t)}</option>)}
               </select>
             </label>}
           </div>
@@ -241,15 +243,15 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
             {choices.length > 60 && <input className={inputClass} value={query}
               onChange={e => setQuery(e.target.value)} placeholder="筛选模型"/>}
             <button type="button" className="shrink-0 text-xs text-zinc-500 hover:underline"
-              onClick={resetBinding}>恢复沿用节点默认</button>
+              onClick={resetBinding}>{t("identity.reset")}</button>
           </div>
         </div>
 
       <div>
         <label className={labelClass}>
           {bot?.isDefault
-            ? "人格与常驻指令 (SOUL.md)"
-            : "人格与常驻指令 (SOUL.md，留空自动生成模板)"}
+            ? t("identity.instructions")
+            : t("identity.template")}
         </label>
         <textarea
           rows={6} aria-label="SOUL.md"
@@ -260,17 +262,17 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
         />
       </div>
         <div className="flex items-center gap-3 flex-wrap">
-          {creating ? <button type="button" onClick={() => request(onCancelCreate)}>取消创建</button> : <>
-            <button type="button" onClick={() => request(onOpenMain)} className="hover:underline">打开主对话</button>
-            <button type="button" onClick={() => request(onOpenSkills)} className="hover:underline">管理技能</button>
-            {!bot.isDefault && <button type="button" title="删除分身" onClick={handleDelete}
+          {creating ? <button type="button" onClick={() => request(onCancelCreate)}>{t("identity.cancel")}</button> : <>
+            <button type="button" onClick={() => request(onOpenMain)} className="hover:underline">{t("identity.main")}</button>
+            <button type="button" onClick={() => request(onOpenSkills)} className="hover:underline">{t("identity.manage")}</button>
+            {!bot.isDefault && <button type="button" title={t("identity.delete")} onClick={handleDelete}
               className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
-              <Trash2 size={13}/>{confirming ? "确认永久删除分身及其记忆" : "删除分身"}
+              <Trash2 size={13}/>{confirming ? t("identity.confirm") : t("identity.delete")}
             </button>}
           </>}
           <button type="submit" disabled={saving || (!creating && !dirty)}
             className="ml-auto inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium disabled:opacity-40">
-            <Check size={14}/>{saving ? "保存中…" : creating ? "创建分身" : "保存分身"}
+            <Check size={14}/>{saving ? t("identity.saving") : creating ? t("identity.creating") : t("identity.save")}
           </button>
         </div>
       </form>}

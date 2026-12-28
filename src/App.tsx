@@ -1,3 +1,6 @@
+import { collapseSiblingThreadsForSidebar, sameGroup } from "./lib/turnVariants";
+import { skillHintOf } from "./lib/composerInput";
+import { useContextPressure } from "./components/ContextPressurePill";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { ConversationFindBar, type FindHandle } from "./components/ConversationFindBar";
 import { I18nContext, translate, type TranslationKey } from "./lib/i18n";
@@ -71,7 +74,9 @@ export const App: React.FC = () => {
     saveUiPreferences(next);
     setPreferences(next);
   };
-  const cycleTheme = (theme?: ThemePreference) =>
+  const cycleTheme = (theme?: ThemePreference | "warm" | "neutral") =>
+    theme === "warm" || theme === "neutral" ? updatePreferences({ surfaceStyle: theme,
+      typographyMode: theme === "warm" ? "editorial" : "sans" }) :
     updatePreferences({ theme: theme ?? cycleThemePreference(preferences.theme) });
   React.useLayoutEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -279,6 +284,7 @@ export const App: React.FC = () => {
     currentThread?.profileId === activeProfileId && (currentThread.botId ?? "default") === activeBotId
     ? {profileId: activeProfileId, botId: activeBotId, sessionId} : null,
     [auditKey, native, connection?.ok, sessionId, activeProfileId, activeBotId, currentThread?.profileId, currentThread?.botId]);
+  const pressure = useContextPressure(target, currentMessages, !!activeRequestId || dialogOpen || !showChat);
   const openContext = () => {
     if (denied || missingSpace || reading || readError) return showToast("当前会话暂不可读");
     setContextOpen(true);
@@ -320,8 +326,8 @@ export const App: React.FC = () => {
     viewKey, latestScope, ignoredProjects, showToast,
   });
   const {
-    canCopy, askToCopy, continueHere, handleDeleteThread, handleForkFromHere, handleForkCurrentThread, exportChat,
-  } = useThreadActions({
+    canCopy, askToCopy, continueHere, handleArchiveThread, handleDeleteThread, handleForkFromHere, handleForkCurrentThread, exportChat,
+  } = useThreadActions({ locale,
     stream, storage, session, sessionCompute, nav, navRef, navigate, draft, draftKey, roundtables, activeProfile,
     missingSpace, confirmCopy, setConfirmCopy, viewKey, latestScope, showToast,
   });
@@ -363,7 +369,7 @@ export const App: React.FC = () => {
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
     focusVersion, onOpenSkills: openSkills,
-    onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
+    pressure, onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
     onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode,
     visible: showChat && !dialogOpen,
     readOnly: currentThread?.readOnly,
@@ -388,15 +394,17 @@ export const App: React.FC = () => {
     onSetWorkingDir: sessionCompute.handleSetWorkingDir,
   };
 
+  const collapsed = collapseSiblingThreadsForSidebar(rows, activeThreadId);
+  const pinnedChat = main && collapsed.find(t => sameGroup(t, main));
   const sidebar = (mode: "pinned" | "floating") => (
     <WorkspaceSidebar mode={mode} bots={bots} nav={nav} layout={layout} streamingBotId={controller.streamingBotId}
       onOpenSettings={openSettings}
       spaceName={round ? i18n.t("sidebar.roundtables") : activeBot?.name ?? activeBotId} roundtables={roundtables.length}
-      rows={rows.filter(t => !t.isCanonicalBotChat)} main={main} entry={listing}
+      rows={collapsed.filter(t => t !== pinnedChat)} main={pinnedChat} entry={listing}
       onLoad={offset => void loadPage(activeProfileId, activeBotId, offset, true)}
       onRefresh={() => void loadPage(activeProfileId, activeBotId, 0, true)}
       onSelectSpace={selectSpace} onToggle={toggleSidebar} onResize={resizeColumn}
-      onOpen={openThread} onDelete={handleDeleteThread} onNewChat={handleNewChat}
+      onOpen={openThread} archive={storage.threadArchive} onArchive={handleArchiveThread} onDelete={handleDeleteThread} onNewChat={handleNewChat}
       onInspector={openIdentity} onBack={() => navigate({ type: "NARROW_BACK", hasL1Rail: hasL1 })}
       onCreateBot={botsWorkspace?.isLocalGateway ? () => setInspector({tab:"identity", creating:true}) : undefined}/>
   );
@@ -407,7 +415,7 @@ export const App: React.FC = () => {
       {narrow ? !showChat && sidebar("pinned") :
         <SidebarMotion open={sidebarPinned}>{sidebar("pinned")}</SidebarMotion>}
       {!narrow && !sidebarPinned && (
-        <div onMouseEnter={() => setSidebarPeekOpen(true)} onMouseLeave={() => setSidebarPeekOpen(false)}
+        <div onMouseEnter={() => setSidebarPeekOpen(true)} onMouseLeave={e => { if (!e.currentTarget.querySelector("dialog[open]")) setSidebarPeekOpen(false); }}
           className="fixed left-0 top-11 bottom-0 w-2.5 z-30">
           <SidebarMotion floating open={sidebarPeekOpen}>{sidebar("floating")}</SidebarMotion>
         </div>
@@ -478,7 +486,7 @@ export const App: React.FC = () => {
                 Hermes
               </h1>
             )
-          ) : reading && !(currentThread?.isCanonicalBotChat && currentMessages.length) ? (
+          ) : reading && !((currentThread?.isCanonicalBotChat || currentThread?.branchGroupId) && currentMessages.length) ? (
             /* 刚点开的服务端会话，历史还在读：顶部一段柔和的骨架，下面照常可以打字 */
             <div className="flex-1 min-h-0 flex flex-col items-center justify-center pb-[12vh]">
               <div className="w-full max-w-2xl px-6 space-y-3 animate-pulse">
@@ -496,6 +504,12 @@ export const App: React.FC = () => {
               artifactScope={artifactScope} scrollRef={messageListRef}
               key={activeThreadId}
               messages={currentMessages}
+              variants={currentThread && !round && !denied && !missingSpace ? {
+                thread: currentThread, rows, onOpen: openThread,
+                canEdit: !activeRequestId && !stream.sendPendingRef.current && !composerProps.sendBlocked && !!connection?.ok,
+                onRewrite: (text, cards, index) => void handleSend(text, cards, skillHintOf(text, skills), false,
+                  { source: currentThread, index }),
+              } : undefined}
               childScope={native ? childTarget : null}
               audit={audit}
               onOpenContext={openContext}

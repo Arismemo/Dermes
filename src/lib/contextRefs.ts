@@ -1,3 +1,4 @@
+import { makeSnippet, toStoredPastedSnippets, validatePaste } from "./pastedSnippets.ts";
 import { isSecretFile } from "./attachments.ts";
 import type { MentionCandidate, WorkspacePathCandidate } from "../types.ts";
 
@@ -67,6 +68,22 @@ export function mergeMentions(primary: MentionCandidate[], query: string, paths:
 // building local history, a fork, a copied message, or a restored draft.
 export function visibleUserMessage(input: string) {
   const content = input.replaceAll("@\u2060", "@");
+  const start = content.indexOf("\n\n<context_ref dermes=");
+  const visible = start < 0 ? content : content.slice(0, start);
+  const marker = visible.search(/\n\n<pasted_text\b/);
+  if (marker >= 0) {
+    const cards = [];
+    for (const match of visible.slice(marker).matchAll(/<pasted_text index="\d+" lines="\d+">\n([\s\S]*?)\n<\/pasted_text>/g)) {
+      if (!validatePaste(match[1])) cards.push(makeSnippet(match[1], "remote-" + match.index));
+      if (cards.length >= 8) break;
+    }
+    return { ...visibleUserMessageWithoutPaste(visible.slice(0, marker) + (start < 0 ? "" : content.slice(start))),
+      pastedSnippets: toStoredPastedSnippets(cards) };
+  }
+  return visibleUserMessageWithoutPaste(content);
+}
+
+function visibleUserMessageWithoutPaste(content: string) {
   const start = content.indexOf("\n\n<context_ref dermes=");
   if (start < 0) return { content };
   const labels = /^\n\n<context_ref dermes="([^"]*)">/.exec(content.slice(start))?.[1];

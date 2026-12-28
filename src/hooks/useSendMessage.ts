@@ -1,3 +1,5 @@
+import { buildSiblingBaseThread, editableTurn, sameThread } from "../lib/turnVariants";
+import { pastedSnippets } from "../lib/pastedSnippets";
 import type { RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ChatMessage, ChatThread, ComposerAttachment, SkillSummary } from "../types";
@@ -71,7 +73,8 @@ export function useSendMessage({
     text: string,
     attachments: ComposerAttachment[] = [],
     skillHint: string | null = null,
-    fromDraft = false
+    fromDraft = false,
+    rewrite?: { source: ChatThread; index: number }
   ) => {
     // 发送前的准备（给永久 Bot Chat 绑会话）期间也算在生成：连按回车不会发出两条
     if (activeRequestIdRef.current || sendPendingRef.current || restoring.current) {
@@ -93,7 +96,11 @@ export function useSendMessage({
         showToast(connection?.error || "节点尚未连接，草稿已保留");
         return;
       }
-      const existing = currentThread;
+      if (rewrite && (currentThread !== rewrite.source || !editableTurn(rewrite.source, rewrite.index) ||
+          rewrite.source.profileId !== activeProfileId || (rewrite.source.botId ?? "default") !== session.activeBotId ||
+          text.trim().toLowerCase() === "/compact")) return;
+      const variant = rewrite && buildSiblingBaseThread(rewrite.source, rewrite.index, "th_" + crypto.randomUUID(), now);
+      const existing = variant?.siblingBase ?? currentThread;
       for (const target of existing?.participantBotIds ?? [resolveActualTargetBotId(nav, existing)]) {
         if (!target) continue;
         const entry = directoryRef.current[scopeKey(activeProfileId, target, "")];
@@ -111,10 +118,11 @@ export function useSendMessage({
         setDraftsBySlot(prev => consumeDraft(prev, draftKey, sent, key));
       };
       const restore = (error: string, kind: ApiFailureKind) => {
-        const key = acceptedKey ?? draftKey;
+        const key = variant ? draftSlotKeyOf(reduceWorkspaceNav(nav, { type: "SELECT_THREAD", thread: variant.siblingBase }))
+          : acceptedKey ?? draftKey;
         const hold = kind === "unknown_execution_409" || kind === "admission_queued_503" ? kind : undefined;
         if (acceptedKey || hold) setDraftsBySlot(prev => {
-          const current = prev[key] ?? draft;
+          const current = prev[key] ?? (variant ? { ...sent, text } : draft);
           const restored = acceptedKey ? returnDraft(current, sent) : current;
           return { ...prev, [key]: { ...restored, hold } };
         });
@@ -146,7 +154,7 @@ export function useSendMessage({
         await runRoundtableTurn(existing, {
           text,
           prompt,
-          textFiles,
+          textFiles, pastedSnippets: pastedSnippets(attachments),
           images,
           now,
         }, () => consume(draftKey), restore);
@@ -233,7 +241,7 @@ export function useSendMessage({
       }
 
       const userMessage: ChatMessage = {
-        contextRefs,
+        contextRefs, pastedSnippets: pastedSnippets(attachments),
         id: `u_${now}`,
         role: "user",
         content: text,
@@ -263,13 +271,19 @@ export function useSendMessage({
         title: base.title === "新会话" ? text.slice(0, 32) : base.title,
         messages: [...base.messages, userMessage, assistantMessage], updatedAt: now,
       };
-      const appendTurn = () => setThreads(prev => [updated, ...prev.filter(t => t.id !== updated.id)]);
+      const appendTurn = () => setThreads(prev => {
+        if (!variant) return [updated, ...prev.filter(t => !sameThread(t, updated))];
+        // A remote-only original may exist only in the mounted preview. Keep it and its entire tail.
+        const source = variant.updatedSource;
+        return [updated, source, ...prev.filter(t => !sameThread(t, source))];
+      });
       // The create/resume snapshot may reject references after preflight.
       // Keep the original slot untouched until the gateway accepts the turn.
       const waitForAdmission = native && Boolean(workspaceContext || sshRefs);
       if (existing && !waitForAdmission) {
         setPreview(null);
         appendTurn();
+        if (variant) navigate({ type: "SELECT_THREAD", thread: updated });
       }
       const onAccepted = () => {
         if (existing) {
@@ -302,6 +316,7 @@ export function useSendMessage({
         sessionKey,
         previousResponseId,
         sessionId: remoteSessionId,
+        noTools: existing?.noTools,
         conversationHistory,
         workingDir: submitDir,
         modelOverride: compute.requestModel,

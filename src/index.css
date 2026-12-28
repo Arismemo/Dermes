@@ -163,3 +163,130 @@
   background-color: rgba(245, 158, 11, 0.78);
   color: #18181b;
 }
+
+/* Animate an inherited color on the scrollport. WebKit scrollbar parts need
+   not implement transitions themselves. Keep the existing 5px gutter. */
+@property --thread-thumb {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+.thread-scroll {
+  --thread-thumb: transparent;
+  transition: --thread-thumb 180ms ease-out;
+}
+.thread-scroll:is([data-scrolling], [data-edge], [data-grab]) {
+  --thread-thumb: rgba(128, 128, 128, .48);
+  transition-duration: 0ms;
+}
+.thread-scroll::-webkit-scrollbar-thumb,
+.thread-scroll::-webkit-scrollbar-thumb:hover {
+  background-color: var(--thread-thumb);
+}
+.thread-scroll[data-edge]::-webkit-scrollbar-thumb:hover,
+.thread-scroll[data-grab]::-webkit-scrollbar-thumb:active {
+  background-color: rgba(128, 128, 128, .72);
+}
+@media (forced-colors: active), (prefers-contrast: more) {
+  .thread-scroll::-webkit-scrollbar-thumb { background-color: CanvasText !important; }
+}
+
+.editor-text {
+  width: 100%;
+  background: transparent;
+  border: 1px solid #8885;
+  border-radius: 10px;
+  padding: 12px;
+  user-select: text;
+}
+.editor-save {
+  color: Canvas;
+  background: CanvasText;
+  padding: 6px 14px;
+  border-radius: 10px;
+}
+.editor-save:disabled { opacity: .4; }
+
+/* === 1. 画布风格：温润暖纸 (Claude Editorial Warm Paper) === */
+:root[data-surface="warm"] main {
+  background-color: #faf9f5 !important;
+}
+:root[data-surface="warm"] [data-sidebar-shell] {
+  background-color: #f3f1ea !important;
+}
+:root[data-surface="warm"] [data-composer-card] {
+  background-color: #ffffff;
+  border-color: rgba(31, 30, 27, 0.11);
+}
+:root[data-surface="warm"] [data-user-bubble] {
+  background-color: #efece4 !important;
+  color: #1f1e1b !important;
+  border: 1px solid rgba(31, 30, 27, 0.06);
+}
+
+:root.dark[data-surface="warm"] main {
+  background-color: #191816 !important;
+}
+:root.dark[data-surface="warm"] [data-sidebar-shell] {
+  background-color: #141311 !important;
+}
+:root.dark[data-surface="warm"] [data-composer-card] {
+  background-color: rgba(34, 33, 30, 0.96);
+  border-color: rgba(255, 248, 235, 0.11);
+}
+:root.dark[data-surface="warm"] [data-user-bubble] {
+  background-color: #2b2925 !important;
+  color: #f5f3ec !important;
+  border: 1px solid rgba(255, 248, 235, 0.08);
+}
+
+/* === 2. 回答角色排版：最佳阅读字宽 (68ch) 与可选人文衬线阅读体 === */
+.assistant-prose > p,
+.assistant-prose > ul,
+.assistant-prose > ol,
+.assistant-prose > blockquote {
+  max-width: 68ch;
+}
+
+:root[data-typography="editorial"] .assistant-prose > p,
+:root[data-typography="editorial"] .assistant-prose > ul,
+:root[data-typography="editorial"] .assistant-prose > ol,
+:root[data-typography="editorial"] .assistant-prose > blockquote {
+  font-family: "New York", "Iowan Old Style", "Songti SC", "Source Han Serif SC",
+    "Hiragino Mincho ProN", Georgia, serif;
+  letter-spacing: 0.005em;
+}
+
+/* === 3. ExecutionTrace 呼吸感高度折叠过渡 === */
+.trace-collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 180ms cubic-bezier(0.2, 0.75, 0.25, 1),
+    opacity 150ms ease-out;
+}
+.trace-collapse-grid[data-expanded="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.trace-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trace-collapse-grid {
+    transition: none !important;
+  }
+}
+.editor-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 100%;
+  background: #d99c48;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .editor-dot { animation: editorial-pulse 1.6s ease-in-out infinite alternate; }
+}
+@keyframes editorial-pulse { from { opacity: .45; } to { opacity: 1; } }

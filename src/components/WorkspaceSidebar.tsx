@@ -1,9 +1,13 @@
 import { useI18n } from "../lib/i18n";
-import { useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { ChevronLeft, PanelLeft, Plus, RefreshCw, Settings, SlidersHorizontal, Trash2, Users } from "lucide-react";
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { ChevronLeft, PanelLeft, Plus, RefreshCw, Settings, SlidersHorizontal, Archive, ArchiveRestore, Users } from "lucide-react";
 import { botAccentHex } from "../lib/bots";
 import { accessDenied, type Directory } from "../lib/sessionDirectory";
 import { spaceForBot, type Widths, type WorkspaceNavState, workspaceLayout } from "../lib/workspaceNav";
+import { ThreadActions, type ActionTarget } from "./ThreadActions";
+import { ThreadScroll } from "./ThreadScroll";
+import { archiveKey, type ThreadArchive } from "../lib/threadArchive";
+import { threadLabels } from "../lib/threadLabels";
 import { SessionFooter } from "./SessionFooter";
 import { availableUpdate, useUpdates } from "../lib/updateCheck";
 import { version } from "../../package.json";
@@ -27,7 +31,9 @@ interface Props {
   onBack: () => void;
   onSelectSpace: (id: string) => void;
   onOpen: (thread: ChatThread) => void;
-  onDelete: (id: string) => void;
+  archive: ThreadArchive;
+  onArchive: (thread: ChatThread) => boolean;
+  onDelete: (thread: ChatThread) => void;
   onOpenSettings?: () => void;
   onInspector: () => void;
   onCreateBot?: () => void;
@@ -126,8 +132,7 @@ function SettingsButton({ onClick, label }: { onClick?: () => void; label: boole
   </button>;
 }
 
-const category = (thread: ChatThread) => thread.archived ? "归档"
-  : /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "") ? "自动任务" : "普通";
+const category = (thread: ChatThread) => /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "") ? "自动任务" : "普通";
 
 function sourceLabel(source?: string | null) {
   if (!source || /^(api_server|api)$/i.test(source)) return "";
@@ -136,18 +141,47 @@ function sourceLabel(source?: string | null) {
 }
 
 function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
-  onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete }: Props) {
-  const { t } = useI18n();
+  onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete, archive, onArchive }: Props) {
+  const { t, locale } = useI18n();
+  const labels = threadLabels[locale];
   const [group, setGroup] = useState("全部");
-  const groups = ["全部", ...["自动任务", "归档"].filter(g => rows.some(t => category(t) === g))];
+  const [target, setTarget] = useState<ActionTarget | null>(null);
+  const archived = (thread: ChatThread) => !!thread.archived || !!archive?.has(archiveKey(thread));
+  const regular = rows.filter(thread => !archived(thread));
+  const saved = rows.filter(archived);
+  const groups = ["全部", ...(regular.some(t => category(t) === "自动任务") ? ["自动任务"] : []),
+    ...(saved.length ? ["归档"] : [])];
   const selected = groups.includes(group) ? group : "全部";
-  const visible = selected === "全部" ? rows : rows.filter(t => category(t) === selected);
+  const visible = selected === "归档" ? saved : selected === "全部" ? regular : regular.filter(t => category(t) === selected);
+  const activeTarget = target && visible.find(t => archiveKey(t) === target.key);
+  useEffect(() => {
+    if (target && !activeTarget) setTarget(null);
+    if (group !== selected) setGroup(selected);
+  }, [target, activeTarget, group, selected]);
+  const toggleArchive = (thread: ChatThread) => {
+    if (!onArchive(thread)) return;
+    if (selected === "归档" && saved.length === 1) setGroup("全部");
+  };
   const denied = accessDenied(entry);
   const round = nav.activeSpaceId === "roundtables";
   const pinned = mode === "pinned";
   const row = (thread: ChatThread, canonical = false) => {
     const source = sourceLabel(thread.source);
+    const action = archived(thread) ? labels.restore : labels.archive;
+    const open = (el: HTMLElement, x: number, y: number) =>
+      setTarget({ key: archiveKey(thread), x, y, origin: el.querySelector("button") ?? el });
     return <div key={thread.id} data-thread={thread.id} aria-current={nav.activeThreadId === thread.id}
+      onContextMenu={e => {
+        if (canonical) return;
+        e.preventDefault();
+        open(e.currentTarget, e.clientX, e.clientY);
+      }}
+      onKeyDown={e => {
+        if (canonical || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
+        e.preventDefault();
+        const rect = e.currentTarget.getBoundingClientRect();
+        open(e.currentTarget, rect.left + 12, rect.bottom);
+      }}
       className={item + " group px-2 gap-0" + (denied ? " opacity-60" : "")}>
       <button className="flex-1 min-w-0 py-2 flex items-center gap-1.5 text-left" title={thread.title} onClick={() => onOpen(thread)}>
         <span className="truncate">{canonical ? t("sidebar.botChat") : thread.title || t("sidebar.untitled")}</span>
@@ -155,9 +189,13 @@ function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, en
         {thread.readOnly && <span className="shrink-0 text-[10px]">{t("sidebar.readOnly")}</span>}
         {!canonical && source && <span className="shrink-0 ml-auto text-[10px] font-mono text-zinc-500 dark:text-zinc-400">{source}</span>}
       </button>
-      {!canonical && <button title={t("settings.nodes.delete")} aria-label={`${t("settings.nodes.delete")} ${thread.title}`} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 rounded hover:bg-black/5 hover:text-rose-500" onClick={() => onDelete(thread.id)}>
-        <Trash2 size={12}/>
-      </button>}
+      {!canonical && (thread.archived
+        ? <span className="max-w-[42%] truncate text-[10px] text-zinc-500 dark:text-zinc-400" title={labels.server}>{labels.server}</span>
+        : <button title={action} aria-label={action}
+          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 p-1 rounded hover:bg-black/5 dark:hover:bg-white/10"
+          onClick={() => toggleArchive(thread)}>
+          {archived(thread) ? <ArchiveRestore size={12}/> : <Archive size={12}/>}
+        </button>)}
     </div>;
   };
   return <nav data-level="threads" aria-label={t("sidebar.sessions", { name: spaceName })} className={column + " px-2"}>
@@ -172,10 +210,10 @@ function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, en
       <button title={round ? t("sidebar.newRoundtable") : t("sidebar.newChat")} onClick={onNewChat} className={icon}><Plus size={16}/></button>
     </div>
     {main && <div className="pb-1 mb-1 border-b border-black/[.05] dark:border-white/10">{row(main, true)}</div>}
-    {groups.length > 1 && <div className="flex gap-1 py-1 text-xs">{groups.map(g =>
+    {groups.length > 1 && <div className="flex flex-wrap gap-1 py-1 text-xs">{groups.map(g =>
       <button key={g} aria-pressed={selected === g} className="p-1.5 rounded-md aria-pressed:bg-black/10 dark:aria-pressed:bg-white/15"
-        onClick={() => setGroup(g)}>{t(g === "全部" ? "sidebar.filter.all" : g === "自动任务" ? "sidebar.filter.auto" : "sidebar.filter.archived")}</button>)}</div>}
-    <div className="flex-1 min-h-0 overflow-y-auto text-xs">
+        onClick={() => setGroup(g)}>{g === "归档" ? labels.archived : t(g === "全部" ? "sidebar.filter.all" : "sidebar.filter.auto")}</button>)}</div>}
+    <ThreadScroll>
       {denied && <div className="rounded-lg bg-amber-500/10">
         <SessionFooter entry={entry} onLoad={onLoad}/>
         {entry?.status === "unauthorized" && nav.activeSpaceId !== "default" &&
@@ -185,7 +223,11 @@ function Threads({ nav, layout: { spaces, compact, narrow }, spaceName, mode, en
       {!visible.length && entry?.status === "ok" && !entry.hasMore && !entry.loading &&
         <p className="p-2 text-zinc-500">{t("sidebar.empty")}</p>}
       {!denied && <SessionFooter entry={entry} onLoad={onLoad}/>}
-    </div>
+    </ThreadScroll>
+    {target && activeTarget && <ThreadActions target={target} thread={activeTarget} archived={archived(activeTarget)}
+      onClose={() => setTarget(null)}
+      onArchive={() => { setTarget(null); toggleArchive(activeTarget); }}
+      onDelete={() => { setTarget(null); onDelete(activeTarget); }}/>}
     <div className="flex items-center justify-between mb-1">
       {(!spaces || narrow) && <SettingsButton onClick={onOpenSettings} label/>}
       {entry && !denied && <button className={icon + " ml-auto"} title={t("sidebar.refresh")} onClick={onRefresh}>
@@ -211,6 +253,6 @@ export function WorkspaceSidebar(props: Props) {
   </>;
   const base = "flex shrink-0 select-none text-zinc-800 dark:text-zinc-100 ";
   return floating
-    ? <aside className={base + "fixed left-2.5 top-12 bottom-3 rounded-2xl overflow-hidden bg-white/90 dark:bg-zinc-900/90 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] z-40"}>{content}</aside>
-    : <div className={base + "h-full bg-zinc-100/80 dark:bg-zinc-900/90 backdrop-blur-2xl"}>{content}</div>;
+    ? <aside data-sidebar-shell={mode} className={base + "fixed left-2.5 top-12 bottom-3 rounded-2xl overflow-hidden bg-white/90 dark:bg-zinc-900/90 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] z-40"}>{content}</aside>
+    : <div data-sidebar-shell={mode} className={base + "h-full bg-zinc-100/80 dark:bg-zinc-900/90 backdrop-blur-2xl"}>{content}</div>;
 }

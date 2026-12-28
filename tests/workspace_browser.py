@@ -76,6 +76,7 @@ def landing(page):
     shot(page, "day-zero")
     page.keyboard.press("Meta+b")
     expect(page.locator("nav")).to_have_count(1)
+    expect(page.locator("nav")).to_have_css("width", "224px")
     assert page.locator("nav").bounding_box()["width"] == 224
     expect(page.locator("nav")).not_to_contain_text("历史对话")
     expect(page.locator("nav [data-space]")).to_have_count(0)

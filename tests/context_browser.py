@@ -27,6 +27,7 @@ window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>{
   }
   if(cmd==='export_thread_markdown'){
     exports.push(args);
+    if (window.missingCredential) throw 'archive_redaction_unavailable';
     if (window.rejectSave) throw Error('private');
     return '/synthetic/archive.md';
   }
@@ -158,6 +159,12 @@ def check(page, url, mode):
         x.content.includes('@coder') && !x.content.includes('mock body') && !x.content.includes('未发送草稿')) &&
         calls.filter(c=>c.cmd==='send_message').length===1 && !calls.some(c=>['cancel_stream','steer_stream'].includes(c.cmd))""")
     expect(main.get_by_title("移除", exact=True)).to_have_count(2)
+    if mode == "light":
+        page.evaluate("window.missingCredential=true")
+        command("/export")
+        expect(page.get_by_text("导出已停止，无法确认内容已脱敏", exact=False)).to_be_visible()
+        expect(reveal).to_have_count(0)
+        assert page.evaluate("exports.length===4 && revealed.length===1")
 
 
 if __name__ == "__main__":

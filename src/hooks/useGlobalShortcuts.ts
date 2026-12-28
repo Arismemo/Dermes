@@ -94,7 +94,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeReques
     // 但查找条开着就该先关它。盖在上面的浮层仍然优先
     const onFindKey = (e: KeyboardEvent) => {
       const find = findRef.current;
-      if (!find || e.isComposing || e.keyCode === 229) return;
+      if (document.querySelector("dialog[open]") || !find || e.isComposing || e.keyCode === 229) return;
       const o = overlaysRef.current;
       if (o.settingsOpen || o.inspector || o.confirmCopy || o.contextOpen || o.rollbackOpen || o.paletteOpen || o.roundtableOpen) return;
       const key = e.key.toLowerCase();

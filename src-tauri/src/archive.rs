@@ -15,6 +15,7 @@ use tauri::State;
 
 const FAILED: &str = "无法写入下载目录，请检查权限和可用空间";
 const STALE: &str = "导出文件已变化，请在下载目录中核对";
+const REDACTION_UNAVAILABLE: &str = "archive_redaction_unavailable";
 type Receipt = (PathBuf, u64, u64);
 static LAST: Mutex<Option<Receipt>> = Mutex::new(None);
 
@@ -99,15 +100,15 @@ fn save(dir: &Path, title: &str, body: &str, date: &str) -> Result<Receipt, &'st
 // Metadata is Markdown-escaped by the renderer. Check both representations of configured keys.
 fn redact_archive(profile: &crate::config::ProfileConfig, content: &str) -> String {
     let mut safe = profile.redact(content);
-    for key in std::iter::once(&profile.api_key).chain(profile.bot_keys.values()) {
+    for key in profile.redaction_keys() {
         let mut escaped = String::new();
-        for c in key.trim().chars() {
+        for c in key.chars() {
             if r"\`*_{}[]()<>!~|#".contains(c) {
                 escaped.push('\\');
             }
             escaped.push(c);
         }
-        if !escaped.is_empty() && escaped != key.trim() {
+        if escaped != key {
             safe = safe.replace(&escaped, "[redacted]");
         }
     }
@@ -121,9 +122,12 @@ fn redact_with_profiles(
     loader: &dyn Fn() -> Result<crate::config::AppConfig, String>,
     keychain: &KeychainManager,
 ) -> Result<(String, String), String> {
-    if let Ok(fresh) = loader() {
-        profiles.extend(fresh.profiles);
+    // 旧配置可能没有刚补录的密钥，不能在读取失败后只依赖缓存。
+    let fresh = loader().map_err(|_| REDACTION_UNAVAILABLE)?;
+    if fresh.profiles.is_empty() {
+        return Err(REDACTION_UNAVAILABLE.into());
     }
+    profiles.extend(fresh.profiles);
     // 平时只读当前节点的钥匙串条目，对话里却可能出现任何一个节点的密钥
     keychain.fill_for_redaction(&mut profiles)?;
     for profile in &profiles {
@@ -131,6 +135,21 @@ fn redact_with_profiles(
         content = redact_archive(profile, &content);
     }
     Ok((title, content))
+}
+
+// 文件名和正文共用同一次检查。检查失败时不创建文件，也不把凭据错误详情交给前端。
+fn save_redacted(
+    dir: &Path,
+    date: &str,
+    title: String,
+    content: String,
+    profiles: Vec<crate::config::ProfileConfig>,
+    loader: &dyn Fn() -> Result<crate::config::AppConfig, String>,
+    keychain: &KeychainManager,
+) -> Result<Receipt, String> {
+    let (title, content) = redact_with_profiles(title, content, profiles, loader, keychain)
+        .map_err(|_| REDACTION_UNAVAILABLE)?;
+    save(dir, &title, &content, date).map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -144,7 +163,6 @@ pub(crate) async fn export_thread_markdown(
     let loader = state.config_loader.clone();
     let keychain = keychain.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let (title, content) = redact_with_profiles(title, content, profiles, &*loader, &keychain)?;
         let dir = dirs::home_dir().ok_or(FAILED)?.join("Downloads");
         let mut local: libc::tm = unsafe { std::mem::zeroed() };
         let now = unsafe { libc::time(std::ptr::null_mut()) };
@@ -157,7 +175,7 @@ pub(crate) async fn export_thread_markdown(
             local.tm_mon + 1,
             local.tm_mday
         );
-        let receipt = save(&dir, &title, &content, &date)?;
+        let receipt = save_redacted(&dir, &date, title, content, profiles, &*loader, &keychain)?;
         let path = receipt.0.clone();
         *LAST.lock().map_err(|_| FAILED)? = Some(receipt);
         Ok(path)
@@ -187,6 +205,9 @@ pub(crate) async fn reveal_thread_markdown(path: PathBuf) -> Result<(), String> 
         Err("请在下载目录中查看导出文件".into())
     }
 }
+
+#[cfg(test)]
+mod redaction_tests;
 
 #[test]
 fn export_redacts_fresh_disk_keys_without_warm_config() {

@@ -21,6 +21,7 @@ interface RoundtableInput {
   /** 带上附件正文的完整提问，各位成员看到的是这一份 */
   prompt: string;
   textFiles: ComposerAttachment[];
+  pastedSnippets?: ChatMessage["pastedSnippets"];
   images: { name: string; dataUrl: string }[];
   now: number;
 }
@@ -122,6 +123,7 @@ export function useRoundtableRunner({
         input.images.length > 0
           ? input.images.map((image) => image.dataUrl)
           : undefined,
+      pastedSnippets: input.pastedSnippets,
       attachedFiles:
         input.textFiles.length > 0
           ? input.textFiles.map((file) => file.name)

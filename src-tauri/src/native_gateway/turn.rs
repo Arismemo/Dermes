@@ -400,6 +400,9 @@ impl NativeGatewayTransport {
         } else {
             snapshot
         };
+        if p.no_tools && snapshot["info"]["tool_count"].as_u64() != Some(0) {
+            return Err("未能确认会话已禁用工具，已停止发送".to_string().into());
+        }
         let sid = required(&snapshot, "session_id")?;
         let mut resolved = None;
         if let Some(refs) = p.ssh_refs.take() {
@@ -589,7 +592,7 @@ impl NativeGatewayTransport {
                     }
                 }
                 "message.complete" => {
-                    for ev in stream.finish(body)? {
+                    for ev in stream.finish(body).map_err(|reason| self.profile.redact(&reason))? {
                         emit(ev)?;
                     }
                     emit(StreamEvent::Completed {
@@ -603,7 +606,7 @@ impl NativeGatewayTransport {
                     return Ok(());
                 }
                 _ => {
-                    for mut ev in stream.project(kind, body)? {
+                    for mut ev in stream.project(kind, body).map_err(|reason| self.profile.redact(&reason))? {
                         if body["name"] == "delegate_task" {
                             let content = match &mut ev {
                                 StreamEvent::ToolCallStarted { arguments, .. } => Some(arguments),

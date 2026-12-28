@@ -61,6 +61,8 @@ pub struct SendMessagePayload {
     #[serde(default)]
     pub pin_session_model: bool,
     #[serde(default)]
+    pub no_tools: bool,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
     pub skill_hint: Option<String>,
     /// 接续服务端上已有的会话时给它的 id（例如从 CLI 里点开的历史会话）。
@@ -221,6 +223,13 @@ impl ApiFailure {
         let status = fields.iter().find_map(|v| v["status"].as_u64().or_else(|| v["status_code"].as_u64()))
             .filter(|n| (400..=599).contains(n)).map(|n| n as u16);
         Self { message, status, code }
+    }
+
+    /// 流式报错来自解析后的事件，不能依赖 HTTP 非成功响应的正文过滤。
+    pub(super) fn redacted(mut self, profile: &crate::config::ProfileConfig) -> Self {
+        self.message = profile.redact(&self.message);
+        self.code = self.code.map(|code| profile.redact(&code));
+        self
     }
 
     pub(super) fn event(&self) -> StreamEvent {

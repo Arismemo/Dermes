@@ -595,3 +595,26 @@ test("one settings gear per visible sidebar, with sliders reserved for the inspe
     }
   }
 });
+
+test("English approval and subagent controls preserve tool names, payloads and allowed choices", () => {
+  const { I18nContext, translate } = require("./i18n.ts");
+  const { ApprovalBanner } = components("ApprovalBanner.tsx");
+  const { MessageItem } = components("MessageItem.tsx");
+  const en = { locale: "en", t: (key, vars) => translate("en", key, vars) };
+  const english = (view, props) => render(React.createElement(I18nContext.Provider, { value: en },
+    React.createElement(view, props)));
+  const card = english(ApprovalBanner, { approval: approval("once", {
+    choices: ["once", "deny"], toolName: "terminal", commandPreview: "echo 路线",
+  }) });
+  assert.match(card, /Hermes requests approval · terminal/);
+  assert.match(card, /echo 路线/);
+  assert.deepEqual(textsOf(card).slice(-2), ["Allow once", "Deny"]);
+  assert.doesNotMatch(card, /Always allow|Allow for this session|允许/);
+  const message = { role: "assistant", content: "", status: "streaming", runId: "r",
+    subagents: [{ key: "a", title: "Check routes", status: "running", depth: 1 }] };
+  const trace = english(MessageItem, { message, autoExpandTrace: true });
+  assert.match(trace, /Parallel tasks · 1 running · 0\/1 complete/);
+  assert.match(trace, /Subagent #1/);
+  assert.match(trace, /Check routes/);
+  assert.match(trace, /Generating…/);
+});

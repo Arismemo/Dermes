@@ -1,3 +1,7 @@
+import { PastedSnippetModal } from "./PastedSnippetModal";
+import { evaluatePlainTextPaste, formatByteSize, makeSnippet } from "../lib/pastedSnippets";
+import { ContextPressurePill } from "./ContextPressurePill";
+import type { ContextPressureState } from "../lib/contextPressure";
 import { useI18n } from "../lib/i18n";
 import type { SendKeyMode, ThemePreference } from "../lib/preferences";
 import { ComputeCapsule } from "./ComputeCapsule";
@@ -29,6 +33,7 @@ const MAX_IMAGES = 6;
 
 export interface ComposerProps {
   centered: boolean;
+  pressure?: ContextPressureState | null;
   draftKey: string;
   draft: ComposerDraft;
   onDraftChange: (change: (draft: ComposerDraft) => ComposerDraft) => void;
@@ -63,7 +68,7 @@ export interface ComposerProps {
   onNotify: (text: string) => void;
   sendKeyMode?: SendKeyMode;
   onOpenSettings?: () => void;
-  onCycleTheme?: (mode?: ThemePreference) => void;
+  onCycleTheme?: (mode?: ThemePreference | "warm" | "neutral") => void;
   onOpenCommandPalette: (query: string) => void;
   onOpenSkills: (entry: import("../lib/skills").SkillEntry) => void;
   focusVersion: number;
@@ -90,7 +95,7 @@ function dirLabel(dir: string): string {
 }
 
 export const Composer: React.FC<ComposerProps> = ({
-  centered,
+  centered, pressure,
   draftKey,
   draft,
   onDraftChange: update,
@@ -255,9 +260,26 @@ export const Composer: React.FC<ComposerProps> = ({
     }
   };
 
+  const directPaste = useRef(false);
+  const pasteGesture = useRef(0);
+  const [editing, setEditing] = useState<string>();
+  React.useLayoutEffect(() => { setEditing(undefined); ++pasteGesture.current; directPaste.current = false; }, [draftKey]);
+  const card = attachments.find(a => a.id === editing && a.kind === "pasted");
+
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const files = filesFromClipboard(e.clipboardData);
-    if (files.length === 0) return;
+    ++pasteGesture.current;
+    const direct = directPaste.current;
+    directPaste.current = false;
+    if (files.length === 0) {
+      const result = evaluatePlainTextPaste(e.clipboardData.getData("text/plain"),
+        attachments.filter(a => a.kind === "pasted").length, direct);
+      if (result.kind === "inline") return;
+      e.preventDefault();
+      if (result.kind === "blocked") onNotify(t(result.reason));
+      else setAttachments(prev => [...prev, result.attachment]);
+      return;
+    }
     e.preventDefault();
     void addFiles(files);
   };
@@ -377,7 +399,7 @@ export const Composer: React.FC<ComposerProps> = ({
     if (!trimmed) {
       // 只有附件、没写文字也可以直接发
       if (!isStreaming && attachments.length > 0) {
-        onSend("看一下这些内容", attachments, null, true);
+        onSend(t("paste.prompt"), attachments, null, true);
       }
       return;
     }
@@ -396,6 +418,22 @@ export const Composer: React.FC<ComposerProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    directPaste.current = e.shiftKey && (e.metaKey || e.ctrlKey) && (e.code === "KeyV" || e.key.toLowerCase() === "v");
+    if (directPaste.current && navigator.clipboard?.readText && e.nativeEvent.isTrusted) {
+      // Some macOS webviews deliver this shortcut without a paste event. Let
+      // a native paste win, and never insert a late read into a different slot.
+      const gesture = ++pasteGesture.current;
+      const field = e.currentTarget;
+      const { selectionStart, selectionEnd } = field;
+      void navigator.clipboard.readText().then(text => {
+        if (!text || gesture !== pasteGesture.current || field !== document.activeElement ||
+            field.value !== input || field.selectionStart !== selectionStart || field.selectionEnd !== selectionEnd) return;
+        const result = evaluatePlainTextPaste(text, 0, true);
+        if (result.kind === "blocked") { onNotify(t(result.reason)); return; }
+        caretAfterRenderRef.current = selectionStart + text.length;
+        setInput(input.slice(0, selectionStart) + text + input.slice(selectionEnd));
+      }).catch(() => { /* Clipboard permission declined. Native paste remains available. */ });
+    }
     // 铁律：拦截 macOS 中文输入法候选词上屏回车
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
       return;
@@ -451,6 +489,7 @@ export const Composer: React.FC<ComposerProps> = ({
     <div className={centered ? "w-full max-w-xl mx-auto px-6" : "shrink-0 px-6 pb-5 pt-1.5"}>
       <div className={centered ? "" : "max-w-2xl mx-auto"}>
         <div
+          data-composer-card
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -460,12 +499,27 @@ export const Composer: React.FC<ComposerProps> = ({
               : "border-black/[0.09] dark:border-white/[0.11] focus-within:border-zinc-400 dark:focus-within:border-zinc-600"
           }`}
         >
+          {card && <PastedSnippetModal initial={card.textContent ?? ""} onClose={() => setEditing(undefined)}
+            onSave={(value, expand) => {
+              if (expand) {
+                const pos = textareaRef.current?.selectionStart ?? input.length;
+                caretAfterRenderRef.current = pos + value.length;
+                setInput(input.slice(0, pos) + value + input.slice(pos));
+                setAttachments(prev => prev.filter(a => a.id !== card.id));
+              } else setAttachments(prev => prev.map(a => a.id === card.id ? makeSnippet(value, a.id) : a));
+              setEditing(undefined);
+            }}/>}
           {/* 附件栏：有附件才长出来，平时不占一个像素 */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap items-end gap-2 pb-2.5">
               {attachments.map((item) => (
                 <div key={item.id} className="relative">
-                  {item.kind === "image" ? (
+                  {item.kind === "pasted" ? (
+                    <button data-pasted onClick={() => setEditing(item.id)} className="text-left block rounded-xl bg-zinc-500/10 px-3 py-2 text-xs max-w-[15rem]">
+                      <span className="block truncate"><b className="text-[10px]">PASTED</b> {item.name}</span>
+                      <span className="opacity-70">{t("paste.lines", { n: item.lineCount! })} · {formatByteSize(item.byteLength!)}</span>
+                    </button>
+                  ) : item.kind === "image" ? (
                     <img
                       src={item.dataUrl}
                       alt={item.name}
@@ -499,7 +553,8 @@ export const Composer: React.FC<ComposerProps> = ({
               value={input}
               onChange={handleChange}
               onKeyDown={handleKeyDown}
-              onKeyUp={syncCaret}
+              onKeyUp={e => { directPaste.current = false; syncCaret(e); }}
+              onBlur={() => { ++pasteGesture.current; directPaste.current = false; }}
               onClick={syncCaret}
               onPaste={handlePaste}
               disabled={readOnly}
@@ -538,7 +593,7 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           {/* 上下文微胶囊：只有本对话设了工作目录或覆盖了模型才出现，点 × 即恢复默认 */}
-          {(workingDir || compute?.hasSessionOverride) && (
+          {(workingDir || compute?.hasSessionOverride || pressure) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {workingDir && (
                 <span
@@ -559,6 +614,7 @@ export const Composer: React.FC<ComposerProps> = ({
               )}
               {compute && <ComputeCapsule compute={compute} onOpen={() => onOpenCompute("")}
                 onChangeEffort={onChangeEffort} onClear={onClearCompute}/>}
+              {pressure && <ContextPressurePill pressure={pressure} onOpen={onOpenContext}/>}
             </div>
           )}
 

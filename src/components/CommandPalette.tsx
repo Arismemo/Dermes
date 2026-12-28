@@ -79,7 +79,7 @@ interface CommandPaletteProps {
   onSetWorkingDir: (dir: string) => void;
   onRefreshHealth: () => void;
   onOpenSettings?: () => void;
-  onCycleTheme?: (mode?: ThemePreference) => void;
+  onCycleTheme?: (mode?: ThemePreference | "warm" | "neutral") => void;
   onOpenConfig: () => void;
 }
 
@@ -225,8 +225,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       const rows = [...recent, ...regular].slice(0, MAX_RENDERED_MODELS);
       rows.forEach((m, i) => items.push({
         id: keyOf(m), label: m.label, hint: m.provider || "", model: m,
-        section: i < recent.length ? (i === 0 ? "最近常用" : undefined)
-          : i === recent.length ? "全部模型 · " + models.length : undefined,
+        section: i < recent.length ? (i === 0 ? t("lens.recent") : undefined)
+          : i === recent.length ? t("lens.models") + models.length : undefined,
         icon: keyOf(m) === currentKey ? "●" : "",
         run: () => commit(m, stagedFor(scope, m, compute)),
       }));
@@ -623,7 +623,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              computeMode ? "搜索模型或渠道（如 openrouter/）..." : mode === "cwd"
+              computeMode ? t("lens.search") : mode === "cwd"
                 ? "输入工作目录路径，例如 ~/code/hermes"
                 : t("palette.search")
             }
@@ -636,7 +636,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             {["all", ...providers].map(name => <button type="button" key={name}
               ref={el => { if (el && provider === name) el.scrollIntoView({ inline: "nearest", block: "nearest" }); }}
               className="px-2.5 py-1 rounded-full aria-pressed:bg-black/10 dark:aria-pressed:bg-white/15 shrink-0"
-              aria-pressed={provider === name} onClick={() => setProvider(name)}>{name === "all" ? "全部" : name}</button>)}
+              aria-pressed={provider === name} onClick={() => setProvider(name)}>{name === "all" ? t("lens.all") : name}</button>)}
           </div>
         )}
 
@@ -656,7 +656,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <div ref={results} className="max-h-72 overflow-y-auto overscroll-contain p-1.5 space-y-0.5">
             {actions.length === 0 ? (
               <div className="py-6 text-center text-xs text-zinc-400">
-                无匹配命令
+                {t("lens.empty")}
               </div>
             ) : (
               actions.map((item, idx) => {
@@ -683,7 +683,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                         {[null, ...levels].map(level => <button key={level ?? "default"} type="button"
                           className="px-1.5 py-0.5 shrink-0 rounded-md hover:bg-black/10 aria-pressed:bg-white aria-pressed:text-black"
                           aria-pressed={level === value} onClick={() => commit(model, level)}>
-                          {formatEffortLabel(level)}
+                          {formatEffortLabel(level, t)}
                         </button>)}
                       </div>}
                     </div>
@@ -732,7 +732,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="px-4 py-2 border-t border-black/[0.05] dark:border-white/[0.07] bg-black/[0.015] dark:bg-white/[0.02] flex items-center justify-between gap-3 text-[11px] text-zinc-400">
           <span className="truncate">
             {connection?.ok
-              ? `● 已连接${connection.activeTransport ? ` · ${connection.activeTransport === "gateway" ? "Gateway" : "API"}` : ""} · ${connection.activeModel}${
+              ? `● ${t("lens.connected")}${connection.activeTransport ? ` · ${connection.activeTransport === "gateway" ? "Gateway" : "API"}` : ""} · ${connection.activeModel}${
                   connection.latencyMs !== null
                     ? ` · ${connection.latencyMs}ms`
                     : ""
@@ -740,7 +740,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               : `● 未连接 · ${connection?.error || "请检查 Hermes API Server"}`}
           </span>
           <span className="font-mono text-[10px] shrink-0">
-            {computeMode ? "↑↓ 模型 · Tab 渠道 · ⌥←→ 强度 · ↵ 确认" : mode === "cwd" ? "↵ 保存 · Esc 返回" : "↑↓ 选择 · ↵ 执行"}
+            {computeMode ? t("lens.keys") : mode === "cwd" ? "↵ 保存 · Esc 返回" : "↑↓ 选择 · ↵ 执行"}
           </span>
         </div>
       </div>

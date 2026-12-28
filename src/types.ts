@@ -160,7 +160,9 @@ export interface CronJobItem {
 
 export interface ComposerAttachment {
   id: string;
-  kind: "image" | "text";
+  kind: "image" | "text" | "pasted";
+  lineCount?: number;
+  byteLength?: number;
   name: string;
   dataUrl?: string;
   textContent?: string;
@@ -173,6 +175,7 @@ export interface PausedUnknown {
 }
 
 export interface LoadedSessionDetail {
+  noTools?: boolean;
   messages: RemoteMessageItem[];
   sessionId?: string | null;
   pausedUnknown?: PausedUnknown | null;
@@ -287,6 +290,8 @@ export interface Addition {
 }
 
 export interface ChatMessage {
+  thinkingStartedAtMs?: number;
+  thinkingDurationMs?: number;
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -296,6 +301,7 @@ export interface ChatMessage {
   images?: string[];
   attachedFiles?: string[];
   contextRefs?: string[];
+  pastedSnippets?: import("./lib/pastedSnippets").PastedSnippetMeta[];
   steer?: boolean;
   steeredNotes?: string[];
   additions?: Addition[];
@@ -316,6 +322,9 @@ export interface ChatMessage {
 }
 
 export interface ChatThread {
+  branchGroupId?: string;
+  branchViewedAt?: number;
+  noTools?: boolean;
   pausedUnknown?: PausedUnknown | null;
   recoveredApprovals?: RecoveredApproval[];
   sessionProvider?: string | null;

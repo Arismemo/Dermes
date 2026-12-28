@@ -138,6 +138,83 @@ def attach(text, slow=False):
         expect(text.page.locator("main").get_by_title("移除",exact=True)).to_have_count(2)
 
 
+def delete_from_list(side, title):
+    side.get_by_title(title, exact=True).click(button="right")
+    dialog = side.locator("dialog[open]")
+    dialog.get_by_text("删除…", exact=True).click()
+    expect(dialog).to_contain_text("服务端会话仍保留")
+    assert dialog.evaluate("""el => {
+        const r=el.getBoundingClientRect();
+        return r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight;
+    }""")
+    dialog.get_by_text("确认删除", exact=True).click()
+    assert not side.page.evaluate("calls.some(c=>c.cmd==='delete_session_remote')")
+
+
+def archive_regression(page):
+    page.add_init_script(MOCK)
+    page.goto(f"http://127.0.0.1:{server.server_port}/")
+    toggle = page.get_by_title("切换侧栏 (⌘B)")
+    toggle.click()
+    side = page.locator("nav[data-level=threads]")
+    scroll = side.locator(".thread-scroll")
+    expect(side.get_by_title("Palette 0", exact=True)).to_be_visible()
+    scroll.hover(position={"x": 40, "y": 80})
+    width = scroll.evaluate("el=>el.clientWidth")
+    expect(scroll).not_to_have_attribute("data-edge", "")
+    scroll.evaluate("el=>el.scrollTop=120")
+    expect(scroll).to_have_attribute("data-scrolling", "")
+    thumb = "el=>getComputedStyle(el, '::-webkit-scrollbar-thumb').backgroundColor"
+    assert scroll.evaluate(thumb) != "rgba(0, 0, 0, 0)"
+    expect(scroll).not_to_have_attribute("data-scrolling", "", timeout=2000)
+    page.wait_for_function("""() => getComputedStyle(document.querySelector('.thread-scroll'),
+        '::-webkit-scrollbar-thumb').backgroundColor === 'rgba(0, 0, 0, 0)'""")
+    scroll.hover(position={"x": width-2, "y": 80})
+    expect(scroll).to_have_attribute("data-edge", "")
+    assert scroll.evaluate(thumb) != "rgba(0, 0, 0, 0)"
+    assert scroll.evaluate("el=>el.clientWidth") == width
+    side.get_by_text("加载更多历史…", exact=True).click()
+    row = side.locator("[data-thread]").filter(has_text="Palette 56")
+    row.get_by_title("在本机归档").focus()
+    page.keyboard.press("Enter")
+    expect(row).to_have_count(0)
+    page.reload()
+    toggle.click()
+    side.get_by_text("已归档", exact=True).click()
+    expect(row).to_contain_text("只读")
+    row.get_by_title("Palette 56").press("Shift+F10")
+    menu = side.locator("dialog[open]")
+    menu.get_by_text("删除…", exact=True).click()
+    page.keyboard.press("Escape")
+    expect(menu).to_have_count(0)
+    row.get_by_title("Palette 56").click(button="right")
+    menu.get_by_text("删除…", exact=True).click()
+    menu.get_by_text("取消", exact=True).click()
+    expect(menu).to_have_count(0)
+    expect(row).to_have_count(1)
+    row.get_by_title("恢复到列表").click()
+    expect(row.get_by_title("在本机归档")).to_be_visible()
+    side.get_by_text("加载更多历史…", exact=True).click()
+    expect(row).to_have_count(1)
+    bot = lambda name: page.locator(f'nav[data-level=spaces] button[title*="(@{name})"]')
+    bot("coder").click()
+    expect(side.locator("[data-thread]").filter(has_text="主对话").get_by_title("在本机归档")).to_have_count(0)
+    side.get_by_title("Coder history", exact=True).click()
+    page.locator("textarea").fill("retained draft")
+    side.locator("[data-thread]").filter(has_text="Coder history").get_by_title("在本机归档").click()
+    expect(side).not_to_contain_text("Coder history")
+    bot("writer").click()
+    expect(side).to_contain_text("Writer history")
+    expect(side.get_by_text("已归档", exact=True)).to_have_count(0)
+    bot("coder").click()
+    side.get_by_text("已归档", exact=True).click()
+    side.get_by_title("恢复到列表").click()
+    side.get_by_title("Coder history", exact=True).click()
+    expect(page.locator("textarea")).to_have_value("retained draft")
+    assert not page.evaluate("calls.some(c=>c.cmd==='delete_session_remote')")
+    page.close()
+
+
 def navigation(page):
     page.add_init_script(MOCK)
     page.set_default_timeout(4500)
@@ -293,7 +370,7 @@ def navigation(page):
     page.set_viewport_size({"width":720,"height":640})
     expect(primary).to_have_count(0)
     press("b")
-    secondary.locator(".group").filter(has_text="private draft").get_by_title("删除").click()
+    delete_from_list(secondary, "private draft")
     expect(secondary).not_to_contain_text("private draft")
     press("b")
     expect(main).to_be_visible()
@@ -312,6 +389,10 @@ def navigation(page):
     assert [c["payload"]["botId"] for c in sends()[-3:]]==["default","empty","coder"]
     assert all(c["payload"]["sessionKey"].startswith("group-") for c in sends()[-3:])
     single()
+    secondary.get_by_title("在本机归档").click()
+    secondary.get_by_text("已归档", exact=True).click()
+    secondary.get_by_title("恢复到列表").click()
+    expect(main).to_contain_text("response")
     page.reload()
     expect(text).to_have_value("newer")
     page.get_by_title("切换侧栏 (⌘B)").click()
@@ -350,7 +431,7 @@ def check(page):
     expect(primary).to_contain_text("timeout")
     page.evaluate("window.failMore=false")
     primary.get_by_text("重试",exact=True).click()
-    primary.locator(".group").filter(has_text="Palette 55").get_by_title("删除").click()
+    delete_from_list(primary, "Palette 55")
     more(primary)
     expect(primary).to_contain_text("Palette 111")
     page.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -502,6 +583,14 @@ def check(page):
     expect(main).to_contain_text("已排队")
     assert calls("send_message")[-1]["payload"]["sessionId"]=="new-0"
     assert calls("send_message")[-1]["payload"]["botId"]=="empty"
+    running = sidebar.locator("[data-thread][aria-current=true]")
+    running.get_by_title("在本机归档").click()
+    expect(running).to_contain_text("first")
+    running.click(button="right")
+    expect(sidebar.locator("dialog[open]")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(sidebar.locator("dialog[open]")).to_have_count(0)
+    expect(main).to_contain_text("已排队")
     page.evaluate("window.rejectSteer=true")
     send("rejected")
     expect(text).to_have_value("rejected")
@@ -879,6 +968,7 @@ if __name__ == "__main__":
     with Server(("127.0.0.1", 0), handler) as server, sync_playwright() as pw, open_browser(pw) as browser:
         Thread(target=server.serve_forever, daemon=True).start()
         page = browser.new_page(viewport={"width":1180,"height":740})
+        archive_regression(browser.new_page(viewport={"width":1180,"height":740}))
         gateway_regression(browser.new_page(viewport={"width":1180,"height":740}))
         navigation(page)
         page.close()

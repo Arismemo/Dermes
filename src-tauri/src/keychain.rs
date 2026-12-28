@@ -4,7 +4,7 @@
 //! 发布包是临时签名的，每次升级后系统都可能重新询问授权，所以：
 //! - 读到的结果按条目缓存到退出，拒绝授权也算结果，不会反复弹窗；
 //! - 只读当前节点的条目，别的节点等到真正需要时再读。
-use crate::config::{AppConfig, CredentialIssue, CredentialState, ProfileConfig};
+use crate::config::{AppConfig, CredentialIssue, ProfileConfig};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
@@ -214,11 +214,9 @@ impl KeychainManager {
     pub fn fill_for_redaction(&self, profiles: &mut [ProfileConfig]) -> Result<(), String> {
         for profile in profiles {
             self.fill_profile(profile, true);
-            if let CredentialIssue::Denied(reason) = &profile.credential_state.issue {
-                return Err(format!(
-                    "没有导出：读不到节点“{}”的密钥，无法确认内容已脱敏。{reason}",
-                    profile.name
-                ));
+            // 登录时允许免密节点。导出时无法区分免密与迁移到新机器后缺失的条目。
+            if profile.uses_keychain() && profile.credential_state.issue != CredentialIssue::None {
+                return Err(format!("没有导出：节点“{}”的凭据不完整，无法确认内容已脱敏", profile.name));
             }
         }
         Ok(())
@@ -278,7 +276,8 @@ impl KeychainManager {
         } else {
             CredentialIssue::None
         };
-        profile.credential_state = CredentialState { issue, plaintext };
+        profile.credential_state.issue = issue;
+        profile.credential_state.plaintext = plaintext;
     }
 
     pub fn begin(&self) -> Change<'_> {

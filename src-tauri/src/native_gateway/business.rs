@@ -26,6 +26,7 @@ pub struct LoadedSessionDetail {
     pub paused_unknown: Option<PausedUnknown>,
     pub approvals: Vec<Approval>,
     pub read_only: Option<bool>,
+    pub no_tools: bool,
     pub model: Option<String>,
     pub provider: Option<String>,
 }
@@ -206,6 +207,13 @@ impl NativeGatewayTransport {
             }
         }
         if let Some(p) = payload {
+            // Do not broaden the original session's authority when rewriting a turn.
+            if p.no_tools {
+                if !supports("toolsets") {
+                    return Err("无法为分支禁用工具，已停止发送".into());
+                }
+                params["toolsets"] = json!([]);
+            }
             if supports("request_id") {
                 params["request_id"] = json!(p.request_id);
             }
@@ -435,6 +443,7 @@ impl NativeGatewayTransport {
             paused_unknown,
             approvals,
             read_only: Some(read_only(&snapshot)),
+            no_tools: info["tool_count"].as_u64() == Some(0),
             model: required(info, "model").ok().map(str::to_owned),
             provider: required(info, "provider").ok().map(str::to_owned),
         })

@@ -1,3 +1,4 @@
+import type { Translator } from "./i18n.ts";
 import type { SubagentItem } from "../types.ts";
 
 export type ChildScope = {
@@ -18,9 +19,10 @@ export function active(child: SubagentItem) {
   return child.status === "running" || child.status === "queued";
 }
 
-export function collaboration(rows: SubagentItem[], streaming: boolean) {
+export function collaboration(rows: SubagentItem[], streaming: boolean, t?: Translator) {
   const running = streaming ? rows.filter(r => r.status === "running").length : 0;
   const done = rows.filter(r => r.status === "completed").length;
+  if (t) return t(running ? "agents.active" : "agents.summary", { running, done, total: rows.length });
   const prefix = running ? `正在并行协作 · ${running} 个子代理运行中` : "子代理协作";
   return `${prefix}（${done}/${rows.length} 已完成）`;
 }

@@ -1270,3 +1270,20 @@ async fn managed_workspace_rejected_before_upload_or_submit_then_plain_turn_work
     next(&mut rx, "text_delta").await;
     next(&mut rx, "completed").await;
 }
+
+#[tokio::test]
+async fn zero_tool_rewrite_requires_an_empty_toolset_before_admission() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let mut p = payload(None);
+    p.no_tools = true;
+    let (tx, _rx) = channel();
+    let (outcome, ()) = tokio::join!(native.execute(p, Default::default(), tx), async {
+        let mut changed = snapshot();
+        changed["info"]["tool_count"] = json!(1);
+        let create = reply(&mut ws, "session.create", changed).await;
+        assert_eq!(create["toolsets"], json!([]));
+        silent(&mut ws).await;
+    });
+    assert!(outcome.unwrap_err().message.contains("禁用工具"));
+}

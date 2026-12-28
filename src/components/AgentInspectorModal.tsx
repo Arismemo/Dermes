@@ -107,7 +107,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
             </button>)}
             {local && <button className={chip + " border border-dashed border-zinc-500/30"} aria-pressed={creating}
               onClick={() => !creating && request(() => { setTab("identity"); setCreating(true); })}>
-              <Plus size={13}/>新建分身
+              <Plus size={13}/>{t("sidebar.newBot")}
             </button>}
           </div>
           <button className={chip} title={t("inspector.close")} onClick={exit}><X size={16}/></button>

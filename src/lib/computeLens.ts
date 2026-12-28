@@ -1,3 +1,4 @@
+import type { Translator } from "./i18n.ts";
 import type {
   BotSummary,
   ModelOption,
@@ -9,7 +10,7 @@ export const COMPUTE_PREFS_STORAGE_KEY = "dermes_compute_prefs_v1";
 export const MAX_RENDERED_MODELS = 60;
 const MAX_MRU_ITEMS = 8;
 
-const EFFORT_LABELS: Record<string, string> = {
+const EFFORT_LABELS = {
   minimal: "极简",
   low: "低",
   medium: "中",
@@ -71,10 +72,11 @@ export function modelKeyOf(
   return `${(provider || "").trim().toLowerCase()}::${id.trim()}`;
 }
 
-export function formatEffortLabel(effort: string | null | undefined): string {
-  if (!effort) return "默认";
-  const key = effort.trim().toLowerCase();
-  return EFFORT_LABELS[key] ?? effort;
+export function formatEffortLabel(effort: string | null | undefined, t?: Translator): string {
+  if (!effort) return t ? t("effort.default") : "默认";
+  const key = effort.trim().toLowerCase() as keyof typeof EFFORT_LABELS;
+  if (!Object.prototype.hasOwnProperty.call(EFFORT_LABELS, key)) return effort;
+  return t ? t(`effort.${key}`) : EFFORT_LABELS[key];
 }
 
 /** 解析 /e <arg> 或 /effort <arg> 中的档位别名；无法识别时返回 undefined */

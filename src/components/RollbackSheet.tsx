@@ -12,6 +12,13 @@ type Props = {
   onRestore: (scope: ReviewScope, hash: string, permit: number) => Promise<void>;
 };
 
+const fileStatus = {
+  "新增": "rollback.added",
+  "删除": "rollback.deleted",
+  "修改": "rollback.modified",
+  "改名": "rollback.renamed",
+  "复制": "rollback.copied",
+} as const;
 const lineColor = {
   add: "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
   del: "bg-red-500/10 text-red-800 dark:text-red-300",
@@ -25,6 +32,7 @@ const button = "rounded-lg px-3 py-2 hover:bg-black/5 dark:hover:bg-white/10 dis
 function Changes({ patch, parsed, cut }: {
   patch: Preview; parsed: ReturnType<typeof parseUnifiedDiff>; cut: boolean;
 }) {
+  const { t } = useI18n();
   const [index, setIndex] = useState(0);
   const [page, setPage] = useState(0);
   const file = parsed.files[index];
@@ -34,7 +42,7 @@ function Changes({ patch, parsed, cut }: {
       预览可能已截断，以下仅统计可见部分。单点差异最多 4000 字符，客户端上限 200 KiB。
     </p>}
     <div className="p-4 overflow-y-auto max-h-[38%] shrink-0 border-b border-zinc-500/15">
-      <div className="font-medium mb-2">变更预览 · {parsed.files.length} 个文件
+      <div className="font-medium mb-2">{t(parsed.files.length === 1 ? "rollback.one" : "rollback.many", { count: parsed.files.length })}
         <span className="ml-3 text-emerald-600 dark:text-emerald-400">+{parsed.totalAdditions}</span>
         <span className="ml-2 text-red-600 dark:text-red-400">−{parsed.totalDeletions}</span>
       </div>
@@ -44,9 +52,9 @@ function Changes({ patch, parsed, cut }: {
         const n = Math.floor(index / 80) * 80 + i;
         return <button key={n} aria-pressed={index === n} onClick={() => { setIndex(n); setPage(0); }}
           className={`w-full flex items-center text-left gap-3 py-1.5 px-2 rounded ${index === n ? selected : "hover:bg-zinc-500/10"}`}>
-          <span className={subtle}>{f.status}</span>
+          <span className={subtle}>{t(fileStatus[f.status])}</span>
           <bdi className="font-mono flex-1 break-all">{f.from && f.from + " → "}{f.path}</bdi>
-          {f.binary ? "二进制" : <span className="tabular-nums">+{f.additions} −{f.deletions}</span>}
+          {f.binary ? t("rollback.binary") : <span className="tabular-nums">+{f.additions} −{f.deletions}</span>}
         </button>;
       })}
       {parsed.files.length > 80 && <div>
@@ -164,16 +172,16 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
       <header className="px-4 py-3 flex items-center gap-2 border-b border-zinc-500/15">
         <History size={16}/><h2 className="font-semibold text-sm flex-1">{t("rollback.title")}</h2>
         {scope && <button disabled={saving} className={button + (hash === "" ? " " + selected : "")}
-          onClick={() => load(scope, "")}>本会话总变更</button>}
+          onClick={() => load(scope, "")}>{t("rollback.total")}</button>}
         <button disabled={saving} className={button} aria-label={t("close")} onClick={onClose}><X size={15}/></button>
       </header>
       {scope && <div className={`px-5 py-2 break-all ${subtle}`}>
         {target.profileId} · @{target.botId} · {target.sessionId}　<bdi className="selectable-text">{scope.cwd}</bdi>
         <p className="mt-1">{hash === "" ? "只读 · 从目录最早保留的检查点算起，可能跨越多次会话。" :
-          "此目录的检查点由多个会话共享，无法精确对应到某轮回答。"}</p>
+          t("rollback.shared")}</p>
       </div>}
       <div className="grid flex-1 min-h-0 grid-cols-[min(31%,215px)_1fr] border-y border-zinc-500/15">
-        <aside aria-label="检查点时间线" className="bg-zinc-500/5 overflow-y-auto p-2 border-r border-zinc-500/15">
+        <aside aria-label={t("rollback.timeline")} className="bg-zinc-500/5 overflow-y-auto p-2 border-r border-zinc-500/15">
           {scope && list?.checkpoints.map(c => <button disabled={saving} key={c.hash} aria-pressed={c.hash === hash}
             onClick={() => load(scope, c.hash)} title={c.hash}
             className={`w-full text-left p-3 rounded-lg break-all ${c.hash === hash ? selected : "hover:bg-zinc-500/10"}`}>
@@ -183,22 +191,21 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
           </button>)}
         </aside>
         {error ? <p role="alert" className="p-5">{error}</p> : patch && parsed ?
-          <Changes patch={patch} parsed={parsed} cut={cut}/> : <p className="p-5">正在读取检查点…</p>}
+          <Changes patch={patch} parsed={parsed} cut={cut}/> : <p className="p-5">{t("rollback.loading")}</p>}
       </div>
       <footer className="flex flex-wrap items-center gap-3 px-5 py-4">
         {armed && scope && <p role="alert" className="w-full text-amber-800 dark:text-amber-300 break-all leading-5">
-          将把整个工作区 <bdi>{scope.cwd}</bdi> 恢复至 {hash?.slice(0, 8)}，覆盖或删除磁盘文件，可能同时删除本会话最近一次提问及之后的聊天历史。
-          默认尝试保留手改，缺少写入记录时可能整树覆盖。按 Esc 撤销确认。
+          {t("rollback.beforePath")}<bdi>{scope.cwd}</bdi>{t("rollback.afterPath", { hash: hash?.slice(0, 8) ?? "" })}
         </p>}
         <span className={`flex-1 min-w-36 ${subtle}`}>{streaming ? "正在生成，不能恢复" :
           mismatch && scope ? "当前 /cwd 与会话目录不一致，只能预览" :
-          hash === "" ? "总变更仅供预览" : allowed ? "整树恢复会影响磁盘文件与聊天历史" :
+          hash === "" ? "总变更仅供预览" : allowed ? t("rollback.warning") :
           saving ? "正在核实并恢复，请勿重复操作" : "需完整差异和空闲会话才可恢复"}</span>
-        <button className={button} disabled={saving} onClick={() => armed ? arm(false) : onClose()}>取消</button>
+        <button className={button} disabled={saving} onClick={() => armed ? arm(false) : onClose()}>{t("rollback.cancel")}</button>
         {hash !== "" && <button disabled={!allowed} onClick={e => { if (e.detail <= 1) void restore(); }}
           className={`px-4 py-2 rounded-lg font-medium disabled:opacity-35 ${armed ?
             "bg-amber-500 text-zinc-950" : "bg-zinc-800 text-white dark:bg-zinc-100 dark:text-black"}`}>
-          {armed ? "确认覆盖磁盘并恢复" : "恢复到此检查点"}
+          {armed ? t("rollback.confirm") : t("rollback.restore")}
         </button>}
       </footer>
     </div>

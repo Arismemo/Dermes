@@ -118,7 +118,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content, notes = [], renderNote,
 }) => {
   return (
-    <div className="selectable-text chat-prose-scale text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
+    <div className="assistant-prose selectable-text chat-prose-scale text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         urlTransform={urlTransform}

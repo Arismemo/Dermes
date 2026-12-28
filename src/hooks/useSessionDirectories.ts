@@ -1,3 +1,5 @@
+import { sameThread } from "../lib/turnVariants";
+import { archiveFallbacks } from "../lib/threadArchive";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -70,7 +72,7 @@ export function useSessionDirectories({
   const {
     activeRequestId, activeRequestIdRef, streamingRef, streamingThreadIdRef, sendPendingRef, roundtableRef, restoring,
   } = stream;
-  const { threads, setThreads, hiddenRemoteIds } = storage;
+  const { threadArchive, restoredRows, threads, setThreads, hiddenRemoteIds } = storage;
 
   const [connection, setConnection] = useState<ConnectionStatus | null>(null);
   const native = connection?.activeTransport === "gateway";
@@ -110,6 +112,10 @@ export function useSessionDirectories({
   // 在创建完成与首帧受理之间保存返回的 id，切走不发送，也不重复 POST。
   const reservations = useRef(new Map<string, string>());
   const cacheDirectory = useCallback((key: string, entry: Directory) => {
+    for (const [id, row] of restoredRows.current) {
+      if (row && scopeKey(row.profileId, row.botId, "") === key &&
+          (accessDenied(entry) || entry.rows.some(r => r.id === row.id))) restoredRows.current.delete(id);
+    }
     directoryRef.current = { ...directoryRef.current, [key]: entry };
     setDirectories(directoryRef.current);
   }, []);
@@ -147,6 +153,9 @@ export function useSessionDirectories({
 
   // API 的拒绝只在该通道内有效。切换通道时重新核验目录，不复用旧的分页游标。
   const clearDirectories = useCallback((profileId: string) => {
+    for (const [key, row] of restoredRows.current) {
+      if (row?.profileId === profileId) restoredRows.current.delete(key);
+    }
     const entries = { ...directoryRef.current };
     for (const key of Object.keys(entries)) {
       if (JSON.parse(key)[0] !== profileId) continue;
@@ -217,6 +226,11 @@ export function useSessionDirectories({
 
   const openThread = (thread: ChatThread) => {
     if (thread.profileId !== navRef.current.activeProfileId) return;
+    if (thread.branchGroupId) {
+      const branchViewedAt = Date.now();
+      setThreads(prev => prev.map(t => sameThread(t, thread) ? { ...t, branchViewedAt } : t));
+      thread = { ...thread, branchViewedAt };
+    }
     navigate({ type: "SELECT_THREAD", thread });
     readThread(thread);
   };
@@ -401,8 +415,10 @@ export function useSessionDirectories({
   const localThreads = useMemo(() => threads.filter(t => t.profileId === activeProfileId), [threads, activeProfileId]);
   const visibleThreads = useMemo(() => workspaceThreads(activeProfileId, [...bots.map(b => b.id), scopedBotId],
     localThreads, directories, botsWorkspace?.canonicalSessions, hiddenRemoteIds, reservations.current,
-    native, [...remembered.current.values()], nav.lastThreadBySpace.default === canonicalThreadId(activeProfileId, "default")),
-    [activeProfileId, bots, scopedBotId, localThreads, directories, botsWorkspace, hiddenRemoteIds, native, nav.lastThreadBySpace]);
+    native, [...remembered.current.values(), ...archiveFallbacks(threadArchive, activeProfileId, directories, native),
+      ...archiveFallbacks(restoredRows.current, activeProfileId, directories, native)],
+    nav.lastThreadBySpace.default === canonicalThreadId(activeProfileId, "default")),
+    [activeProfileId, bots, scopedBotId, localThreads, directories, botsWorkspace, hiddenRemoteIds, native, nav.lastThreadBySpace, threadArchive]);
   const rows = filterThreadsForSpace(visibleThreads, activeSpaceId);
   const main = rows.find(t => t.isCanonicalBotChat);
   const selectedRow = rows.find(t => t.id === activeThreadId);

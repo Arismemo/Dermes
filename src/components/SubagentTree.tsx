@@ -1,9 +1,10 @@
+import { useI18n } from "../lib/i18n";
 import React, { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Check, ChevronRight, CircleAlert, Clock, Loader2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import type { SubagentItem } from "../types";
 import {
-  active, editor, editorOf, statusLabel, watchTail,
+  active, editor, editorOf, watchTail,
   type ChildScope, type ChildTarget, type Tail,
 } from "../lib/subagents";
 
@@ -61,6 +62,7 @@ const notes = {
 type Receipt = keyof typeof notes;
 
 function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildScope; number: number }) {
+  const { t } = useI18n();
   const store = useMemo(() => editorOf(child) ?? editor(), [child.key]);
   const edit = useSyncExternalStore(store.subscribe, store.read);
   const composing = useRef(false);
@@ -101,13 +103,13 @@ function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildSc
       {child.summary && <p className="selectable-text whitespace-pre-wrap break-words">{child.summary}</p>}
       {target ? <>
         {snapshot?.available && snapshot.text ? <>
-          <div className="text-zinc-500 dark:text-zinc-400">近期输出 · 最多 30 行{snapshot.truncated && " · 已截断"}</div>
+          <div className="text-zinc-500 dark:text-zinc-400">{t("agents.tail")}{snapshot.truncated && t("agents.truncated")}</div>
           <pre ref={log} className="selectable-text font-mono text-[11px] max-h-44 overflow-auto whitespace-pre-wrap break-all">{snapshot.text}</pre>
-        </> : <p>{snapshot === null ? "无法核实当前状态，已暂停读取" : snapshot ? "暂无日志" : "等待日志…"}</p>}
+        </> : <p>{snapshot === null ? "无法核实当前状态，已暂停读取" : snapshot ? t("agents.empty") : t("agents.waiting")}</p>}
         <div className="flex gap-1.5 items-center">
-          <input type="text" aria-label={`给子代理 #${number} 插话`} value={edit.text}
+          <input type="text" aria-label={t("agents.input", { number })} value={edit.text}
             className="min-w-0 flex-1 rounded-md bg-white dark:bg-zinc-800 px-2 py-1.5 border border-black/10 dark:border-white/10 focus:outline-indigo-500"
-            placeholder={child.acceptingSteer && !edit.closed ? "给此子代理补充指令…" : "已停止接收插话"}
+            placeholder={child.acceptingSteer && !edit.closed ? t("agents.prompt") : t("agents.closed")}
             readOnly={!canSteer} autoComplete="off" spellCheck={false}
             onCompositionStart={() => { composing.current = true; }}
             onCompositionEnd={() => { composing.current = false; }}
@@ -116,8 +118,8 @@ function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildSc
               if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter") e.preventDefault();
             }} />
-          <button type="button" disabled={!canSteer || !edit.text.trim()} className="rounded-md bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 px-2 py-1 disabled:opacity-40" onClick={() => void act(true)}>插话</button>
-          <button type="button" disabled={!canSend} className="rounded-md hover:bg-rose-500/10 text-rose-700 dark:text-rose-300 px-2 py-1 disabled:opacity-40" onClick={() => void act(false)}>中止</button>
+          <button type="button" disabled={!canSteer || !edit.text.trim()} className="rounded-md bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 px-2 py-1 disabled:opacity-40" onClick={() => void act(true)}>{t("agents.steer")}</button>
+          <button type="button" disabled={!canSend} className="rounded-md hover:bg-rose-500/10 text-rose-700 dark:text-rose-300 px-2 py-1 disabled:opacity-40" onClick={() => void act(false)}>{t("agents.stop")}</button>
         </div>
       </> : active(child) && !edit.stopped && <p>{!child.subagentId ? "缺少子代理 ID，仅供查看" : "当前无法确认运行状态，仅供查看"}</p>}
       {edit.note && !(child.missedSteer && edit.note === notes.queued) && <p role="status">{edit.note}</p>}
@@ -132,18 +134,19 @@ function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildSc
 }
 
 export function SubagentTree({ rows, scope, streaming }: { rows: SubagentItem[]; scope?: ChildScope; streaming: boolean }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState<string>();
   return <div className="space-y-1" data-subagents onKeyDown={e => e.stopPropagation()}>
     {rows.map((child, i) => {
       const open = child.key === expanded;
       const running = streaming && child.status === "running";
       const Icon = running ? Loader2 : child.status === "completed" ? Check : active(child) ? Clock : CircleAlert;
-      const status = !streaming && active(child) ? "已停止跟踪" : statusLabel[child.status];
+      const status = !streaming && active(child) ? t("agents.stopped") : t(`agents.${child.status}`);
       return <div key={child.key} style={{ paddingLeft: Math.max(0, child.depth - 1) * 10 }}>
         <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? undefined : child.key)}
           className="w-full min-w-0 flex items-center gap-1.5 py-1 text-left text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white">
           <Icon className={`w-3.5 h-3.5 shrink-0 ${running ? "animate-spin text-amber-500" : child.status === "completed" ? "text-emerald-500" : "text-zinc-400"}`} />
-          <span className="shrink-0 font-medium">子代理 #{i + 1}</span>
+          <span className="shrink-0 font-medium">{t("agents.number", { number: i + 1 })}</span>
           <span className="truncate flex-1">{child.title || "未提供目标"}</span>
           {child.missedSteer && <span className="text-amber-600">插话未送达</span>}
           <span className="shrink-0 text-zinc-500 dark:text-zinc-400">{status}</span>

@@ -135,6 +135,16 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
             </select>
             <p className={note}>{t("settings.lang.desc")}</p>
           </div>
+          <fieldset><legend className="font-medium mb-2">{t("paper.surface")}</legend>
+            <div className="flex gap-2">{(["neutral","warm"] as const).map(surfaceStyle =>
+              <button key={surfaceStyle} data-surface-option={surfaceStyle} className={segment} aria-pressed={prefs.surfaceStyle === surfaceStyle}
+                onClick={() => update({surfaceStyle})}>{t(`paper.${surfaceStyle}`)}</button>)}</div>
+          </fieldset>
+          <fieldset><legend className="font-medium mb-2">{t("paper.type")}</legend>
+            <div className="flex gap-2">{(["sans","editorial"] as const).map(typographyMode =>
+              <button key={typographyMode} data-typography-option={typographyMode} className={segment} aria-pressed={prefs.typographyMode === typographyMode}
+                onClick={() => update({typographyMode})}>{t(`paper.${typographyMode}`)}</button>)}</div>
+          </fieldset>
           <fieldset><legend className="font-medium mb-2">{t("settings.font.label")}</legend>
             <div className="flex gap-2">{(["compact","default","comfortable"] as const).map(fontScale =>
               <button key={fontScale} data-font-option={fontScale} className={segment} aria-pressed={prefs.fontScale === fontScale}

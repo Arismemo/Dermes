@@ -1,10 +1,10 @@
+import { useI18n } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw } from "lucide-react";
 import { useInspectorGuard } from "./guard";
 
-const files = { agent: "Agent 记忆 (MEMORY.md)", user: "用户画像 (USER.md)" };
-type Kind = keyof typeof files;
+type Kind = "agent" | "user";
 type MemoryFile = { content: string; exists: boolean; revision: string };
 type MemoryState = { botId: string; canEdit: boolean; unavailable?: string; file: MemoryFile | null };
 type Editor = MemoryFile & { text: string };
@@ -13,6 +13,8 @@ type Props = { profileId: string; baseUrl: string; botId: string; isLocal: boole
 // Mounted only while inspecting memory. The parent keys the panel by endpoint and identity.
 // Both drafts live only here. Switching files never sends the other file's contents to Rust.
 export function MemoryTab({ profileId, baseUrl, botId, isLocal }: Props) {
+  const { t } = useI18n();
+  const files = { agent: t("memory.agent"), user: t("memory.user") };
   const [kind, setKind] = useState<Kind>("agent");
   const [editors, setEditors] = useState<Partial<Record<Kind, Editor>>>({});
   const [reload, setReload] = useState(0);
@@ -81,7 +83,7 @@ export function MemoryTab({ profileId, baseUrl, botId, isLocal }: Props) {
             setError("");
             setSaved(false);
           }}>{files[key]}{dirty(editors[key]) && " •"}</button>)}
-      <button className="ml-auto p-1.5" title="重新读取当前文件" onClick={() => dirty(editor) ? request(refresh) : refresh()} disabled={saving}>
+      <button className="ml-auto p-1.5" title={t("memory.refresh")} onClick={() => dirty(editor) ? request(refresh) : refresh()} disabled={saving}>
         <RefreshCw size={14}/>
       </button>
     </div>
@@ -96,12 +98,12 @@ export function MemoryTab({ profileId, baseUrl, botId, isLocal }: Props) {
           setEditors({ ...editors, [kind]: { ...editor, text: e.target.value } });
         }}/>
       <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-        <span>{count} 字符 · 约 {tokens} Tokens</span>
-        <span role="status" className="ml-auto">{saved ? "已保存" : dirty(editor) ? "尚未保存" : ""}</span>
+        <span>{t("memory.size", { count, tokens })}</span>
+        <span role="status" className="ml-auto">{saved ? t("memory.saved") : dirty(editor) ? t("memory.unsaved") : ""}</span>
         <button className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 disabled:opacity-40"
-          disabled={!dirty(editor) || saving} onClick={save}>{saving ? "保存中…" : "保存记忆"}</button>
+          disabled={!dirty(editor) || saving} onClick={save}>{saving ? t("memory.saving") : t("memory.save")}</button>
       </div>
-      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">仅编辑当前分身的内置记忆。已有会话可能继续使用启动时的快照。</p>
-    </> : !error && <span role="status">正在读取记忆…</span>}
+      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">{t("memory.note")}</p>
+    </> : !error && <span role="status">{t("memory.loading")}</span>}
   </section>;
 }

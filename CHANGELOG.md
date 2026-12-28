@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## 1.0.0 - 2026-12-28
 
+- Added editable paste cards, context warnings, warm paper and serif options, streaming scroll controls, timed traces and isolated question variants.
+- Added device-only conversation archiving and grouped deletion, an English screenshot tour and a fading session scrollbar.
+- Stopped exports when redaction cannot be verified, retained node-key redaction for agent requests and signed local macOS app bundles before packaging.
+
 - Added optional storage of node and agent keys in the macOS Keychain, so that `config.toml` can be kept in a dotfiles repository. The default stays the `0600` file, and Dermes never touches the Keychain unless a node uses it. Keys can be moved back at any time.
 - Saving now follows a symlinked `config.toml` instead of replacing the link.
 - Added an update check in the preferences. It contacts GitHub only when you click it or switch on the check every 7 days, and shows a small blue dot beside the settings gear when a newer version exists.

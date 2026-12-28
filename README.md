@@ -27,7 +27,7 @@ English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 Press `⌘B` to open the sidebar. Pick an agent on the left, then reopen its main chat or press `⌘N` for a separate conversation. Each space remembers where you left off. Press `⌘K` to search conversations and commands or check the active connection.
 
-The interface is available in English, Simplified Chinese and Japanese, and follows the system language by default. These screenshots show the v0.6 UI in Simplified Chinese with sample data and a simulated macOS window frame. Click a screenshot in the tour to enlarge it.
+The interface is available in English, Simplified Chinese and Japanese, and follows the system language by default. The screenshots show Dermes in English with sample data from a fictional cycling app and a simulated macOS window frame. Click a screenshot in the tour to enlarge it.
 
 ## Screenshots
 
@@ -81,6 +81,9 @@ Local memory edits check for concurrent changes. Start a new session to use the 
 ## Features
 
 - **Conversation history.** Browse local chats and sessions from other clients by source. Branch from a reply, or use `⌘⇧N` for a fresh conversation with the default agent.
+- **Reading and editing.** Use `/theme warm` for warm paper and serif replies, or change them separately in Preferences. Scroll up to pause following a reply. A context indicator appears at 75% when capacity is known. Edit a completed question to compare versions. Archive, restore and local deletion apply to the entire group. Explicit `/fork` creates a separate row.
+- **Pasted text.** At 18 lines or 1,200 characters, text becomes an editable card. Use `⌘⇧V` to paste inline. Each card can send up to 200 KB. Local history retains the first 24,000 characters per card. Export before quitting for the full text.
+- **Local archive.** Hover over a conversation to archive it on this Mac. Open **Archived** to restore it. Right-click a conversation or press `Shift+F10` to delete it after confirmation. This removes the local copy and leaves the server session intact. Sessions archived on the server are marked separately.
 - **Roundtables.** Mention another agent with `@` or use `/group` to invite two to four agents to discuss a question. They take turns for up to two rounds and six replies. Press `Esc` to stop the discussion.
 - **Attachments.** Paste a screenshot or drop images, text or source files into the window. Images support up to 8 MB and text files up to 200 KB. Dermes skips common credential filenames such as `.env`, `*.pem` and `*.key`.
 - **Find in conversation.** Press `⌘F` to search the open conversation, including highlighted code. `Enter` or `⌘G` goes to the next match, `Shift`+`Enter` or `⌘⇧G` to the previous one.
@@ -91,7 +94,7 @@ Local memory edits check for concurrent changes. Start a new session to use the 
 
 ## Manage skills
 
-Open the library from `⌘K`, `/skills`, the bottom of the `@` menu or a bot's **管理技能** action. The bot shortcut locks the target. Only enabled skills appear in completion. `/skills install <identifier>` prefills a confirmation, and the official Hermes installer runs its security scan. Use a full GitHub path, `official/…`, an HTTPS SKILL.md URL without credentials or a Hermes install link.
+Open the library from `⌘K`, `/skills`, the bottom of the `@` menu or a bot's **Manage skills** action. The bot shortcut locks the target. Only enabled skills appear in completion. `/skills install <identifier>` prefills a confirmation, and the official Hermes installer runs its security scan. Use a full GitHub path, `official/…`, an HTTPS SKILL.md URL without credentials or a Hermes install link.
 
 Local connections support editing, creating, Finder, opt-out from future bundled sync and explicit Git project trust for both `.hermes/skills` and `.agents/skills`. Only verified Hub and Dermes-created skills can be deleted. SSH Gateway supports installation and toggling with remote Python and PyYAML. Remote HTTP lists enabled skills only. Use `/learn` or hover over a completed reply to append an unsent draft. `/learn <material>`, `/plan` and chained skills go to Hermes. See [protocol and safety notes](docs/13-V05-INTEGRATION.md).
 
@@ -328,10 +331,10 @@ python3 -m pip install playwright pyyaml
 python3 tests/run_all.py    # SSH and browser suites, each in a temporary home folder
 ```
 
-`npm run tauri build` produces a release bundle in `src-tauri/target/release/bundle/`. A plain local build carries only the linker's signature on the executable; to seal the bundle the same way the releases do:
+`npm run tauri build` produces a release bundle in `src-tauri/target/release/bundle/`. Local builds now ad-hoc sign the entire app before creating the disk image. Verify it with
 
 ```sh
-codesign --force --deep --sign - src-tauri/target/release/bundle/macos/Dermes.app
+codesign --verify --deep --strict src-tauri/target/release/bundle/macos/Dermes.app
 ```
 
 ## Documentation

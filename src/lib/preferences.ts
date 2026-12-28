@@ -12,6 +12,8 @@ export type NotificationMode = "off" | "approvals" | "all";
 
 export interface UiPreferences {
   theme: ThemePreference;
+  surfaceStyle: "neutral" | "warm";
+  typographyMode: "sans" | "editorial";
   language: LanguagePreference;
   fontScale: FontScalePreference;
   sendKeyMode: SendKeyMode;
@@ -21,6 +23,8 @@ export interface UiPreferences {
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   theme: "system",
+  surfaceStyle: "neutral",
+  typographyMode: "sans",
   language: "system",
   fontScale: "default",
   sendKeyMode: "enter",
@@ -32,6 +36,8 @@ export function sanitizePreferences(raw: unknown): UiPreferences {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_UI_PREFERENCES };
   const obj = raw as Record<string, unknown>;
   return {
+    surfaceStyle: obj.surfaceStyle === "warm" ? "warm" : "neutral",
+    typographyMode: obj.typographyMode === "editorial" ? "editorial" : "sans",
     theme:
       obj.theme === "light" || obj.theme === "dark" || obj.theme === "system"
         ? obj.theme
@@ -129,6 +135,8 @@ export function applyPreferencesToDom(
   const root = document.documentElement;
   const dark = resolveIsDark(prefs.theme, systemPrefersDark);
   root.dataset.theme = prefs.theme;
+  root.dataset.surface = prefs.surfaceStyle;
+  root.dataset.typography = prefs.typographyMode;
   root.classList.toggle("dark", dark);
   root.style.colorScheme = dark ? "dark" : "light";
   root.lang = locale;

@@ -34,7 +34,7 @@ pub(super) async fn consume_sse(
             Err(EventStreamError::Transport(_)) if tracker.run_id.is_some() => break,
             Err(err) => {
                 let message = format!("SSE 流中断: {}", concise_stream_error(err));
-                let error = ApiFailure::from(message).report(emit);
+                let error = ApiFailure::from(message).redacted(profile).report(emit);
                 return Err(error);
             }
         };
@@ -59,7 +59,14 @@ pub(super) async fn consume_sse(
                 break;
             }
             Step::Fail(events, error) => {
-                events.into_iter().for_each(emit);
+                let error = error.redacted(profile);
+                // 保留 pending_steer 等事件的顺序，两个错误回执必须同样脱敏。
+                for event in events {
+                    match event {
+                        StreamEvent::Error { .. } => emit(error.event()),
+                        other => emit(other),
+                    }
+                }
                 return Err(error);
             }
         }

@@ -367,6 +367,27 @@ fn only_the_active_node_is_read_and_reads_happen_once() {
 }
 
 #[test]
+fn bot_preview_redacts_the_original_node_without_changing_auth_or_serialization() {
+    for case in [Case::in_file(), Case::in_keychain()] {
+        let node = case.after_restart();
+        let coder = node.scoped_to_bot(Some("coder")).unwrap();
+        let architect = coder.scoped_to_bot(Some("architect")).unwrap();
+        assert_eq!(node.api_key, SECRETS[0]);
+        assert_eq!(coder.api_key, SECRETS[1]);
+        assert_eq!(architect.api_key, SECRETS[2]);
+        for scoped in [&coder, &architect] {
+            assert_eq!(
+                crate::delegation::tool_preview(scoped, &SECRETS.join(" ")),
+                "[redacted] [redacted] [redacted]"
+            );
+            assert!(!serde_json::to_string(scoped).unwrap().contains(SECRETS[0]));
+            case.assert_no_secret(&serde_json::to_string(&scoped.to_public()).unwrap());
+            case.assert_no_secret(&format!("{scoped:?}"));
+        }
+    }
+}
+
+#[test]
 fn a_key_typed_into_the_file_is_used_and_moved_in_on_the_next_save() {
     let case = Case::in_keychain();
     let raw = case.raw().replacen("api_key = \"\"", "api_key = \"typed\"", 1);

@@ -1,3 +1,4 @@
+import { useI18n } from "../../lib/i18n";
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Play, Pause, RotateCcw, Trash2, Plus, RefreshCw } from "lucide-react";
@@ -12,6 +13,7 @@ const button = "rounded-lg px-2.5 py-1.5 aria-pressed:bg-black/[.07] dark:aria-p
 export function RoutinesTab({ profileId, botId, bots, native, onCount }: {
   profileId: string; botId: string; bots: BotSummary[]; native: boolean; onCount: (count: number) => void;
 }) {
+  const { t } = useI18n();
   const [all, setAll] = useState(false);
   const [jobs, setJobs] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -88,13 +90,13 @@ export function RoutinesTab({ profileId, botId, bots, native, onCount }: {
 
   return <fieldset className="min-w-0" disabled={busy}>
     <div className="flex items-center px-3 py-2 border-b border-black/[.06] dark:border-white/10">
-      <button className={button + " flex items-center gap-1 mr-auto"} title="新建定时任务"
+      <button className={button + " flex items-center gap-1 mr-auto"} title={t("routines.schedule")}
         onClick={() => { setConfirm(null); if (creating) request(closeForm); else setCreating(true); }}>
-        <Plus size={14}/>新建任务
+        <Plus size={14}/>{t("routines.new")}
       </button>
-      <button className={button} aria-pressed={!all} onClick={() => setAll(false)}>仅看当前身份</button>
-      <button className={button} aria-pressed={all} onClick={() => setAll(true)}>查看全局全部</button>
-      <button className={button} title="刷新任务" onClick={refresh}><RefreshCw size={14} className={loading ? "animate-spin" : ""}/></button>
+      <button className={button} aria-pressed={!all} onClick={() => setAll(false)}>{t("routines.current")}</button>
+      <button className={button} aria-pressed={all} onClick={() => setAll(true)}>{t("routines.all")}</button>
+      <button className={button} title={t("routines.refresh")} onClick={refresh}><RefreshCw size={14} className={loading ? "animate-spin" : ""}/></button>
     </div>
     {creating && <form onSubmit={handleCreate} className="p-3 border-b border-black/[.06] dark:border-white/10">
       <label className="block text-zinc-500 mb-2">新任务归属 @{botId}</label>
@@ -108,7 +110,7 @@ export function RoutinesTab({ profileId, botId, bots, native, onCount }: {
     </form>}
     {error && <p role="alert" className="px-4 py-2 text-rose-600 dark:text-rose-400 whitespace-pre-wrap">{error}</p>}
     <div className="p-2 space-y-1">
-      {!jobs.length && !error && <p className="py-8 text-center text-zinc-500">{loading ? "正在读取任务…" : "暂无例行任务"}</p>}
+      {!jobs.length && !error && <p className="py-8 text-center text-zinc-500">{loading ? t("routines.loading") : t("routines.empty")}</p>}
       {jobs.map(job => <JobRow key={jobKey(job)} job={job} native={native} confirming={confirm === jobKey(job)}
         onAction={handleAction} onDelete={() => confirm === jobKey(job) ? handleAction(job, "delete") : setConfirm(jobKey(job))}/>)}
     </div>

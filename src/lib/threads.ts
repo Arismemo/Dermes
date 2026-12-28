@@ -73,6 +73,9 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
       const message = rawMessage as unknown as ChatMessage;
       messages.push({
         ...message,
+        ...(message.pastedSnippets && { pastedSnippets: Array.isArray(message.pastedSnippets)
+          ? message.pastedSnippets.filter(s => s && typeof s.id === "string" && typeof s.content === "string"
+            && typeof s.preview === "string" && Number.isSafeInteger(s.lineCount)).slice(0, 8) : undefined }),
         activities: undefined,
         ...(message.subagents && { subagents: Array.isArray(message.subagents)
           ? message.subagents.filter(row => row && typeof row.key === "string" && typeof row.title === "string")
@@ -190,6 +193,7 @@ export function forkThreadAt(
   return {
     id: newId,
     title: `${thread.title || "新对话"}（分支）`,
+    ...(thread.noTools && { noTools: true }),
     profileId: thread.profileId,
     // 分支还是同一位专家分身的对话：在分支里说的话照样发给它。
     // 永久主对话和圆桌的身份不带过来，分支就是一段普通对话

@@ -243,6 +243,7 @@ export function applySessionDetail(thread: ChatThread, result: LoadedSessionDeta
   const native = Boolean(detail.sessionId);
   return {
     ...thread, messages,
+    ...(detail.noTools && { noTools: true }),
     remoteSessionId: detail.sessionId || thread.remoteSessionId,
     sessionModel: detail.model ?? thread.sessionModel,
     sessionProvider: detail.provider ?? null,

@@ -727,6 +727,44 @@ async fn production_client_does_not_forward_submissions_to_redirect_targets() {
 }
 
 #[tokio::test]
+async fn bot_errors_redact_node_and_bot_keys_in_both_return_and_channel() {
+    use crate::config::AppConfig;
+    use crate::keychain::testing::FakeVault;
+
+    for (transport, streamed) in [("runs", false), ("responses", false), ("responses", true)] {
+        let (base, log) = spawn_mock(move |_, _| {
+            let error = json!({"message": "sample*root alpha_key beta#key", "code": "server_error"});
+            if streamed {
+                sse_reply(vec![sse("response.failed", &json!({"response": {"error": error}}))])
+            } else {
+                json_reply(500, &json!({"error": error}).to_string())
+            }
+        }).await;
+        let vault = FakeVault::default();
+        vault.insert("profile:local:api_key", "sample*root");
+        vault.insert("profile:local:bot:coder", "alpha_key");
+        vault.insert("profile:local:bot:review", "beta#key");
+        let mut node = profile(&base);
+        node.api_key.clear();
+        node.transport = Some(transport.into());
+        node.credential_store = Some("keychain".into());
+        node.keychain_bots = vec!["coder".into(), "review".into()];
+        let config = vault.manager().fill(AppConfig {
+            active_profile: node.id.clone(), profiles: vec![node],
+        }, None);
+        let (result, events) = run_turn_on(&config.profiles[0], bot_payload("coder")).await;
+        let safe = "[redacted] [redacted] [redacted]";
+        let message = if streamed { safe.to_owned() } else { format!("Hermes 返回 HTTP 500: {safe}") };
+        assert_eq!(result.unwrap_err(), message);
+        assert_eq!(events, [StreamEvent::Error {
+            message, status: (!streamed).then_some(500), code: Some("server_error".into()),
+        }]);
+        assert_eq!(paths_of(&log), [format!("/p/coder/v1/{transport}")]);
+        assert!(has_header(&requests(&log)[0].0, "Authorization: Bearer alpha_key"));
+    }
+}
+
+#[tokio::test]
 async fn submitted_turn_never_switches_endpoint_and_preserves_failure_metadata() {
     for (status, code) in [
         (404, "profile_unknown"), (405, "not_allowed"), (401, "unauthorized"),

@@ -5,7 +5,7 @@ import { active, statusLabel } from "./subagents.ts";
 
 // Project display fields only. Even reopened transcripts can contain a partial input wrapper.
 function visible(text: string) {
-  return text.split(/<(?:context_(?:ref|file|folder|git_diff)|attached_file)\b/i, 1)[0];
+  return text.split(/<(?:context_(?:ref|file|folder|git_diff)|attached_file|pasted_text)\b/i, 1)[0];
 }
 
 const secret = /(?:authorization|cookie|passwd|password|api[_-]?key|secret|access[_-]?key|token|private[_-]?key|missed_steer|output_tail|tool_trace|live_transcript)["'\s]*[:=]|bearer\s+|sk-[\w-]{6,}|gh[pousr]_|github_pat_|AKIA[A-Z0-9]{16}|:\/\/[^/\s]+:[^/\s]+@|steer\s+did\s+not\s+land|data:[^\s,]*;base64,/i;
@@ -58,6 +58,10 @@ export function serializeThreadToMarkdown(thread: ChatThread, exportedAt = new D
       if (refs?.length) out.push("> 引用：" + refs.map(r => "`@" + clean(r) + "`").join(" · "));
       const files = (m.images?.length ?? 0) + (m.attachedFiles?.length ?? 0);
       if (files) out.push("> 附件 " + files + " 份（正文及图片未导出）");
+      for (const snippet of m.pastedSnippets ?? []) {
+        out.push("<details><summary>粘贴片段 · " + Number(snippet.lineCount) + " 行</summary>",
+          body(snippet.content), ...(snippet.truncated ? ["（本机仅保留前 24,000 字符）"] : []), "</details>");
+      }
       out.push(body(m.content), "---");
       continue;
     }

@@ -1,3 +1,5 @@
+import { storedSnippet } from "../lib/pastedSnippets";
+import { ARCHIVE_KEY, parseArchive, type ThreadArchive } from "../lib/threadArchive";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatThread } from "../types";
 import { DRAFTS_KEY, restoreDraftsFromStorage, serializeDraftsForStorage, type Drafts } from "../lib/drafts";
@@ -67,7 +69,12 @@ function withoutImages(list: ChatThread[]): ChatThread[] {
 
 export function persistThreads(list: ChatThread[]) {
   // 恢复审批只信任本次挂载的快照，审批内容不随本地历史落盘。
-  list = list.map(({ recoveredApprovals: _, ...thread }) => thread);
+  list = list.map(({ recoveredApprovals: _, ...thread }) => ({
+    ...thread,
+    messages: thread.messages.map(m => m.pastedSnippets ? {
+      ...m, pastedSnippets: m.pastedSnippets.map(storedSnippet),
+    } : m),
+  }));
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
   } catch {
@@ -106,6 +113,11 @@ export function useThreadStorage(stream: StreamState) {
   const [hiddenRemoteIds, setHiddenRemoteIds] = useState<string[]>(
     loadHiddenSessions
   );
+  const [threadArchive, setThreadArchive] = useState<ThreadArchive>(() => {
+    try { return parseArchive(localStorage.getItem(ARCHIVE_KEY)); }
+    catch { return new Map(); }
+  });
+  const restoredRows = useRef<ThreadArchive>(new Map());
   const threadsRef = useRef(threads);
 
   useEffect(() => {
@@ -160,7 +172,7 @@ export function useThreadStorage(stream: StreamState) {
   };
 
   return {
-    threads, setThreads, threadsRef, draftsBySlot, setDraftsBySlot, hiddenRemoteIds, hideRemoteSession,
+    threadArchive, setThreadArchive, restoredRows, threads, setThreads, threadsRef, draftsBySlot, setDraftsBySlot, hiddenRemoteIds, hideRemoteSession,
     rollbackNotes, appendRollbackNote, liveThread, liveMessage,
   };
 }
