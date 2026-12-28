@@ -1,9 +1,9 @@
 """M11. Production frontend against synthetic channels. No Downloads or Finder access."""
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from playwright.sync_api import sync_playwright, expect
+from browser_support import Server, open_browser
 from workspace_browser import WORKSPACE, Quiet, shot, attach
 
 MOCK = WORKSPACE + r"""
@@ -162,9 +162,8 @@ def check(page, url, mode):
 
 if __name__ == "__main__":
     handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
+    with Server(("127.0.0.1", 0), handler) as server, sync_playwright() as pw, open_browser(pw) as browser:
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(channel="chrome", headless=True)
         for mode in ("light", "dark", "api", "remote", "absent", "late", "late-write"):
             page = browser.new_page(color_scheme="dark" if mode == "dark" else "light",
                                     viewport={"width": 1020, "height": 720})
@@ -175,4 +174,3 @@ if __name__ == "__main__":
             assert not errors, errors
             page.close()
             print(mode, "passed", flush=True)
-        browser.close()

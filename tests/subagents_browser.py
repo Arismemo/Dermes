@@ -1,9 +1,9 @@
 """M10. Production frontend in a disposable profile with synthetic Tauri channels."""
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from playwright.sync_api import sync_playwright, expect
+from browser_support import Server, open_browser
 from workspace_browser import WORKSPACE, Quiet, shot
 
 MOCK = WORKSPACE + r"""
@@ -243,9 +243,8 @@ def check(page, url, mode):
 
 if __name__=="__main__":
     handler=partial(Quiet,directory=str(Path(__file__).resolve().parents[1]/"dist"))
-    with ThreadingHTTPServer(("127.0.0.1",0),handler) as server,sync_playwright() as pw:
+    with Server(("127.0.0.1",0),handler) as server,sync_playwright() as pw, open_browser(pw) as browser:
         Thread(target=server.serve_forever,daemon=True).start()
-        browser=pw.chromium.launch(channel="chrome",headless=True)
         for mode in ("light","dark","timers","late","switch","unverified","rejected","unknown","api","remote"):
             page=browser.new_page(color_scheme="dark" if mode=="dark" else "light",
                 viewport={"width":900 if mode=="dark" else 1220,"height":780})
@@ -256,4 +255,3 @@ if __name__=="__main__":
             assert not errors, errors
             page.close()
             print(mode,"passed",flush=True)
-        browser.close()

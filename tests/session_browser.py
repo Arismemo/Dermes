@@ -1,9 +1,9 @@
 """Run after npm run build with Python Playwright and an existing Chrome. No Tauri or live gateway."""
 from functools import partial
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from playwright.sync_api import sync_playwright, expect
+from browser_support import Quiet, Server, open_browser
 
 MOCK = r"""
 const row = (id, title, source='api_server', updatedAtMs=1) =>
@@ -116,11 +116,6 @@ window.__TAURI_INTERNALS__ = {
   }
 };
 """
-
-class Quiet(SimpleHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
 
 def attach(text, slow=False):
     text.evaluate("""(el,slow)=>{
@@ -881,16 +876,11 @@ window.__TAURI_INTERNALS__.invoke=async(cmd,args={})=>{
 
 if __name__ == "__main__":
     handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
+    with Server(("127.0.0.1", 0), handler) as server, sync_playwright() as pw, open_browser(pw) as browser:
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(channel="chrome", headless=True)
-        try:
-            page = browser.new_page(viewport={"width":1180,"height":740})
-            gateway_regression(browser.new_page(viewport={"width":1180,"height":740}))
-            navigation(page)
-            page.close()
-            api_regression(browser.new_page(viewport={"width":1180,"height":740}))
-            check(browser.new_page(viewport={"width":1180,"height":740}))
-        finally:
-            browser.close()
-            server.shutdown()
+        page = browser.new_page(viewport={"width":1180,"height":740})
+        gateway_regression(browser.new_page(viewport={"width":1180,"height":740}))
+        navigation(page)
+        page.close()
+        api_regression(browser.new_page(viewport={"width":1180,"height":740}))
+        check(browser.new_page(viewport={"width":1180,"height":740}))

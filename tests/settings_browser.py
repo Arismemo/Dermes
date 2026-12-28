@@ -1,9 +1,9 @@
 """Doc 18. Chromium renderer only, with isolated per-case storage and mock IPC."""
 from functools import partial
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from playwright.sync_api import expect, sync_playwright
+from browser_support import Server, open_browser
 from workspace_browser import Quiet, WORKSPACE, shot
 
 SCRIPT = WORKSPACE + r"""
@@ -275,10 +275,9 @@ def nodes(page):
 
 if __name__ == "__main__":
     handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
+    with Server(("127.0.0.1", 0), handler) as server, sync_playwright() as pw, open_browser(pw) as browser:
         url = f"http://127.0.0.1:{server.server_port}/"
         Thread(target=server.serve_forever, daemon=True).start()
-        browser = pw.chromium.launch(channel="chrome", headless=True)
         failures = []
         for case in (placement, single, appearance, commands, interaction, nodes):
             page = browser.new_page(viewport={"width":1200, "height":800}, reduced_motion="reduce")
@@ -295,6 +294,5 @@ if __name__ == "__main__":
                 shot(page, "settings-failure-" + case.__name__)
             finally:
                 page.close()
-        browser.close()
         if failures:
             raise ExceptionGroup("Settings failures", failures)
