@@ -60,6 +60,8 @@ impl From<RpcError> for ApiFailure {
                     "not_found" => "网关未找到可访问的目标，请核实原分身和会话",
                     "permission_denied" => "没有权限执行此操作",
                     "unknown_execution" => "上次执行结果未知，请重新打开会话核实",
+                    "provider_reauth_required" => "目标渠道需要重新认证，请先在 Hermes 中登录或选择其他渠道",
+                    "model_resolution_failed" => "无法使用所选渠道或模型，请核对渠道和模型名称",
                     "session_busy" => "会话正在运行，请稍后操作",
                     "stale_generation" | "revision_conflict" => "会话已变化，请重新打开后核实",
                     _ if code == -32601 => "服务端不支持此操作",
@@ -466,6 +468,77 @@ impl NativeGatewayTransport {
             return Err("未确认未决轮次已解锁".into());
         }
         Ok(())
+    }
+
+    // Hermes resolves the frozen session provider before applying a one-turn
+    // model_override. A user pick must move the route itself, even when the
+    // old provider can no longer authenticate. Never persist an inferred route.
+    pub(super) async fn select_model(
+        &self, before: Value, id: &str, request: &str, model: Option<&str>,
+        provider: Option<&str>, current: impl FnOnce() -> bool,
+    ) -> Result<Value, String> {
+        let scoped = |snap: &Value| {
+            snap["session_id"] == id && snap["authority_epoch"] == self.meta()["authority_epoch"]
+                && snap["info"]["profile_id"] == self.meta()["profile_id"]
+                && !read_only(snap)
+        };
+        if !scoped(&before) || !current() || before["running"] != false
+            || before["pending"] != json!([]) || before["prompts"] != json!([])
+            || before["queue_held"] == true
+            || !(before["open_requests"].is_null() || before["open_requests"] == json!([]))
+        {
+            return Err("会话已变化、只读或正在运行，无法切换模型".into());
+        }
+        let revision = before["revision"].as_u64().ok_or("缺少会话修订号")?;
+        let generation = before["execution_generation"].as_u64().ok_or("缺少会话代次")?;
+        let matches = |snap: &Value| {
+            model.is_some_and(|m| snap["info"]["model"] == m)
+                && provider.is_none_or(|p| snap["info"]["provider"] == p)
+        };
+        if matches(&before) {
+            return Ok(before);
+        }
+        if model.is_some_and(|m| m.trim().is_empty() || m.eq_ignore_ascii_case("reset")) {
+            return Err("无效的模型名称".into());
+        }
+        let mut payload = json!({"model":model.unwrap_or("reset")});
+        if let (Some(_), Some(p)) = (model, provider) {
+            payload["provider"] = json!(p);
+        }
+        let result = self.rpc("session.mutate", json!({
+            "session_id":id, "request_id":request, "operation":"model","payload":payload,
+            "expected_revision":revision, "expected_generation":generation
+        })).await?;
+        if result["status"] == "confirmation_required" {
+            return Err("此模型需要额外确认，请先在 Hermes 中确认后重新打开会话".into());
+        }
+        let noop = result["status"] == "noop";
+        if result["status"] == "deferred" {
+            return Err("网关已延后切换，请等待会话空闲后重新打开核实".into());
+        }
+        if !noop && (result["session_id"] != id || result["operation"] != "model"
+            || result["revision"].as_u64().is_none_or(|n| n <= revision))
+        {
+            return Err("未确认模型切换，请重新打开会话核实".into());
+        }
+        let after = self.resume(id).await?;
+        if !scoped(&after) || (!noop && after["revision"] != result["revision"])
+            || (model.is_some() && !matches(&after))
+            || required(&after["info"], "model").is_err()
+            || after["info"]["model"] != result["model"]
+        {
+            return Err("网关返回的模型与选择不符，请重新打开会话核实".into());
+        }
+        Ok(after)
+    }
+
+    pub(crate) async fn switch_model(
+        &self, id: &str, request: &str, model: Option<&str>, provider: Option<&str>,
+        current: impl FnOnce() -> bool,
+    ) -> Result<Value, String> {
+        let snapshot = self.resume(id).await?;
+        let after = self.select_model(snapshot, id, request, model, provider, current).await?;
+        Ok(json!({"model":after["info"]["model"],"provider":after["info"]["provider"]}))
     }
 
     pub(crate) async fn compact(&self, id: &str, request: &str, current: impl FnOnce() -> bool) -> Result<String, String> {

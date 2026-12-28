@@ -83,6 +83,8 @@ pub struct SendMessagePayload {
     #[serde(default)]
     pub provider_override: Option<String>,
     #[serde(default)]
+    pub pin_session_model: bool,
+    #[serde(default)]
     pub reasoning_effort: Option<String>,
     pub skill_hint: Option<String>,
     /// 接续服务端上已有的会话时给它的 id（例如从 CLI 里点开的历史会话）。
@@ -1842,6 +1844,7 @@ mod tests {
             ssh_refs: None,
             model_override: None,
             provider_override: None,
+            pin_session_model: false,
             reasoning_effort: None,
             skill_hint: None,
             session_id: None,

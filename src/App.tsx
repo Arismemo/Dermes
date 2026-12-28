@@ -210,6 +210,7 @@ interface TurnRequest {
   conversationHistory: HistoryTurn[];
   workingDir: string | null;
   modelOverride: ModelOption | null;
+  pinSessionModel?: boolean;
   reasoningEffort?: string | null;
   skillHint: string | null;
   /** 发给哪位专家分身，null 就是 default */
@@ -1028,14 +1029,41 @@ export const App: React.FC = () => {
 
   const handleSetWorkingDir = (dir: string | null) => overrideFor({ workingDir: dir?.trim() || null });
 
-  const applyCompute = (value: ModelOption | null, level: string | null) => {
+  const applyCompute = async (value: ModelOption | null, level: string | null, effortOnly = false) => {
     if (draftSlotKeyOf(navRef.current) !== draftKey) return;
     const model = normalizeModelOverride(value);
     const selected = model ?? findCatalogModel(models, compute.provider, compute.modelId);
     const declared = selected && findCatalogModel(models, selected.provider, selected.id);
     const valid = level && effortsForModel(declared).includes(level) ? level : null;
+    const remote = native && !round && currentThread?.remoteSessionId;
+    if (remote && (model || (!effortOnly && activeModelOverride))) {
+      if (sendPendingRef.current || activeRequestIdRef.current || restoring.current || reading ||
+          readError || currentThread?.readOnly || blockedByRecovery || !connection?.ok) {
+        showToast("当前会话暂时无法切换模型，草稿已保留");
+        return;
+      }
+      const pending = Symbol();
+      const origin = selection.current;
+      sendPendingRef.current = pending;
+      try {
+        const route = await invoke<{ model: string; provider: string | null }>("switch_session_model", {
+          profileId: activeProfileId, botId: activeBotId, sessionId: remote,
+          requestId: newRequestId(), model: model?.id ?? null, provider: model?.provider || null,
+        });
+        if (origin !== selection.current || draftSlotKeyOf(navRef.current) !== draftKey) return;
+        const accept = (t: ChatThread) => t.id === activeThreadId && t.remoteSessionId === remote
+          ? { ...t, sessionModel: route.model, sessionProvider: route.provider } : t;
+        setPreview(prev => prev && accept(prev));
+        setThreads(prev => prev.map(accept));
+      } catch (error) {
+        if (origin === selection.current) showToast("切换模型失败，草稿已保留 · " + errorText(error));
+        return;
+      } finally {
+        if (sendPendingRef.current === pending) sendPendingRef.current = null;
+      }
+    }
     if (value && declared) rememberSelection(computeScope, declared, valid);
-    const sameBase = model && keyOf(model) === modelKeyOf(baseCompute.provider, baseCompute.modelId);
+    const sameBase = !remote && model && keyOf(model) === modelKeyOf(baseCompute.provider, baseCompute.modelId);
     const sessionLevel = sameBase && valid === baseCompute.reasoningEffort ? null : valid;
     overrideFor({
       modelOverride: sameBase ? null : model,
@@ -1047,7 +1075,7 @@ export const App: React.FC = () => {
   const changeEffort = (level: string | null) => {
     const selected = findCatalogModel(models, compute.provider, compute.modelId);
     if (!activeModelOverride && selected) rememberSelection(computeScope, selected, level);
-    applyCompute(activeModelOverride, !activeModelOverride && level === baseCompute.reasoningEffort ? null : level);
+    void applyCompute(activeModelOverride, !activeModelOverride && level === baseCompute.reasoningEffort ? null : level, true);
   };
 
   const handleForkCurrentThread = () => {
@@ -1500,6 +1528,7 @@ export const App: React.FC = () => {
           workingDir: request.workingDir,
           modelOverride: request.modelOverride?.id ?? null,
           providerOverride: request.modelOverride?.provider ?? null,
+          pinSessionModel: request.pinSessionModel,
           reasoningEffort: request.reasoningEffort,
           skillHint: request.skillHint,
           // 发给哪位专家分身，不带就是 default
@@ -1961,6 +1990,7 @@ export const App: React.FC = () => {
         conversationHistory,
         workingDir: submitDir,
         modelOverride: compute.requestModel,
+        pinSessionModel: native && !!activeModelOverride,
         reasoningEffort: compute.reasoningEffort,
         skillHint,
         botId: botId === "default" ? null : botId,

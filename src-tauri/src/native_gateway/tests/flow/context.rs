@@ -131,3 +131,60 @@ async fn context_only_advertised_read_no_replay() {
         assert!(r.is_err());
     }
 }
+
+#[tokio::test]
+async fn model_pick_fences_and_verifies_the_provider_even_with_same_model_name() {
+    let f = Fixture::new().await;
+    let (g, mut ws, _ticket) = f.pair("coder").await;
+    let mut picked = idle(&f);
+    picked["revision"] = json!(5);
+    picked["info"]["provider"] = json!("new");
+    let receipt = json!({"session_id":"desk","operation":"model","model":"test",
+                        "provider":"new","revision":5,"execution_generation":12});
+    let ((), ()) = tokio::join!(async {
+        let result = g.switch_model("desk","once",Some("test"),Some("new"),|| true).await.unwrap();
+        assert_eq!(result, json!({"model":"test","provider":"new"}));
+        assert!(g.switch_model("desk","same",Some("test"),Some("new"),|| true).await.is_ok());
+        assert!(g.switch_model("desk","stale",Some("test"),Some("new"),|| true).await.is_err());
+        assert!(g.switch_model("desk","reset",None,None,|| true).await.is_ok());
+    }, async {
+        reply(&mut ws, "session.resume", idle(&f)).await;
+        let params = reply(&mut ws, "session.mutate", receipt.clone()).await;
+        assert_eq!(params,json!({"session_id":"desk","request_id":"once","operation":"model",
+            "payload":{"model":"test","provider":"new"},"expected_revision":4,"expected_generation":11}));
+        reply(&mut ws, "session.resume", picked.clone()).await;
+        reply(&mut ws, "session.resume", picked.clone()).await;
+        reply(&mut ws, "session.resume", idle(&f)).await;
+        reply(&mut ws, "session.mutate", receipt).await;
+        reply(&mut ws, "session.resume", idle(&f)).await;
+        reply(&mut ws, "session.resume", picked.clone()).await;
+        let reset = reply(&mut ws, "session.mutate", json!({"status":"noop","model":"test"})).await;
+        assert_eq!(reset["payload"], json!({"model":"reset"}));
+        reply(&mut ws, "session.resume", picked).await;
+    });
+}
+
+#[tokio::test]
+async fn legacy_draft_switch_refused_before_submission_or_attachment_upload() {
+    let f = Fixture::new().await;
+    let (g, mut ws, _ticket) = f.pair("coder").await;
+    let (tx, _rx) = channel();
+    let mut p = payload(Some("desk"));
+    p.images = vec![hermes_image()];
+    p.model_override = Some("astra".into());
+    p.provider_override = Some("codex".into());
+    p.pin_session_model = true;
+    let (outcome, ()) = tokio::join!(g.execute(p, Default::default(), tx), async {
+        reply(&mut ws, "session.resume", idle(&f)).await;
+        let req = reply(&mut ws, "session.mutate", json!({"status":"confirmation_required"})).await;
+        assert_eq!(req["payload"], json!({"model":"astra","provider":"codex"}));
+    });
+    assert!(outcome.unwrap_err().message.contains("额外确认"));
+    for field in ["running","queue_held"] {
+        let mut busy = idle(&f);
+        busy[field] = json!(true);
+        assert!(g.select_model(busy,"desk","busy",Some("astra"),None,|| true).await.is_err());
+    }
+    assert!(g.select_model(idle(&f),"other","cross",Some("astra"),None,|| true).await.is_err());
+    assert!(g.select_model(idle(&f),"desk","stale",Some("astra"),None,|| false).await.is_err());
+}

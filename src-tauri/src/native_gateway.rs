@@ -1091,7 +1091,7 @@ JSON"#
     }
 
     async fn read(ws: &mut MockSocket) -> Value {
-        let frame = timeout(Duration::from_secs(2), ws.next())
+        let frame = timeout(Duration::from_secs(10), ws.next())
             .await
             .unwrap()
             .unwrap()

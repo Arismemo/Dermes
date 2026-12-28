@@ -89,6 +89,27 @@ interface PaletteAction {
   section?: string;
 }
 
+// Index commands by stable ID. Keep aliases out of user titles, routing IDs
+// and the searchable model catalog so each command appears only once.
+const commandAliases: Record<string, string> = {
+  compute: "model models switch model change model provider providers channel compute lens reasoning effort 算力透镜 切换模型 模型切换 切换渠道 供应商 推理强度 思考程度",
+  "new-chat": "new chat new conversation new session 新建会话 新对话",
+  "default-chat": "new default chat default session 默认会话",
+  "open-jobs": "cron jobs schedules automation 自动化 计划任务",
+  "open-bots": "agents bots profiles persona 专家分身 机器人",
+  skills: "skill library manage skills 技能管理",
+  memory: "memory memories 记忆管理",
+  "open-roundtable": "group roundtable round table 群聊",
+  "set-cwd": "cwd working directory workspace folder 工作区 文件夹",
+  "toggle-sidebar": "toggle sidebar side bar 侧栏 边栏",
+  "open-config": "settings preferences configuration api key 设置 偏好设置",
+  "refresh-health": "refresh health status connection reconnect 刷新 重连",
+  context: "context usage tokens 上下文用量",
+  export: "export markdown save 保存",
+  rollback: "rollback restore checkpoints 恢复 快照",
+  fork: "fork branch copy conversation 派生",
+};
+
 const MODEL_LIMIT = 8;
 const THREAD_LIMIT = 12;
 const SEARCH_THREAD_LIMIT = 20;
@@ -174,7 +195,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const keywordHits = (action: PaletteAction) =>
       !q ||
       action.label.toLowerCase().includes(q) ||
-      (action.hint ?? "").toLowerCase().includes(q);
+      (action.hint ?? "").toLowerCase().includes(q) ||
+      Boolean(commandAliases[action.id]?.includes(q));
     // 有搜索词时先在全量里匹配、再截断。先截断再过滤的话，排在前面的会把后面的永远挡住
     const keep = (list: PaletteAction[], limit: number) =>
       q ? takeMatching(list, keywordHits, limit) : list.slice(0, limit);
@@ -433,7 +455,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     ];
 
     return [
-      ...keep(baseList, Infinity),
+      ...keep(baseList, Infinity).sort((a, b) =>
+        Number(!!commandAliases[b.id]?.includes(q) && !!q) - Number(!!commandAliases[a.id]?.includes(q) && !!q)),
       ...keep(threadActions, q ? SEARCH_THREAD_LIMIT : THREAD_LIMIT),
       ...modelActions,
     ];

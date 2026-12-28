@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## 0.6.1 - 2026-12-28
 
+- Refined both sidebar dividers with a thin neutral hover line and a stronger drag indicator, keeping the same grab area.
 - Fixed Markdown exports where a steering note inside a redacted field could split the following paragraph.
 - Fixed SSH Gateway and skill CLI discovery on non-login remote shells, including user-level Python packages and previous symlinked skills.
 - Fixed reasoning-only submissions when a new Gateway session has no model yet.

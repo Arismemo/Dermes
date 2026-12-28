@@ -285,9 +285,9 @@ impl NativeGatewayTransport {
         if !attachments.is_empty() {
             params["attachments"] = Value::Array(attachments);
         }
-        // The authority rejects top-level provider / reasoning_effort. The one-turn
-        // override leaves the session's frozen model and the user's configuration intact.
-        if p.model_override.is_some() || p.reasoning_effort.is_some() {
+        // An explicit pick is already bound. Only effort and non-persistent
+        // routes (for example a roundtable speaker) need a one-turn override.
+        if (!p.pin_session_model && p.model_override.is_some()) || p.reasoning_effort.is_some() {
             let info = &snapshot["info"];
             let snapshot_model = required(info, "model").ok().filter(|m| *m != "hermes-agent");
             let profile_model = self.profile.model.trim();
@@ -390,6 +390,17 @@ impl NativeGatewayTransport {
         if p.workspace_context.is_some() && (self.local_home.is_none() || snapshot["info"]["terminal_backend"] != "local") {
             return Err("会话未确认使用本机终端，未发送工作区引用".to_owned().into());
         }
+        // A saved pre-upgrade draft, an unbound Bot Chat or a new session
+        // may not have gone through the picker on this session yet.
+        let snapshot = if p.pin_session_model {
+            let target = p.session_id.clone().unwrap_or_else(|| sid.to_owned());
+            let model = p.model_override.as_deref().ok_or_else(|| "缺少目标模型".to_string())?;
+            self.select_model(snapshot, &target, &format!("model-{}", p.request_id),
+                Some(model), p.provider_override.as_deref(), || true).await?
+        } else {
+            snapshot
+        };
+        let sid = required(&snapshot, "session_id")?;
         let mut resolved = None;
         if let Some(refs) = p.ssh_refs.take() {
             let root = self.check_host(&snapshot["info"])?;
