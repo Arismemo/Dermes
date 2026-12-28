@@ -13,15 +13,16 @@ import { botAccentHex } from "./bots.ts";
  */
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
-const ts = require("typescript");
+const { API, ModuleKind, JsxEmit, ScriptTarget } = require("typescript/sync");
+const ts = new API();
 
 for (const extension of [".ts", ".tsx"]) {
   require.extensions[extension] = (module, filename) => {
     const { outputText } = ts.transpileModule(fs.readFileSync(filename, "utf8"), {
       compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        jsx: ts.JsxEmit.ReactJSX,
-        target: ts.ScriptTarget.ES2021,
+        module: ModuleKind.CommonJS,
+        jsx: JsxEmit.ReactJSX,
+        target: ScriptTarget.ES2021,
         esModuleInterop: true,
       },
       fileName: filename,
