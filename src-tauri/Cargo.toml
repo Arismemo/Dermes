@@ -17,8 +17,8 @@ tauri = { version = "2", features = ["macos-private-api"] }
 window-vibrancy = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
-dirs = "5"
+toml = "1.2"
+dirs = "7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 eventsource-stream = "0.2"

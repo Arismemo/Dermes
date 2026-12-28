@@ -361,7 +361,7 @@ export const App: React.FC = () => {
   const [streamingBotId, setStreamingBotId] = useState<string | null>(null);
 
   // 读到的正文在增量回调中同步累积，不依赖 React 提交或下一帧。
-  const streamBody = useRef<{ id: string; snapshot: () => string; flush: () => void }>();
+  const streamBody = useRef<{ id: string; snapshot: () => string; flush: () => void } | undefined>(undefined);
   const pendingTextRef = useRef("");
   const pendingReasoningRef = useRef("");
   const rafIdRef = useRef<number | null>(null);
@@ -372,7 +372,7 @@ export const App: React.FC = () => {
   const streamJustEndedRef = useRef(false);
   const threadsRef = useRef(threads);
   // 正在跑的这一轮属于哪个请求、哪个对话。事件回调和全局快捷键只认这两位
-  const childScope = useRef<ChildScope>();
+  const childScope = useRef<ChildScope | undefined>(undefined);
   const activeRequestIdRef = useRef<string | null>(null);
   const streamingThreadIdRef = useRef<string | null>(null);
   const pendingApprovalRef = useRef<PendingApproval | null>(null);
