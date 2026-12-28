@@ -451,6 +451,10 @@ fn write_config(path: &Path, cfg: &AppConfig) -> Result<(), String> {
 /// 把内容写成一个只有本用户可读写的文件。文件里有明文 api_key。
 /// 先写同目录下的临时文件再改名，中途失败不会留下半份配置盖掉原来那份。
 fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    // 放在 dotfiles 仓库里的配置通常是一个符号链接。要改的是它指向的文件，不是把链接换掉，
+    // 否则仓库里那份文件从此不再更新
+    let target = path.is_symlink().then(|| fs::canonicalize(path).ok()).flatten();
+    let path = target.as_deref().unwrap_or(path);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("无法创建配置目录 {}: {}", parent.display(), e))?;
@@ -723,6 +727,21 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec!["config.toml".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_link_updates_the_linked_file() {
+        let dir = TempDir::new("link");
+        let path = dir.config_path();
+        let real = dir.0.join("dotfiles.toml");
+        write_config(&real, &sample_config()).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../../dotfiles.toml", &path).unwrap();
+        save_active_profile_at(&path, "remote-dev").unwrap();
+        assert!(path.is_symlink());
+        assert_eq!(load_config_at(&real).unwrap().active_profile, "remote-dev");
+        assert_eq!(mode_of(&real), 0o600);
     }
 
     #[test]
