@@ -27,7 +27,7 @@ const languages = { "zh-CN": "简体中文", en: "English", ja: "日本語" };
 const shortcuts: [string, TranslationKey][] = [
   ["⌘K", "shortcut.commands"], ["⌘M", "shortcut.compute"],
   ["⌘I", "shortcut.inspector"], ["⌘B", "shortcut.sidebar"],
-  ["⌘N", "shortcut.new"], ["⌘⇧N", "palette.defaultChat"],
+  ["⌘F", "shortcut.find"], ["⌘N", "shortcut.new"], ["⌘⇧N", "palette.defaultChat"],
   ["⌘1–9", "shortcut.switch"], ["⌘⇧E", "shortcut.export"],
   ["⌘,", "app.settings"], ["⌘⇧,", "shortcut.config"],
 ];

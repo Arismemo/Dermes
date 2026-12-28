@@ -6,6 +6,11 @@ import type { ResolvedLocale } from "./preferences.ts";
  */
 export const ZH_CN = {
   "close": "关闭",
+  "shortcut.find": "查找当前对话",
+  "find.placeholder": "查找当前对话…",
+  "find.previous": "上一处 (⇧↵)",
+  "find.next": "下一处 (↵)",
+  "find.close": "关闭查找 (Esc)",
   "shortcut.commands": "命令面板与搜索",
   "shortcut.compute": "算力透镜",
   "shortcut.inspector": "智能体档案台",
@@ -169,6 +174,11 @@ type Dictionary = Record<TranslationKey, string>;
 
 export const EN_US: Dictionary = {
   "close": "Close",
+  "shortcut.find": "Find in Chat",
+  "find.placeholder": "Find in chat…",
+  "find.previous": "Previous match (⇧↵)",
+  "find.next": "Next match (↵)",
+  "find.close": "Close find (Esc)",
   "shortcut.commands": "Commands & Search",
   "shortcut.compute": "Model & Reasoning",
   "shortcut.inspector": "Agent Inspector",
@@ -322,6 +332,11 @@ export const EN_US: Dictionary = {
 
 export const JA_JP: Dictionary = {
   "close": "閉じる",
+  "shortcut.find": "チャット内を検索",
+  "find.placeholder": "チャット内を検索…",
+  "find.previous": "前の一致 (⇧↵)",
+  "find.next": "次の一致 (↵)",
+  "find.close": "検索を閉じる (Esc)",
   "shortcut.commands": "コマンドと検索",
   "shortcut.compute": "モデルと推論",
   "shortcut.inspector": "エージェント管理台",

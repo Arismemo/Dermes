@@ -643,6 +643,7 @@ fn sync_native_preferences(app: tauri::AppHandle, theme: Option<String>, locale:
                     "dermes-minimize" => ["最小化", "Minimize", "最小化"],
                     "dermes-key-B" => ["切换侧栏", "Toggle Sidebar", "サイドバー切替"],
                     "dermes-key-I" => ["智能体档案台", "Agent Inspector", "エージェント管理台"],
+                    "dermes-key-F" => ["查找…", "Find…", "検索…"],
                     "dermes-key-N" => ["新建对话", "New Chat", "新規チャット"],
                     "dermes-key-Shift+N" => ["新建默认 Hermes 对话", "New Hermes Chat", "新規 Hermes チャット"],
                     "dermes-key-Shift+E" => ["导出当前对话为 Markdown", "Export Markdown", "Markdown で書き出す"],
@@ -1265,7 +1266,7 @@ fn menu_action(id: &str) -> Option<MenuAction> {
             };
             matches!(
                 key,
-                "B" | "I" | "N" | "E" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+                "B" | "I" | "N" | "E" | "F" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
             )
             .then(|| MenuAction { kind: "shortcut", key: Some(key.to_owned()), shift })
         }
@@ -1284,6 +1285,7 @@ mod menu_action_tests {
             ("dermes-settings", json!({"kind": "settings", "key": null, "shift": false})),
             ("dermes-config", json!({"kind": "config", "key": null, "shift": false})),
             ("dermes-key-B", json!({"kind": "shortcut", "key": "B", "shift": false})),
+            ("dermes-key-F", json!({"kind": "shortcut", "key": "F", "shift": false})),
             ("dermes-key-9", json!({"kind": "shortcut", "key": "9", "shift": false})),
             ("dermes-key-Shift+N", json!({"kind": "shortcut", "key": "N", "shift": true})),
         ] {
@@ -1311,6 +1313,14 @@ pub fn run() {
             application.insert(&MenuItem::with_id(app, "dermes-settings", "偏好设置…", true, Some("Cmd+Comma"))?, 2)?;
             application.insert(&MenuItem::with_id(app, "dermes-config", "编辑 config.toml…", true, Some("Cmd+Shift+Comma"))?, 3)?;
             application.insert(&tauri::menu::PredefinedMenuItem::separator(app)?, 4)?;
+        }
+        // 默认的 Edit 菜单没有固定 id，只能按标题找。找不到也不要紧，⌘F 会直接到达 WebView
+        for item in menu.items()? {
+            let Some(edit) = item.as_submenu() else { continue };
+            if edit.text()? == "Edit" {
+                edit.append(&tauri::menu::PredefinedMenuItem::separator(app)?)?;
+                edit.append(&MenuItem::with_id(app, "dermes-key-F", "查找…", true, Some("Cmd+F"))?)?;
+            }
         }
         if let Some(item) = menu.get(WINDOW_SUBMENU_ID) {
             if let Some(window) = item.as_submenu() {
