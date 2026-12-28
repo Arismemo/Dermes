@@ -1,0 +1,637 @@
+import { useCallback, useRef, useState, type RefObject } from "react";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { ChatMessage, ChatThread, ModelOption, PendingApproval, StreamEvent } from "../types";
+import { makeAnchor, markUndelivered, updateAddition } from "../lib/additions";
+import { apiFailure, failureNotice, type ApiFailureKind } from "../lib/apiErrors";
+import type { ComposerDraft } from "../lib/drafts";
+import { mergeChild, type ChildScope } from "../lib/subagents";
+import { settleTurn, withRequestedApproval, type ApprovalChoice, type HistoryTurn } from "../lib/threads";
+import { botForSpace, draftSlotKeyOf, type WorkspaceNavState } from "../lib/workspaceNav";
+import { errorText } from "./shared";
+import type { SessionDirectories } from "./useSessionDirectories";
+import type { ThreadStorage } from "./useThreadStorage";
+
+/** 发起一轮流式回答要的东西。消息怎么续接（响应链、会话 id、补种的历史）由调用方定好 */
+export interface TurnRequest {
+  workspaceContext?: string;
+  sshRefs?: { target: string; filePaths: string[]; includeGitDiff: boolean };
+  requestId: string;
+  threadId: string;
+  /** 已经追加进对话的占位回答，事件到达后往它上面写 */
+  assistantMessage: ChatMessage;
+  prompt: string;
+  images: { name: string; dataUrl: string }[];
+  sessionKey: string;
+  previousResponseId: string | null;
+  sessionId: string | null;
+  conversationHistory: HistoryTurn[];
+  workingDir: string | null;
+  modelOverride: ModelOption | null;
+  pinSessionModel?: boolean;
+  reasoningEffort?: string | null;
+  skillHint: string | null;
+  /** 发给哪位专家分身，null 就是 default */
+  botId: string | null;
+}
+
+/** 一轮流式回答结束时的情况 */
+export interface TurnOutcome {
+  /** 已经生成出来的正文 */
+  text: string;
+  /** 用户按 Esc 打断的 */
+  aborted: boolean;
+  /** 出错时的原因 */
+  error: string | null;
+}
+
+/**
+ * 正在生成的这一轮的状态。存储、会话目录和圆桌都要读它，
+ * 所以在它们之前建好，再交给 useStreamController 驱动
+ */
+export function useStreamState() {
+  const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  // 正在生成的这一轮属于哪位分身，侧栏花名册里它的色点会呼吸
+  const [streamingBotId, setStreamingBotId] = useState<string | null>(null);
+  const [admitted, setAdmitted] = useState(false);
+  // 流进行期间只保存关键状态，流结束立即写一次，其余时候空闲 400ms 防抖写
+  const streamingRef = useRef(false);
+  const streamJustEndedRef = useRef(false);
+  // 正在跑的这一轮属于哪个请求、哪个对话。事件回调和全局快捷键只认这两位
+  const activeRequestIdRef = useRef<string | null>(null);
+  const streamingThreadIdRef = useRef<string | null>(null);
+  const pendingApprovalRef = useRef<PendingApproval | null>(null);
+
+  // 正在进行的这一场圆桌。Esc 之后记下"用户叫停了"，调度器在请下一位发言之前看到就收场。
+  // 给各位成员看的讨论记录也记在这里
+  const roundtableRef = useRef<{
+    threadId: string;
+    cancelled: boolean;
+    transcript: ChatMessage[];
+  } | null>(null);
+  // 发送前的准备（给永久 Bot Chat 绑会话）期间不算空闲，连按回车不会发出两条
+  const sendPendingRef = useRef<symbol | null>(null);
+  const restoring = useRef(false);
+  return {
+    activeRequestId, setActiveRequestId, streamingBotId, setStreamingBotId, admitted, setAdmitted,
+    streamingRef, streamJustEndedRef, activeRequestIdRef, streamingThreadIdRef, pendingApprovalRef,
+    roundtableRef, sendPendingRef, restoring,
+  };
+}
+
+export type StreamState = ReturnType<typeof useStreamState>;
+
+interface Args {
+  stream: StreamState;
+  storage: ThreadStorage;
+  session: SessionDirectories;
+  navRef: RefObject<WorkspaceNavState>;
+  draftKey: string;
+  updateDraft: (change: (current: ComposerDraft) => ComposerDraft) => void;
+  showToast: (text: string, path?: string) => void;
+  onSkillsChanged: () => void;
+}
+
+/** 单轮流式回答：发起、逐帧合并增量、停止、插话、审批，以及结果未知时的解锁 */
+export function useStreamController({
+  stream, storage, session, navRef, draftKey, updateDraft, showToast, onSkillsChanged,
+}: Args) {
+  const {
+    setActiveRequestId, setStreamingBotId, setAdmitted, streamingRef, streamJustEndedRef,
+    activeRequestIdRef, streamingThreadIdRef, roundtableRef,
+  } = stream;
+  const { setThreads, threadsRef } = storage;
+  const { activeProfileId, activeBotId, connection, native, setPreview, recordDenial, readThread } = session;
+
+  // 读到的正文在增量回调中同步累积，不依赖 React 提交或下一帧。
+  const streamBody = useRef<{ id: string; snapshot: () => string; flush: () => void } | undefined>(undefined);
+  const pendingTextRef = useRef("");
+  const pendingReasoningRef = useRef("");
+  const rafIdRef = useRef<number | null>(null);
+  const streamSupportsSteer = useRef(false);
+  const childScope = useRef<ChildScope | undefined>(undefined);
+
+  // 这一轮生成结束：放开输入框，之后写盘不再推迟
+  const releaseStream = useCallback(() => {
+    // 没来得及渲染的增量帧一并作废，否则下一帧会把已经结束的消息继续往下写
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    streamBody.current = undefined;
+    childScope.current = undefined;
+    activeRequestIdRef.current = null;
+    streamingThreadIdRef.current = null;
+    setActiveRequestId(null);
+    setStreamingBotId(null);
+    streamingRef.current = false;
+    streamJustEndedRef.current = true;
+  }, []);
+
+  // 按下 Esc：停掉正在生成的那一轮。圆桌进行中的话，整场一起叫停
+  const handleCancelStream = useCallback(async () => {
+    const requestId = activeRequestIdRef.current;
+    if (!requestId) return;
+    // 先记下这次取消，残余事件从此失效
+    const cancelledThreadId = streamingThreadIdRef.current;
+    streamBody.current?.flush();
+    releaseStream();
+    pendingTextRef.current = "";
+    pendingReasoningRef.current = "";
+    // 调度器在请下一位发言之前会看到它，不再往下进行
+    if (roundtableRef.current) roundtableRef.current.cancelled = true;
+    // 在等待停止回执之前结算当前轮，迟到回执不能取消下一轮。
+    setThreads((prev) =>
+      prev.map((thread) => thread.id !== cancelledThreadId ? thread : ({
+        ...thread,
+        messages: thread.messages.map((message) =>
+          message.status === "streaming"
+            ? {
+                ...message,
+                status: "cancelled" as const,
+                activities: undefined,
+                toolCalls: (message.toolCalls || []).map((call) =>
+                  call.status === "running"
+                    ? { ...call, status: "done" as const }
+                    : call
+                ),
+                pendingApproval:
+                  message.pendingApproval &&
+                  !message.pendingApproval.resolvedChoice
+                    ? { ...message.pendingApproval, resolvedChoice: "cancelled" }
+                    : message.pendingApproval,
+              }
+            : message
+        ),
+      }))
+    );
+    try {
+      await invoke("cancel_stream", { requestId });
+    } catch (err) {
+      showToast(`停止请求没有送达：${errorText(err)}`);
+    }
+  }, [releaseStream, showToast]);
+
+  const handleSteer = async (input: string) => {
+    const requestId = activeRequestIdRef.current;
+    const threadId = streamingThreadIdRef.current;
+    const message = threadsRef.current.find(t => t.id === threadId)?.messages.find(m => m.status === "streaming");
+    if (!requestId || !message || streamBody.current?.id !== message.id || threadId !== navRef.current.activeThreadId ||
+        draftSlotKeyOf(navRef.current) !== draftKey) {
+      showToast("运行状态已变化，内容已保留");
+      return;
+    }
+    const anchor = makeAnchor(streamBody.current.snapshot());
+    streamBody.current.flush();
+    const steerId = "st_" + crypto.randomUUID();
+    const text = input.trim();
+    const round = roundtableRef.current;
+    const record = (status: "pending" | "accepted" | "failed") => {
+      const patch = (t: ChatThread): ChatThread => t.id !== threadId ? t : {
+        ...t, messages: t.messages.map(m => m.id !== message.id ? m : {
+          ...m, additions: updateAddition(m.additions, { id: steerId, text, status, anchor }),
+        }),
+      };
+      setThreads(prev => prev.map(patch));
+      setPreview(prev => prev && patch(prev));
+    };
+    // 快照和 updateDraft 均绑定提交时的槽位。回执期间可以切走、继续输入或粘贴附件。
+    updateDraft(d => ({ ...d, text: "", textVersion: (d.textVersion ?? 0) + 1 }));
+    record("pending");
+    try {
+      await invoke("steer_stream", { requestId, text });
+      record("accepted");
+      if (round && roundtableRef.current === round) {
+        round.transcript.push({ id: steerId, role: "user", content: text, status: "done", createdAt: Date.now() });
+      }
+    } catch (err) {
+      record("failed");
+      updateDraft(d => ({ ...d, text: d.text ? input + "\n" + d.text : input, textVersion: (d.textVersion ?? 0) + 1 }));
+      const kind = recordDenial(activeProfileId, message.authorBotId ?? activeBotId, err);
+      showToast(failureNotice[kind] ?? "插话未确认，文字已退回原草稿。" + errorText(err));
+    }
+  };
+
+  const handleDecideApproval = useCallback(
+    async (approval: PendingApproval, choice: ApprovalChoice) => {
+      if (approval.choices && !approval.choices.includes(choice)) return;
+      const markResolved = (resolvedChoice: string | undefined) =>
+        setThreads((prev) =>
+          prev.map((thread) => ({
+            ...thread,
+            messages: thread.messages.map((message) =>
+              message.pendingApproval?.requestId === approval.requestId &&
+              message.pendingApproval?.approvalId === approval.approvalId
+                ? {
+                    ...message,
+                    pendingApproval: message.pendingApproval
+                      ? { ...message.pendingApproval, resolvedChoice }
+                      : undefined,
+                  }
+                : message
+            ),
+          }))
+        );
+      // 先把卡片收起来，同一次审批不会被点第二下；服务端拒收时再放出来
+      markResolved(choice);
+      try {
+        await invoke("respond_approval", {
+          runId: approval.runId,
+          approvalId: approval.approvalId,
+          choice,
+          requestId: approval.requestId,
+        });
+      } catch (err) {
+        markResolved(undefined);
+        showToast(`审批没有送达：${errorText(err)}`);
+      }
+    },
+    [showToast]
+  );
+
+  // 发起一轮流式回答并等它结束。用户消息由调用方先追加进对话，
+  // 事件到达后写进 request.assistantMessage 这条占位回答。
+  // speaker 为真是圆桌里一位成员的发言：整场圆桌算一次"正在生成"，各棒之间不放开输入框，
+  // 等散场再由发起方收尾
+  const streamTurn = async (
+    request: TurnRequest,
+    options: { speaker?: boolean; onAccepted?: () => void; onFailure?: (message: string, kind: ApiFailureKind) => void } = {}
+  ): Promise<TurnOutcome> => {
+    const { threadId, assistantMessage, requestId } = request;
+    const assistantMessageId = assistantMessage.id;
+    let text = "";
+    let failure: string | null = null;
+
+    childScope.current = undefined;
+    activeRequestIdRef.current = requestId;
+    streamingThreadIdRef.current = threadId;
+    setActiveRequestId(requestId);
+    setStreamingBotId(request.botId);
+    streamSupportsSteer.current = Boolean(connection?.capabilities?.supportsSteer);
+    streamingRef.current = true;
+    setAdmitted(false);
+    let mayChangeSkills = /^\s*\/learn\s/.test(request.prompt);
+    let accepted = false;
+    pendingTextRef.current = "";
+    pendingReasoningRef.current = "";
+
+    const patchMessage = (
+      prev: ChatThread[],
+      patch: (message: ChatMessage) => ChatMessage
+    ) =>
+      prev.map((thread) =>
+        thread.id !== threadId
+          ? thread
+          : {
+              ...thread,
+              messages: thread.messages.map((message) =>
+                message.id === assistantMessageId ? patch(message) : message
+              ),
+            }
+      );
+
+    const flushPendingDeltas = () => {
+      if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+      const textChunk = pendingTextRef.current;
+      const reasoningChunk = pendingReasoningRef.current;
+      if (!textChunk && !reasoningChunk) return;
+      pendingTextRef.current = "";
+      pendingReasoningRef.current = "";
+      setThreads((prev) =>
+        patchMessage(prev, (message) => ({
+          ...message,
+          queued: false,
+          content: message.content + textChunk,
+          reasoning: (message.reasoning || "") + reasoningChunk,
+        }))
+      );
+    };
+
+    streamBody.current = { id: assistantMessageId, snapshot: () => text, flush: flushPendingDeltas };
+    const scheduleFlush = () => {
+      if (rafIdRef.current === null) {
+        rafIdRef.current = requestAnimationFrame(flushPendingDeltas);
+      }
+    };
+
+    // 这一轮到此为止。completed、error 和取消只会生效一次
+    let settled = false;
+    const finish = () => {
+      if (settled) return false;
+      settled = true;
+      flushPendingDeltas();
+      if (!options.speaker) releaseStream();
+      return true;
+    };
+
+    const markFailed = (error: unknown) => {
+      const kind = recordDenial(activeProfileId, request.botId ?? "default", error, !accepted);
+      // permission_denied 也可来自策略检查。只有续接已有会话时才提供迁移。
+      const readonly = !options.speaker && Boolean(request.sessionId || request.previousResponseId)
+        && ((kind === "readonly_session_409" && (!accepted || !apiFailure(error).code))
+          || apiFailure(error).code === "session_read_only");
+      const errorMessage = failureNotice[kind] ??
+        (readonly && !native ? "服务端拒绝在此会话续聊（409 permission_denied）" : errorText(error));
+      failure = errorMessage;
+      setThreads((prev) =>
+        patchMessage(prev.map(t => t.id === threadId && readonly
+          ? { ...t, readOnly: true } : t), (message) => ({
+          ...message,
+          status: "error",
+          activities: undefined,
+          errorMessage,
+          toolCalls: (message.toolCalls || []).map((call) =>
+            call.status === "running" ? { ...call, status: "done" as const } : call
+          ),
+          pendingApproval:
+            message.pendingApproval && !message.pendingApproval.resolvedChoice
+              ? { ...message.pendingApproval, resolvedChoice: "cancelled" }
+              : message.pendingApproval,
+        }))
+      );
+      options.onFailure?.(errorMessage, kind);
+    };
+
+    const onEvent = new Channel<StreamEvent>();
+    onEvent.onmessage = (ev) => {
+      // 取消之后才姗姗来迟的事件直接丢弃
+      if (settled || activeRequestIdRef.current !== requestId) return;
+      if (ev.type === "paused_unknown") {
+        if (!options.speaker) {
+          setThreads(prev => prev.map(t => t.id === threadId
+            ? { ...t, remoteSessionId: ev.admission.sessionId, pausedUnknown: ev.admission } : t));
+        }
+        return;
+      }
+      if (!accepted && ev.type !== "error") {
+        accepted = true;
+        setAdmitted(true);
+        options.onAccepted?.();
+      }
+      switch (ev.type) {
+        case "activity":
+          setThreads(prev => patchMessage(prev, m => ({
+            ...m, queued: false, activities: [
+              ...(m.activities ?? []).filter(a => a.name !== ev.name),
+              ...(ev.running || ev.failed ? [ev] : []),
+            ],
+          })));
+          break;
+        case "queue_state":
+          setThreads(prev => patchMessage(prev, m => ({ ...m, queued: ev.queued })));
+          break;
+        case "workspace_resolved":
+          setThreads(prev => prev.map(thread => {
+            if (thread.id !== threadId) return thread;
+            const index = thread.messages.findIndex(m => m.id === assistantMessageId) - 1;
+            if (thread.messages[index]?.role !== "user") return thread;
+            return { ...thread, messages: thread.messages.map((m, i) =>
+              i === index ? { ...m, contextRefs: ev.labels } : m) };
+          }));
+          if (ev.notice && navRef.current.activeThreadId === threadId) showToast(ev.notice);
+          break;
+        case "pending_steer":
+          setThreads(prev => patchMessage(prev, m => ({
+            ...m, additions: markUndelivered(m.additions, ev.text, requestId),
+          })));
+          break;
+        case "subagent_updated":
+          if (native) setThreads(prev => patchMessage(prev, m => ({
+            ...m, queued: false, subagents: mergeChild(m.subagents, ev.subagent),
+          })));
+          break;
+        case "started": {
+          if (native && ev.sessionId && ev.runId) {
+            childScope.current = {
+              requestId, profileId: activeProfileId, botId: request.botId ?? "default",
+              sessionId: ev.sessionId, runId: ev.runId,
+            };
+          }
+          // 响应 id 和会话 id 只记在消息与对话上。thread.lastResponseId 要等 completed 才提交：
+          // 中途按 Esc 或断网时服务端没有落库，拿半截的 response id 续聊会报 400/404。
+          setThreads((prev) =>
+            prev.map((thread) =>
+              thread.id !== threadId
+                ? thread
+                : {
+                    ...thread,
+                    // 圆桌里成员的会话属于它自己的分身，不记在这段对话上
+                    remoteSessionId: options.speaker
+                      ? (thread.remoteSessionId ?? null)
+                      : ev.sessionId || thread.remoteSessionId || null,
+                    messages: thread.messages.map((message) =>
+                      message.id === assistantMessageId
+                        ? {
+                            ...message,
+                            responseId: ev.responseId || message.responseId,
+                            runId: ev.runId || message.runId,
+                          }
+                        : message
+                    ),
+                  }
+            )
+          );
+          break;
+        }
+        case "text_delta": {
+          text += ev.delta;
+          pendingTextRef.current += ev.delta;
+          scheduleFlush();
+          break;
+        }
+        case "reasoning_delta": {
+          pendingReasoningRef.current += ev.delta;
+          scheduleFlush();
+          break;
+        }
+        case "tool_call_started": {
+          if (ev.name === "skill_manage") mayChangeSkills = true;
+          flushPendingDeltas();
+          setThreads((prev) =>
+            patchMessage(prev, (message) => {
+              const list = [...(message.toolCalls || [])];
+              const index = list.findIndex((c) => c.callId === ev.callId);
+              if (index >= 0) {
+                list[index] = {
+                  ...list[index],
+                  name: ev.name || list[index].name,
+                  arguments: ev.arguments || list[index].arguments,
+                };
+              } else {
+                list.push({
+                  callId: ev.callId,
+                  name: ev.name,
+                  arguments: ev.arguments,
+                  status: "running",
+                });
+              }
+              return { ...message, toolCalls: list };
+            })
+          );
+          break;
+        }
+        case "tool_call_args_delta": {
+          setThreads((prev) =>
+            patchMessage(prev, (message) => ({
+              ...message,
+              toolCalls: (message.toolCalls || []).map((call) =>
+                call.callId === ev.callId
+                  ? { ...call, arguments: call.arguments + ev.delta }
+                  : call
+              ),
+            }))
+          );
+          break;
+        }
+        case "tool_call_finished": {
+          setThreads((prev) =>
+            patchMessage(prev, (message) => ({
+              ...message,
+              toolCalls: (message.toolCalls || []).map((call) =>
+                call.callId === ev.callId
+                  ? { ...call, output: ev.output, status: "done" as const }
+                  : call
+              ),
+            }))
+          );
+          break;
+        }
+        case "approval_requested": {
+          flushPendingDeltas();
+          setThreads((prev) =>
+            patchMessage(prev, (message) =>
+              withRequestedApproval(message, {
+                requestId,
+                runId: ev.runId,
+                approvalId: ev.approvalId,
+                choices: ev.choices,
+                toolName: ev.toolName,
+                commandPreview: ev.commandPreview,
+                detail: ev.detail,
+              })
+            )
+          );
+          break;
+        }
+        case "approval_resolved": {
+          // 回执可能来晚：刚归档的那一条也按它补上结论
+          const settle = (approval: PendingApproval): PendingApproval =>
+            approval.approvalId === ev.approvalId
+              ? {
+                  ...approval,
+                  // 用户自己点的那一下更准确，服务端的回执只在还没记录时才用
+                  resolvedChoice: approval.resolvedChoice || ev.choice,
+                }
+              : approval;
+          setThreads((prev) =>
+            patchMessage(prev, (message) => ({
+              ...message,
+              pendingApproval: message.pendingApproval
+                ? settle(message.pendingApproval)
+                : undefined,
+              approvalHistory: message.approvalHistory?.map(settle),
+            }))
+          );
+          break;
+        }
+        case "session_usage":
+        case "usage": {
+          setThreads((prev) =>
+            patchMessage(prev, (message) => ({
+              ...message,
+              usage: {
+                sessionTotal: ev.type === "session_usage",
+                inputTokens: ev.inputTokens,
+                outputTokens: ev.outputTokens,
+                totalTokens: ev.totalTokens,
+              },
+            }))
+          );
+          break;
+        }
+        case "completed": {
+          if (!finish()) return;
+          if (mayChangeSkills && navRef.current.activeProfileId === activeProfileId &&
+              (botForSpace(navRef.current.activeSpaceId) ?? "default") === (request.botId ?? "default")) onSkillsChanged();
+          setThreads((prev) =>
+            prev.map((thread) => {
+              if (thread.id !== threadId) return thread;
+              const settledThread = settleTurn(thread, {
+                messageId: assistantMessageId,
+                responseId: ev.responseId,
+                runId: ev.runId,
+                sessionId: options.speaker ? null : ev.sessionId,
+                incomplete: ev.incomplete,
+                cancelled: Boolean(ev.cancelled),
+              });
+              // 成员的发言各接各的响应链，这段对话本身不接在任何一位后面
+              return options.speaker
+                ? { ...settledThread, lastResponseId: null }
+                : settledThread;
+            })
+          );
+          break;
+        }
+        case "error": {
+          if (!finish()) return;
+          markFailed(ev);
+          break;
+        }
+      }
+    };
+
+    try {
+      await invoke("send_message", {
+        profileId: activeProfileId, expectedTransport: connection?.activeTransport,
+        payload: {
+          requestId,
+          prompt: request.prompt,
+          workspaceContext: request.workspaceContext,
+          sshRefs: request.sshRefs,
+          images: request.images,
+          // 同一对话的各轮用同一个会话键，服务端据此把上下文归到一起
+          sessionKey: request.sessionKey,
+          previousResponseId: request.previousResponseId,
+          sessionId: request.sessionId,
+          conversationHistory: request.conversationHistory,
+          workingDir: request.workingDir,
+          modelOverride: request.modelOverride?.id ?? null,
+          providerOverride: request.modelOverride?.provider ?? null,
+          pinSessionModel: request.pinSessionModel,
+          reasoningEffort: request.reasoningEffort,
+          skillHint: request.skillHint,
+          // 发给哪位专家分身，不带就是 default
+          botId: request.botId,
+        },
+        onEvent,
+      });
+    } catch (err) {
+      // 用户主动取消不算出错
+      if (!settled && activeRequestIdRef.current !== requestId) {
+        return { text, aborted: true, error: null };
+      }
+      if (!finish()) return { text, aborted: false, error: failure };
+      markFailed(err);
+    }
+    // 按 Esc 之后后端把任务掐掉，这个调用本身是正常返回的
+    if (!settled && activeRequestIdRef.current !== requestId) {
+      return { text, aborted: true, error: null };
+    }
+    return { text, aborted: false, error: failure };
+  };
+
+  // 恢复胶囊处理完之后只刷新原来的会话。确认解锁时一并放开草稿，不会重发消息
+  const handleResolveUnknown = (thread: ChatThread, unlocked: boolean) => {
+    if (unlocked) updateDraft(d => d.hold === "unknown_execution_409" ? { ...d, hold: undefined } : d);
+    readThread(thread);
+  };
+
+  return {
+    activeRequestId: stream.activeRequestId, activeRequestIdRef, streamingBotId: stream.streamingBotId,
+    streamingThreadIdRef, admitted: stream.admitted, pendingApprovalRef: stream.pendingApprovalRef,
+    childScope, canSteer: streamSupportsSteer.current,
+    releaseStream, streamTurn, handleSteer, handleCancelStream, handleDecideApproval, handleResolveUnknown,
+  };
+}
+
+export type StreamController = ReturnType<typeof useStreamController>;

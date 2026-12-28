@@ -1,0 +1,168 @@
+import { useEffect, type RefObject } from "react";
+import { listen } from "@tauri-apps/api/event";
+import type { PendingApproval } from "../types";
+import type { ApprovalChoice } from "../lib/threads";
+import { MENU_ACTION_EVENT, subscribeMenuActions, type MenuAction } from "./menuAction";
+
+/** 焦点在一个有内容的输入框里时，字母键是在打字，不能当成审批快捷键 */
+function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    return target.value.length > 0;
+  }
+  return false;
+}
+
+// 审批快捷键。始终允许影响面太大，不绑快捷键，只能点卡片上的按钮
+function approvalChoiceForKey(key: string): ApprovalChoice | null {
+  const lower = key.toLowerCase();
+  if (lower === "y") return "once";
+  if (lower === "s" || lower === "a") return "session";
+  if (lower === "n") return "deny";
+  return null;
+}
+
+/** 快捷键要调用的动作。都从 ref 里现取，监听器只注册一次 */
+export interface ShortcutActions {
+  cancel: () => void;
+  newChat: () => void;
+  defaultChat: () => void;
+  openIdentity: () => void;
+  selectNumber: (n: number) => void;
+  toggleSidebar: () => void;
+  openSettings: () => void;
+  openConfig: () => void;
+  openPalette: (query?: string, mode?: "root" | "compute") => void;
+  exportChat: () => void;
+  decide: (approval: PendingApproval, choice: ApprovalChoice) => void;
+  closePalette: () => void;
+  closeRoundtable: () => void;
+  closeConfirmCopy: () => void;
+  closeSidebarPeek: () => void;
+}
+
+/** 当前开着哪些浮层。只看真假，命令面板另外要知道在哪一页 */
+export interface OverlayState {
+  settingsOpen: boolean;
+  inspector: unknown;
+  confirmCopy: unknown;
+  contextOpen: boolean;
+  rollbackOpen: boolean;
+  paletteOpen: boolean;
+  paletteMode: "root" | "compute";
+  roundtableOpen: boolean;
+  sidebarPeekOpen: boolean;
+}
+
+interface Args {
+  overlaysRef: RefObject<OverlayState>;
+  keysRef: RefObject<ShortcutActions>;
+  activeRequestIdRef: RefObject<string | null>;
+  pendingApprovalRef: RefObject<PendingApproval | null>;
+}
+
+// 全局快捷键：⌘K 命令面板、⌘B 切换侧边栏、⌘N 新对话、⌘, 偏好设置、⌘⇧, 编辑配置、
+// Esc 停止生成，以及审批卡片上的 Y / S / A / N
+// 原生菜单走 dermes://menu-action；同名的 window 事件留作兜底
+export function useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, pendingApprovalRef }: Args) {
+  useEffect(() => {
+    const togglePalette = (mode: "compute" | "root") => {
+      if (overlaysRef.current.settingsOpen || overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
+      if (overlaysRef.current.paletteOpen && overlaysRef.current.paletteMode === mode) {
+        keysRef.current.closePalette();
+      } else {
+        keysRef.current.openPalette("", mode);
+      }
+    };
+    const nativeSettings = () => keysRef.current.openSettings();
+    const nativeConfig = () => {
+      const o = overlaysRef.current;
+      if (!o.inspector && !o.contextOpen && !o.rollbackOpen && !o.confirmCopy && !o.roundtableOpen) {
+        keysRef.current.closePalette();
+        keysRef.current.openConfig();
+      }
+    };
+    const nativeCompute = () => {
+      if (!document.activeElement?.closest("[data-subagents]")) togglePalette("compute");
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (e.metaKey && !e.altKey && !e.ctrlKey && (e.code === "Comma" || e.key === "," || (e.shiftKey && e.key === "<"))) {
+        e.preventDefault();
+        if (!e.repeat) e.shiftKey ? nativeConfig() : nativeSettings();
+        return;
+      }
+      if (overlaysRef.current.settingsOpen || overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.inspector) return;
+      if (overlaysRef.current.roundtableOpen) {
+        if (e.key === "Escape") keysRef.current.closeRoundtable();
+        return;
+      }
+      if (overlaysRef.current.confirmCopy) { if (e.key === "Escape") keysRef.current.closeConfirmCopy(); return; }
+      if (e.metaKey || e.ctrlKey) {
+        const key = e.key.toLowerCase();
+        if (e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && key === "e") {
+          e.preventDefault();
+          if (!e.repeat && !overlaysRef.current.paletteOpen && !document.activeElement?.closest("[data-subagents]")) keysRef.current.exportChat();
+        } else if (e.metaKey && !e.altKey && !e.shiftKey && (key === "k" || key === "m")) {
+          e.preventDefault();
+          togglePalette(key === "m" ? "compute" : "root");
+        } else if (e.metaKey && !e.altKey && (key === "n" || !e.shiftKey && /^[bi1-9]$/.test(key))) {
+          e.preventDefault();
+          keysRef.current.closePalette();
+          if (key === "n") e.shiftKey ? keysRef.current.defaultChat() : keysRef.current.newChat();
+          else if (key === "b") keysRef.current.toggleSidebar();
+          else if (key === "i") keysRef.current.openIdentity();
+          else keysRef.current.selectNumber(Number(key));
+        }
+        return;
+      }
+      if (e.altKey) return;
+
+      if (e.key === "Escape") {
+        // 命令面板自己处理 Esc；其余的浮层从上往下，一下关一层
+        if (overlaysRef.current.paletteOpen) return;
+        if (activeRequestIdRef.current) {
+          e.preventDefault();
+          keysRef.current.cancel();
+        } else if (overlaysRef.current.sidebarPeekOpen) {
+          keysRef.current.closeSidebarPeek();
+        }
+        return;
+      }
+
+      // 审批快捷键：输入法选词期间、或者正在输入框里打字时都不响应
+      const approval = pendingApprovalRef.current;
+      const choice = approval ? approvalChoiceForKey(e.key) : null;
+      if (!approval || !choice) return;
+      if (e.isComposing || e.keyCode === 229 || isTyping(e.target)) return;
+      e.preventDefault();
+      keysRef.current.decide(approval, choice);
+    };
+    const onMenuAction = ({ kind, key, shift }: MenuAction) => {
+      if (kind === "settings") nativeSettings();
+      else if (kind === "config") nativeConfig();
+      else if (kind === "compute") nativeCompute();
+      // 和真的按键走同一条路，档案台等浮层自己的按键处理也照样先看到它
+      else if (kind === "shortcut" && key) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, shiftKey: shift }));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("dermes-compute", nativeCompute);
+    window.addEventListener("dermes-settings", nativeSettings);
+    window.addEventListener("dermes-config", nativeConfig);
+    // 浏览器里没有 Tauri 的事件通道，只留上面的 window 事件
+    const internals = (window as { __TAURI_INTERNALS__?: { transformCallback?: unknown } }).__TAURI_INTERNALS__;
+    const stopMenuActions = typeof internals?.transformCallback === "function"
+      ? subscribeMenuActions(handler => listen<MenuAction>(MENU_ACTION_EVENT, handler), onMenuAction)
+      : undefined;
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("dermes-compute", nativeCompute);
+      window.removeEventListener("dermes-settings", nativeSettings);
+      window.removeEventListener("dermes-config", nativeConfig);
+      stopMenuActions?.();
+    };
+  }, [keysRef, overlaysRef, activeRequestIdRef, pendingApprovalRef]);
+}
