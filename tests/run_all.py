@@ -35,6 +35,8 @@ SUITES = [
     "subagents_browser.py",
     "context_browser.py",
     "settings_browser.py",
+    "find_browser.py",
+    "artifacts_browser.py",
 ]
 
 

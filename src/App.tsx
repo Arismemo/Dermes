@@ -7,7 +7,7 @@ import {
 import { ContextBreakdownModal } from "./components/ContextBreakdownModal";
 import { RollbackSheet } from "./components/RollbackSheet";
 import type { WorkspaceScope } from "./lib/contextRefs";
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AgentInspectorModal, type InspectorEntry } from "./components/AgentInspectorModal";
 import { ProjectSkillsTrustBar, useSkillCatalog } from "./components/inspector/SkillsTab";
@@ -335,6 +335,9 @@ export const App: React.FC = () => {
   });
   useGlobalShortcuts({ overlaysRef, keysRef, activeRequestIdRef, pendingApprovalRef });
 
+  const artifactScope = useMemo(
+    () => botsWorkspace?.isLocalGateway && activeProfileId ? { profileId: activeProfileId, workingDir: activeWorkingDir || undefined } : null,
+    [botsWorkspace?.isLocalGateway, activeProfileId, activeWorkingDir]);
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
     focusVersion, onOpenSkills: openSkills,
@@ -465,6 +468,7 @@ export const App: React.FC = () => {
           ) : (
             /* Stage 1+：沉浸阅读 */
             <MessageList autoExpandTrace={preferences.autoExpandTrace}
+              artifactScope={artifactScope}
               key={activeThreadId}
               messages={currentMessages}
               childScope={native ? childTarget : null}

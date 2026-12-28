@@ -3,6 +3,7 @@ pub mod bots;
 pub mod config;
 mod delegation;
 mod archive;
+mod artifacts;
 pub mod hermes;
 pub mod management;
 mod native_gateway;
@@ -1398,6 +1399,8 @@ pub fn run() {
             fetch_context_breakdown,
             archive::export_thread_markdown,
             archive::reveal_thread_markdown,
+            artifacts::probe_local_artifacts,
+            artifacts::preview_local_artifact,
             fork_session,
             delete_session_remote,
             fetch_jobs,

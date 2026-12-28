@@ -17,7 +17,13 @@ import { ExecutionTrace } from "./ExecutionTrace";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
 
+export interface ArtifactScope {
+  profileId: string;
+  workingDir?: string;
+}
+
 interface MessageItemProps {
+  artifactScope?: ArtifactScope | null;
   autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   message: ChatMessage;

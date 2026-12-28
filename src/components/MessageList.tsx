@@ -2,9 +2,13 @@ import type { ChildScope } from "../lib/subagents";
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
 import { ChatMessage, PendingApproval } from "../types";
-import { MessageItem } from "./MessageItem";
+import { MessageItem, type ArtifactScope } from "./MessageItem";
 
 interface MessageListProps {
+  /** 指向滚动容器，页内查找用它限定范围 */
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
+  /** 本机直连节点才有值；为空时不探测本地产物 */
+  artifactScope?: ArtifactScope | null;
   autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   messages: ChatMessage[];
@@ -21,12 +25,13 @@ interface MessageListProps {
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
-  messages, autoExpandTrace,
+  messages, autoExpandTrace, scrollRef, artifactScope,
   onDecideApproval,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
 }) => {
-  const containerRef = useRef<HTMLDivElement>(null);
+  const ownRef = useRef<HTMLDivElement>(null);
+  const containerRef = scrollRef ?? ownRef;
   const [userScrolledUp, setUserScrolledUp] = useState(false);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
@@ -124,6 +129,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             <MessageItem autoExpandTrace={autoExpandTrace}
               key={msg.id}
               message={msg}
+              artifactScope={artifactScope}
               childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
               onDecideApproval={onDecideApproval}
               onOpenContext={onOpenContext}
