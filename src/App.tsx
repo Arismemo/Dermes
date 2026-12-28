@@ -1,4 +1,4 @@
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { ConversationFindBar, type FindHandle } from "./components/ConversationFindBar";
 import { I18nContext, translate, type TranslationKey } from "./lib/i18n";
 import {
@@ -55,6 +55,7 @@ function storedWidths() {
 
 export const App: React.FC = () => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [preferences, setPreferences] = useState(() => loadUiPreferences());
   const [systemLocale, setSystemLocale] = useState<string | null>();
   const locale = resolveUiLocale(preferences.language, systemLocale);
@@ -194,12 +195,14 @@ export const App: React.FC = () => {
     await invoke("open_config_in_editor").catch(err => showToast(errorText(err)));
   }, [showToast]);
 
-  const openSettings = () => {
+  const showSettings = (tab: SettingsTab) => {
     if (inspector || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
     setPaletteOpen(false);
     setSidebarPeekOpen(false);
+    setSettingsTab(tab);
     setSettingsOpen(true);
   };
+  const openSettings = () => showSettings("appearance");
 
   const openPalette = useCallback((query = "", mode: "root" | "compute" = "root") => {
     setPaletteMode(mode);
@@ -410,6 +413,7 @@ export const App: React.FC = () => {
           totalBotsCount={bots.length}
           onNewChat={handleNewChat}
           onOpenCommandPalette={() => openPalette()}
+          onOpenNodeDiagnostics={() => showSettings("nodes")}
           onOpenIdentity={openIdentity}
         />
         <ConversationFindBar handleRef={findRef} listRef={messageListRef}
@@ -539,7 +543,7 @@ export const App: React.FC = () => {
           if (!result) throw Error();
           return result;
         } : undefined} />}
-      {settingsOpen && <SettingsModal
+      {settingsOpen && <SettingsModal initialTab={settingsTab}
         preferences={preferences} onUpdatePreferences={updatePreferences}
         systemLocale={resolveUiLocale("system", systemLocale)}
         onClose={() => setSettingsOpen(false)}
