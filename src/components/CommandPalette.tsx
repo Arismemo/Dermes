@@ -1,4 +1,5 @@
 import { searchThreadBodies } from "../lib/fullTextSearch";
+import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
 import type { ThemePreference } from "../lib/preferences";
 import {
@@ -71,7 +72,7 @@ interface CommandPaletteProps {
   onToggleSidebarPin: () => void;
   onSelectProfile: (id: string) => void;
   onApplyComputeOverride: (model: ModelOption | null, effort: string | null) => void;
-  onSelectThread: (id: string, highlightQuery?: string) => void;
+  onSelectThread: (id: string, highlightQuery?: string, targetMessageId?: string) => void;
   onOpenContext?: () => void;
   onTogglePlan?: (off?: boolean) => void;
   onExport?: () => void;
@@ -122,6 +123,63 @@ const MODEL_LIMIT = 8;
 const THREAD_LIMIT = 12;
 const SEARCH_THREAD_LIMIT = 20;
 
+/**
+ * 标题分词/保序子序列模糊匹配打分（仅在连续子串未命中时作降权候选）。
+ * 返回 null 表示不命中；返回正数越大相关性越高。
+ */
+export function fuzzyTitleMatchScore(rawTitle: string, rawQuery: string): number | null {
+  const title = rawTitle.trim().toLowerCase();
+  const query = rawQuery.trim().toLowerCase();
+  if (!title || query.length < 2 || query.startsWith("/")) return null;
+
+  const tokens = query.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2 && tokens.every((tok) => title.includes(tok))) {
+    let cursor = 0;
+    let inOrder = true;
+    for (const tok of tokens) {
+      const idx = title.indexOf(tok, cursor);
+      if (idx < 0) {
+        inOrder = false;
+        break;
+      }
+      cursor = idx + tok.length;
+    }
+    return inOrder ? 300 - Math.min(80, title.length) : 200 - Math.min(80, title.length);
+  }
+
+  const needleChars = Array.from(query.replace(/\s+/g, ""));
+  if (needleChars.length < 2) return null;
+  const hasNonAscii = needleChars.some((ch) => ch.charCodeAt(0) > 127);
+  // 纯 ASCII 短词至少 3 字符才启用跨字符子序列，避免 2 字母缩写误匹配长英文标题
+  if (!hasNonAscii && needleChars.length < 3) return null;
+
+  const titleChars = Array.from(title);
+  let tIdx = 0;
+  let firstIdx = -1;
+  let lastIdx = -1;
+  let prevMatchIdx = -2;
+  let consecutive = 0;
+  for (const ch of needleChars) {
+    let found = -1;
+    while (tIdx < titleChars.length) {
+      if (titleChars[tIdx] === ch) {
+        found = tIdx;
+        tIdx += 1;
+        break;
+      }
+      tIdx += 1;
+    }
+    if (found < 0) return null;
+    if (firstIdx < 0) firstIdx = found;
+    if (found === prevMatchIdx + 1) consecutive += 1;
+    prevMatchIdx = found;
+    lastIdx = found;
+  }
+  const span = lastIdx - firstIdx + 1;
+  if (span > needleChars.length * 4 + 6) return null;
+  return 100 + consecutive * 12 - (span - needleChars.length) * 3;
+}
+
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   initialQuery = "",
@@ -165,9 +223,24 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onClose();
   };
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const keyboard = useRef(true);
+
+  usePaletteLayoutEffect(() => {
+    const el = dialogRef.current;
+    if (!open || !el) return;
+    const prior = document.activeElement;
+    if (!el.open) el.showModal();
+    inputRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (el.open) el.close();
+      if (prior instanceof HTMLElement && prior.isConnected) {
+        prior.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
 
   // 在可输入之前重置上次搜索，避免快速重开时覆盖用户刚输入的跳转目标。
   usePaletteLayoutEffect(() => {
@@ -177,7 +250,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     setProvider("all");
     setStage(undefined);
     setSelectedIndex(0);
-    inputRef.current?.focus();
+    inputRef.current?.focus({ preventScroll: true });
   }, [open, initialQuery, initialMode, scope]);
 
   // 在搜索框里直接敲 /cwd <路径>：转到输入目录的那一格，路径已经填好
@@ -478,7 +551,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ...botActions,
     ];
 
-    const matches = q ? threadActions.filter(keywordHits) : threadActions;
+    const exactMatches: PaletteAction[] = [];
+    const fuzzyMatches: { action: PaletteAction; score: number }[] = [];
+    if (!q) {
+      exactMatches.push(...threadActions);
+    } else {
+      threads.forEach((thread, idx) => {
+        const action = threadActions[idx];
+        const rawTitle = (thread.title || t("sidebar.untitled")).toLowerCase();
+        if (rawTitle === q) {
+          exactMatches.unshift(action);
+        } else if (keywordHits(action)) {
+          exactMatches.push(action);
+        } else {
+          const score = fuzzyTitleMatchScore(thread.title || t("sidebar.untitled"), query);
+          if (score !== null) fuzzyMatches.push({ action, score });
+        }
+      });
+      fuzzyMatches.sort((a, b) => b.score - a.score);
+    }
+    const matches = [...exactMatches, ...fuzzyMatches.map((item) => item.action)];
     const bodyHits = q.length < 2 ? [] : searchThreadBodies({
       threads, rawQuery: query, excludeThreadIds: new Set(matches.map(item => item.id.slice("thread-".length))),
     });
@@ -487,12 +579,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         Number(!!commandAliases[b.id]?.includes(q) && !!q) - Number(!!commandAliases[a.id]?.includes(q) && !!q)),
       ...modelActions,
       ...matches.slice(0, q ? SEARCH_THREAD_LIMIT : THREAD_LIMIT),
-      ...bodyHits.map(({ thread, snippet, matchedQuery }) => ({
+      ...bodyHits.map(({ thread, snippet, matchedQuery, messageId }) => ({
         id: "body-hit-" + thread.id,
         label: t("palette.bodyHit", { title: thread.title || t("sidebar.untitled") }),
         hint: snippet,
         icon: <Search size={16}/>,
-        run: () => { onClose(); onSelectThread(thread.id, matchedQuery); },
+        run: () => { onClose(); onSelectThread(thread.id, matchedQuery, messageId); },
       })),
     ];
   }, [
@@ -618,16 +710,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   };
 
-  return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/20 dark:bg-black/45 backdrop-blur-[2px] flex items-start justify-center pt-[16vh] px-4 select-none"
+  const modal = (
+    <dialog
+      ref={dialogRef}
+      data-command-palette
+      role="dialog"
+      aria-modal="true"
+      aria-label={computeMode ? t("palette.compute") : t("shortcut.commands")}
+      tabIndex={-1}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (mode === "cwd") {
+          setMode("root");
+          setQuery("");
+        } else {
+          onClose();
+        }
+      }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onKeyDown={handleKeyDown}
+      className="mt-[16vh] mb-auto mx-auto p-0 w-[calc(100%-2rem)] max-w-lg max-h-[80vh] rounded-2xl bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] overflow-hidden outline-none select-none backdrop:bg-black/20 dark:backdrop:bg-black/45 backdrop:backdrop-blur-[2px]"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={handleKeyDown}
-        className="w-full max-w-lg max-h-[80vh] flex flex-col rounded-2xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] overflow-hidden"
-      >
+      <div className="flex flex-col max-h-[80vh] overflow-hidden">
         <div className="flex items-center gap-2.5 px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.08]">
           {mode === "cwd" ? (
             <FolderOpen className="w-4 h-4 text-zinc-400 shrink-0" />
@@ -764,6 +870,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </span>
         </div>
       </div>
-    </div>
+    </dialog>
   );
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 };

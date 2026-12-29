@@ -79,9 +79,16 @@ pub(crate) struct Workspace {
     warning: Option<String>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, serde::Deserialize)]
 pub(crate) struct Change {
     warning: Option<String>,
+}
+
+#[cfg(test)]
+impl Change {
+    pub(crate) fn warning_text(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
 }
 
 struct Local {
@@ -198,14 +205,29 @@ impl Target {
     async fn changed(&self) -> Change {
         let mut change = Change::default();
         if let BackendTransport::Gateway(gw) = &self.route {
+            let Some(session_id) = self
+                .scope
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                // 无已绑定的运行态会话（Stage-0 空首屏或跨分身管理技能），下次 session.create / resume 自动扫描最新磁盘目录。
+                return change;
+            };
             match tokio::time::timeout(
                 Duration::from_millis(900),
-                gw.connection.call("skills.reload", self.binding()),
+                gw.connection.call(
+                    "skills.reload",
+                    json!({"profile": self.scope.bot_id, "session_id": session_id}),
+                ),
             )
             .await
             {
                 Ok(Ok(reply)) if reply["result"].is_object() => (),
                 Ok(Err(RpcError::Refused { code: -32601, .. })) => (),
+                Ok(Err(RpcError::Refused { message, data, .. }))
+                    if is_unloaded_skills_session(&message, data.as_ref()) => (),
                 _ => change.warning = Some(REFRESH.into()),
             }
         }
@@ -508,6 +530,16 @@ fn merge(ws: &mut Workspace, rows: &[management::SkillSummary], origin: &str) {
             ..Default::default()
         });
     }
+}
+
+fn is_unloaded_skills_session(message: &str, data: Option<&Value>) -> bool {
+    let reason = data.and_then(|d| d["reason"].as_str()).unwrap_or(message);
+    reason == "not_found"
+        || (reason == "invalid_params"
+            && (message.contains("session_id")
+                || data
+                    .and_then(|d| d["field"].as_str())
+                    .is_some_and(|f| f == "session_id")))
 }
 
 fn confirm(ok: bool) -> Result<()> {

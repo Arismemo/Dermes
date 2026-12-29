@@ -130,7 +130,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef
         if (e.key === "Escape" && !e.repeat) { e.preventDefault(); keysRef.current.toggleShortcuts(); }
         return;
       }
-      if (document.querySelector("dialog[open]")) return;
+      if (document.querySelector("dialog[open]:not([data-command-palette])")) return;
       if (e.metaKey && !e.altKey && !e.ctrlKey && (e.code === "Comma" || e.key === "," || (e.shiftKey && e.key === "<"))) {
         e.preventDefault();
         if (!e.repeat) e.shiftKey ? nativeConfig() : nativeSettings();
@@ -192,7 +192,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef
       keysRef.current.decide(target, choice);
     };
     const onMenuAction = ({ kind, key, shift }: MenuAction) => {
-      if (document.querySelector("dialog[open]") && !(overlaysRef.current.shortcutsOpen && key === "/")) return;
+      if (document.querySelector("dialog[open]:not([data-command-palette])") && !(overlaysRef.current.shortcutsOpen && key === "/")) return;
       if (kind === "settings") nativeSettings();
       else if (kind === "config") nativeConfig();
       else if (kind === "compute") nativeCompute();

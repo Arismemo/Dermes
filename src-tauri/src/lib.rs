@@ -351,6 +351,7 @@ async fn fetch_agent_memory(
     profile_id: String,
     base_url: String,
     is_local: bool,
+    ssh_target: Option<String>,
     bot_id: String,
     kind: String,
     state: State<'_, Arc<AppState>>,
@@ -362,28 +363,57 @@ async fn fetch_agent_memory(
     {
         return Err("节点已变化，请重新打开档案台".into());
     }
-    if !is_local {
-        let gateway = TransportRouter(&state).known_gateway(&profile).await;
-        return memories::unavailable(&bot_id, gateway);
+    if is_local {
+        let file = memories::read_local_memory_in(&bots::hermes_home_dir(), &bot_id, &kind)?;
+        return Ok(memories::local(&bot_id, file));
     }
-    let file = memories::read_local_memory_in(&bots::hermes_home_dir(), &bot_id, &kind)?;
-    Ok(memories::local(&bot_id, file))
+    if let Some(ssh_cmd) = profile.ssh_tunnel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if ssh_target
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .is_some_and(|expected| profile.workspace_ssh_target().as_deref() != Some(expected))
+        {
+            return Err("节点 SSH 配置已变化，请重新打开档案台".into());
+        }
+        let ssh = state.tunnel.lock().await.gateway_ssh(ssh_cmd)?;
+        return memories::read_ssh_memory(&ssh, &bot_id, &kind).await;
+    }
+    let gateway = TransportRouter(&state).known_gateway(&profile).await;
+    memories::unavailable(&bot_id, gateway)
 }
 
 #[tauri::command]
 async fn save_agent_memory(
     profile_id: String,
     base_url: String,
+    ssh_target: Option<String>,
     bot_id: String,
     kind: String,
     content: String,
     expected_revision: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<memories::MemoryFile, String> {
-    memories::require_local(&active_profile(&state).await?, &profile_id, &base_url)?;
-    memories::save_local_memory_file_in(
-        &bots::hermes_home_dir(), &bot_id, &kind, &content, &expected_revision,
-    )
+    let profile = active_profile(&state).await?;
+    if profile.id != profile_id || profile.base_url != base_url {
+        return Err("节点已变化，请重新打开档案台".into());
+    }
+    if bots::is_direct_local_profile(&profile) {
+        return memories::save_local_memory_file_in(
+            &bots::hermes_home_dir(), &bot_id, &kind, &content, &expected_revision,
+        );
+    }
+    if let Some(ssh_cmd) = profile.ssh_tunnel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if ssh_target
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .is_some_and(|expected| profile.workspace_ssh_target().as_deref() != Some(expected))
+        {
+            return Err("节点 SSH 配置已变化，请重新打开档案台".into());
+        }
+        let ssh = state.tunnel.lock().await.gateway_ssh(ssh_cmd)?;
+        return memories::save_ssh_memory(&ssh, &bot_id, &kind, &content, &expected_revision).await;
+    }
+    Err("仅允许本机直连或已配置 SSH 的节点管理记忆，请重新打开档案台".into())
 }
 
 /// 当前节点的专家分身目录与多路复用状态。

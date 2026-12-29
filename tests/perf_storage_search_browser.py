@@ -54,6 +54,7 @@ def check_store(page, url):
 
     def palette(query):
         page.keyboard.press("Meta+k")
+        expect(page.locator("body > dialog[data-command-palette][open]")).to_be_visible()
         page.locator("input[placeholder*='搜索命令']").fill(query)
         return page.locator("[data-result]")
 
@@ -102,6 +103,85 @@ def check_store(page, url):
     print("AC-V120-06 only dirty branch saved, both group shards deleted")
 
 
+def check_fuzzy_markdown_and_serial_delete(page, url):
+    page.add_init_script(MOCK + r"""
+const seed = [
+  {id:'fuzzy', title:'模型部署失败', messages:[{role:'user',content:'检查日志'}]},
+  {id:'md', title:'常规记录', messages:[
+    {role:'assistant',content:'early red apple mention\n\n' + 'spacer\n\n'.repeat(35)},
+    {role:'assistant',content:'final step: follow **red** apple carefully'}
+  ]},
+  {id:'victim', title:'待删草稿', messages:[{role:'user',content:'remove me'}]},
+].map((t,i)=>({...t,profileId:'node',botId:'default',updatedAt:100+i,
+  messages:t.messages.map((m,j)=>({...m,id:t.id+'_'+j,status:'done',createdAt:100+i+j}))}));
+if (!sessionStorage.db2) localStorage.dermes_threads_v1 = JSON.stringify(seed);
+const baseInvoke = window.__TAURI_INTERNALS__.invoke;
+window.ops = [];
+window.__TAURI_INTERNALS__.invoke = async (cmd, args={}) => {
+  if (cmd === 'load_thread_store') return JSON.parse(sessionStorage.db2 || '[]');
+  if (cmd === 'import_legacy_threads') {
+    sessionStorage.db2 = JSON.stringify(args.threads);
+    ops.push(['import', args.threads.map(t=>t.id)]);
+    return;
+  }
+  if (cmd === 'save_thread_shards') {
+    if (window.holdSave) await new Promise(r => { window.releaseSave = r; });
+    ops.push(['save', args.threads.map(t=>t.id)]);
+    const map = new Map(JSON.parse(sessionStorage.db2 || '[]').map(t=>[t.id,t]));
+    for (const t of args.threads) map.set(t.id, t);
+    sessionStorage.db2 = JSON.stringify([...map.values()]);
+    return;
+  }
+  if (cmd === 'delete_thread_shards') {
+    ops.push(['delete', args.ids.sort()]);
+    sessionStorage.db2 = JSON.stringify(JSON.parse(sessionStorage.db2 || '[]').filter(t=>!args.ids.includes(t.id)));
+    return;
+  }
+  return baseInvoke(cmd, args);
+};
+""")
+    page.goto(url)
+    page.wait_for_function("records.some(r=>r.cmd==='fetch_sessions_page')")
+
+    # 1. ⌘K 模糊标题匹配："模型失败" 命中 "模型部署失败"
+    page.keyboard.press("Meta+k")
+    expect(page.locator("body > dialog[data-command-palette][open]")).to_be_visible()
+    page.locator("input[placeholder*='搜索命令']").fill("模型失败")
+    expect(page.locator("[data-result='thread-fuzzy']")).to_be_visible()
+
+    # 2. 跨 Markdown 行内加粗检索 "red apple" 并直接定位最新命中消息 md_1（2/2）
+    page.locator("input[placeholder*='搜索命令']").fill("red apple")
+    hit = page.locator("[data-result='body-hit-md']")
+    expect(hit).to_be_visible()
+    hit.click()
+    bar = page.locator("[data-find-bar]")
+    expect(bar.get_by_role("status")).to_have_text("2/2")
+    page.keyboard.press("Escape")
+    expect(bar).to_have_count(0)
+
+    # 3. 无参斜杠命令带额外参数时原样直通后端，不静默吞稿打开本地弹窗
+    editor = page.locator("main textarea")
+    editor.fill("/agents list")
+    editor.press("Enter")
+    page.wait_for_function("turns.some(p=>p.prompt==='/agents list')")
+    expect(page.locator("dialog[open]")).to_have_count(0)
+
+    # 4. 在途 save_thread_shards 未完成期间删除另一条会话，严格串行完成 save -> delete
+    page.evaluate("window.holdSave = true; ops.length = 0;")
+    editor.fill("trigger save")
+    editor.press("Enter")
+    page.wait_for_function("!!window.releaseSave")
+    page.keyboard.press("Meta+b")
+    page.locator("nav [data-thread=victim]").click(button="right")
+    page.get_by_text("删除…", exact=True).click()
+    page.get_by_text("确认删除", exact=True).click()
+    assert page.evaluate("ops.length === 0"), "delete must wait behind in-flight save_thread_shards"
+    page.evaluate("window.holdSave = false; window.releaseSave();")
+    page.wait_for_function("ops.some(([kind]) => kind === 'delete')")
+    assert page.evaluate("ops[0][0] === 'save' && ops.at(-1)[0] === 'delete' && ops.at(-1)[1][0] === 'victim'")
+    print("Fuzzy title match, Markdown projection target jump, slash arg passthrough and serialized shard delete passed")
+
+
 def check_stream(page, url):
     page.add_init_script(MOCK + "window.pause=true;")
     page.goto(url)
@@ -136,7 +216,7 @@ if __name__ == "__main__":
     handler = partial(Quiet, directory=str(ROOT / "dist"))
     with Server(("127.0.0.1", 0), handler) as server, sync_playwright() as pw, open_browser(pw) as browser:
         Thread(target=server.serve_forever, daemon=True).start()
-        for check in [check_stream, check_store]:
+        for check in [check_stream, check_store, check_fuzzy_markdown_and_serial_delete]:
             page = browser.new_page(viewport={"width": 1100, "height": 760})
             page.set_default_timeout(7000)
             errors = []

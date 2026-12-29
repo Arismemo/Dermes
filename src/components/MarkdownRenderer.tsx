@@ -5,7 +5,7 @@ import { MessageSquarePlus } from "lucide-react";
 import { TableBlock } from "./TableBlock";
 import { placeAdditions } from "../lib/additions";
 import type { Addition } from "../types";
-import React, { useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ReactMarkdown, { defaultUrlTransform, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -16,6 +16,7 @@ import { classifyCodeFenceLanguage } from "../lib/codeFence";
 import { classifyMarkdownImage, isInlineImage } from "../lib/markdownImages";
 
 export const WarmCodeContext = React.createContext(false);
+const useCodeLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 interface CodeBlockProps {
   language: string;
@@ -30,9 +31,70 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
 
   const warm = React.useContext(WarmCodeContext);
   const [expanded, setExpanded] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const transitionRef = useRef<{
+    nextExpanded: boolean;
+    prevHeight: number;
+    prevToggleTop: number;
+    blockAboveViewport: boolean;
+  } | null>(null);
   const lineCount = trimmedCode.split("\n").length;
   const long = lineCount > 36;
   const bar = warm ? "bg-[#eae4d7] border-black/[0.06] text-zinc-600" : "bg-[#252527] border-white/[0.06] text-zinc-400";
+
+  useCodeLayoutEffect(() => {
+    const pending = transitionRef.current;
+    const scrollEl = scrollRef.current;
+    if (!pending || !scrollEl) return;
+    transitionRef.current = null;
+
+    if (!pending.nextExpanded) {
+      const listEl = scrollEl.closest<HTMLElement>("[data-message-list]");
+      const toggleEl = toggleRef.current;
+      if (listEl && toggleEl && pending.blockAboveViewport && listEl.scrollTop > 0) {
+        const currentToggleTop = toggleEl.getBoundingClientRect().top;
+        const delta = currentToggleTop - pending.prevToggleTop;
+        if (delta < -4) {
+          listEl.scrollTop = Math.max(0, listEl.scrollTop + delta);
+        }
+      }
+      scrollEl.scrollTop = 0;
+    }
+
+    if (typeof scrollEl.animate === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const fullHeight = Math.min(scrollEl.scrollHeight, 1200);
+      const fromHeight = pending.nextExpanded ? `${pending.prevHeight}px` : `${Math.min(pending.prevHeight, 1200)}px`;
+      const toHeight = pending.nextExpanded ? `${Math.max(fullHeight, pending.prevHeight)}px` : "360px";
+      if (fromHeight !== toHeight) {
+        scrollEl.getAnimations().forEach((a) => a.cancel());
+        scrollEl.animate(
+          [
+            { maxHeight: fromHeight, overflowY: "hidden" },
+            { maxHeight: toHeight, overflowY: "hidden" },
+          ],
+          { duration: 170, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" }
+        );
+      }
+    }
+  }, [expanded]);
+
+  const handleToggleExpand = () => {
+    const scrollEl = scrollRef.current;
+    const toggleEl = toggleRef.current;
+    const nextExpanded = !expanded;
+    if (scrollEl && toggleEl) {
+      const listEl = scrollEl.closest<HTMLElement>("[data-message-list]");
+      const listTop = listEl ? listEl.getBoundingClientRect().top : 0;
+      transitionRef.current = {
+        nextExpanded,
+        prevHeight: scrollEl.getBoundingClientRect().height,
+        prevToggleTop: toggleEl.getBoundingClientRect().top,
+        blockAboveViewport: scrollEl.getBoundingClientRect().top < listTop,
+      };
+    }
+    setExpanded(nextExpanded);
+  };
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(code);
@@ -42,7 +104,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
 
   return (
     <div data-code-block data-code-lang={displayLabel} className={`my-3 rounded-xl overflow-clip border border-black/[0.08] dark:border-white/[0.09] ${warm ? "bg-[#f3efe6] text-[#24221e]" : "bg-[#1c1c1e]"}`}>
-      <div data-code-scroll className={long && !expanded ? "max-h-[360px] overflow-y-auto" : undefined}>
+      <div ref={scrollRef} data-code-scroll className={long && !expanded ? "max-h-[360px] overflow-y-auto" : undefined}>
         <div className={"sticky top-0 z-10 flex items-center justify-between px-3.5 py-1.5 border-b text-[11px] select-none " + bar}>
           <span className="font-mono">{displayLabel}</span>
           <button
@@ -86,9 +148,9 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
           </Highlight>
         )}
       </div>
-      {long && <button type="button" aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-        className={"block w-full border-t py-1.5 text-xs hover:underline select-none " + bar}>
+      {long && <button ref={toggleRef} type="button" aria-expanded={expanded}
+        onClick={handleToggleExpand}
+        className={"block w-full border-t py-1.5 text-xs hover:underline select-none transition-colors " + bar}>
         {expanded ? t("code.collapse") : t("code.expand", { n: lineCount })}
       </button>}
     </div>

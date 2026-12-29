@@ -171,41 +171,75 @@ fn visit_shards(root: &Path, mut visit: impl FnMut(Value)) -> io::Result<()> {
         if path.extension().is_some_and(|e| e == "json") {
             let mut bytes = Vec::new();
             open_private(&path)?.read_to_end(&mut bytes)?;
-            visit(serde_json::from_slice(&bytes)?);
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value)
+                    if value
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty()) =>
+                {
+                    visit(value);
+                }
+                _ => {
+                    let backup = path.with_extension("json.corrupt");
+                    if matches!(regular(&backup), Ok(true))
+                        || fs::symlink_metadata(&backup)
+                            .err()
+                            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+                    {
+                        let _ = fs::rename(&path, &backup);
+                    }
+                    eprintln!(
+                        "dermes: skipped corrupt thread shard {:?} (backed up as .json.corrupt)",
+                        path.file_name().unwrap_or_default()
+                    );
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn load_all_threads_in(root: &Path) -> io::Result<Vec<Value>> {
+fn hydrate_threads_in(root: &Path) -> io::Result<(Vec<Value>, usize)> {
     let mut threads = Vec::new();
+    let mut media_cache = HashMap::<String, Option<String>>::new();
+    let mut disk_reads = 0usize;
     visit_shards(root, |mut thread| {
         for images in image_lists(&mut thread) {
             images.retain_mut(|image| {
                 let Some(name) = media_name(image) else {
                     return false;
                 };
-                let Ok(file) = open_private(&root.join("media").join(name)) else {
+                let cached = media_cache.entry(name).or_insert_with_key(|name| {
+                    disk_reads += 1;
+                    let file = open_private(&root.join("media").join(name)).ok()?;
+                    let mut data = String::new();
+                    if file
+                        .take(MAX_IMAGE as u64 + 1)
+                        .read_to_string(&mut data)
+                        .is_err()
+                        || data.len() > MAX_IMAGE
+                        || !data.starts_with("data:image/")
+                    {
+                        return None;
+                    }
+                    Some(data)
+                });
+                let Some(data) = cached.as_ref() else {
                     return false;
                 };
-                let mut data = String::new();
-                if file
-                    .take(MAX_IMAGE as u64 + 1)
-                    .read_to_string(&mut data)
-                    .is_err()
-                    || data.len() > MAX_IMAGE
-                    || !data.starts_with("data:image/")
-                {
-                    return false;
-                }
-                *image = Value::String(data);
+                *image = Value::String(data.clone());
                 true
             });
         }
         threads.push(thread);
     })?;
     threads.sort_by_key(|t| std::cmp::Reverse(t["updatedAt"].as_i64().unwrap_or_default()));
-    Ok(threads)
+    Ok((threads, disk_reads))
+}
+
+fn load_all_threads_in(root: &Path) -> io::Result<Vec<Value>> {
+    hydrate_threads_in(root).map(|(threads, _)| threads)
 }
 
 // Publish every imported shard at once by replacing the empty directory.
@@ -476,6 +510,36 @@ mod tests {
             fs::remove_dir_all(root.join("media")).unwrap();
             symlink(root, root.join("media")).unwrap();
             assert!(prepare(root).is_err());
+        });
+    }
+
+    #[test]
+    fn corrupt_shard_is_backed_up_and_shared_media_hydrates_once() {
+        sandbox(|root| {
+            import_in(
+                root,
+                vec![
+                    thread("b1", 1, &[A]),
+                    thread("b2", 2, &[A]),
+                    thread("b3", 3, &[A]),
+                ],
+            )
+            .unwrap();
+            let bad = root.join("shards/broken_shard.json");
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&bad)
+                .unwrap();
+            file.write_all(b"{not-valid-json").unwrap();
+            drop(file);
+
+            let (loaded, disk_reads) = hydrate_threads_in(root).unwrap();
+            assert_eq!(loaded.len(), 3);
+            assert_eq!(disk_reads, 1, "同一 SHA-256 媒体在单次水合内只应读盘 1 次");
+            assert!(!bad.exists());
+            assert!(root.join("shards/broken_shard.json.corrupt").is_file());
         });
     }
 }

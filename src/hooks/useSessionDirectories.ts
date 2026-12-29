@@ -50,8 +50,9 @@ interface Args {
   snapshot: ReturnType<typeof useSessionSnapshot>;
   stream: StreamState;
   storage: ThreadStorage;
-  /** 档案台开着的时候不重读配置，也不同步历史 */
+  /** 档案台或设置弹窗开着的时候不重读配置，暂缓回焦刷新待关闭后补刷 */
   inspectorRef: RefObject<unknown>;
+  modalBlockingRefresh?: boolean;
   t: Translator;
   showToast: (text: string, path?: string) => void;
   clearToast: () => void;
@@ -62,7 +63,7 @@ interface Args {
 
 /** 按 (profileId, botId) 分区的远端会话目录，以及节点连接、分身表和模型目录 */
 export function useSessionDirectories({
-  t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef, showToast, clearToast, setRollbackOpen,
+  t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef, modalBlockingRefresh = false, showToast, clearToast, setRollbackOpen,
   onBootstrap, onProfileReset,
 }: Args) {
   const { activeProfileId, activeThreadId, activeSpaceId } = nav;
@@ -95,6 +96,8 @@ export function useSessionDirectories({
   const translator = useLatest(t);
   const botsRef = useLatest(botsWorkspace);
   const connectionRef = useLatest(connection);
+  const modalBlockingRef = useLatest(Boolean(modalBlockingRefresh));
+  const pendingFocusRefreshRef = useRef(false);
 
   const failedConnection = useCallback(
     (err: unknown): ConnectionStatus => ({
@@ -341,7 +344,11 @@ export function useSessionDirectories({
       try {
         if (!profileId) {
           const boot = await invoke<BootstrapState>("get_bootstrap_state");
-          if (seq !== healthSeqRef.current || inspectorRef.current) return;
+          if (seq !== healthSeqRef.current) return;
+          if (inspectorRef.current || (silent && modalBlockingRef.current)) {
+            pendingFocusRefreshRef.current = true;
+            return;
+          }
           onBootstrap(boot);
           if (boot.activeProfileId !== navRef.current.activeProfileId) {
             if (streamingRef.current) return;
@@ -377,17 +384,28 @@ export function useSessionDirectories({
   }, [refreshHealth]);
 
   // 切回窗口时静默重读配置并刷新连接状态：config.toml 可能刚在外部改过。
-  // 不动 checkingHealth，顶栏的错误胶囊不会在刷新期间闪一下。
+  // 档案台或设置弹窗打开期间暂缓刷新并记下标记，待弹窗关闭后补执行一次轻量刷新。
   useEffect(() => {
     const onFocus = () => {
-      if (inspectorRef.current) return;
+      if (inspectorRef.current || modalBlockingRef.current) {
+        pendingFocusRefreshRef.current = true;
+        return;
+      }
+      pendingFocusRefreshRef.current = false;
       // 活动轮次仍由原连接处理。刷新下一轮的通道，但不覆盖流中的历史。
       if (!streamingRef.current) refreshSessions();
       void refreshHealth(true);
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshHealth, inspectorRef]);
+  }, [refreshHealth, inspectorRef, modalBlockingRef]);
+
+  useEffect(() => {
+    if (modalBlockingRefresh || Boolean(inspectorRef.current) || !pendingFocusRefreshRef.current) return;
+    pendingFocusRefreshRef.current = false;
+    if (!streamingRef.current) refreshSessions();
+    void refreshHealth(true);
+  }, [modalBlockingRefresh, refreshHealth, inspectorRef]);
 
   function profilesChanged(next: BootstrapState, id: string) {
     onBootstrap(next);

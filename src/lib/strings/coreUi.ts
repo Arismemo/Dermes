@@ -86,6 +86,8 @@ export const CORE_UI = {
     "roundtable.wait": "等这一轮回答结束后再发起圆桌",
     "roundtable.missing": "这场圆桌里有分身已经不在了，没法接着讨论",
     "roundtable.limit": "这场圆桌到了发言上限，先讨论到这里",
+    "roundtable.imagesBlocked": "圆桌讨论仅共享文字，请先移除图片附件后再发送",
+    "roundtable.removeImages": "移除图片",
 
     "agents.steerQueued": "插话已排队，尚未确认送达",
     "agents.steerRejected": "子代理拒绝了插话，文字已保留",
@@ -157,6 +159,7 @@ export const CORE_UI = {
     "memory.invalid": "未取得有效的本机记忆快照",
     "memory.empty": "此文件为空",
     "memory.missing": "文件尚不存在，保存时创建",
+    "memory.readOnly": "只读视图（远端目录无写入权限）",
 
     "routines.owner": "新任务归属 @{id}",
     "routines.cron": "Cron 表达式",
@@ -327,6 +330,8 @@ export const CORE_UI = {
     "roundtable.wait": "Wait for this reply to finish before starting a roundtable",
     "roundtable.missing": "An agent is no longer available. This roundtable can’t continue.",
     "roundtable.limit": "This roundtable has reached its reply limit",
+    "roundtable.imagesBlocked": "Roundtables share text only. Remove image attachments before sending.",
+    "roundtable.removeImages": "Remove images",
 
     "agents.steerQueued": "Follow-up queued. Delivery is unconfirmed.",
     "agents.steerRejected": "Subagent declined the follow-up. Your text was kept.",
@@ -398,6 +403,7 @@ export const CORE_UI = {
     "memory.invalid": "Couldn’t retrieve a valid local memory snapshot",
     "memory.empty": "This file is empty",
     "memory.missing": "This file will be created when you save",
+    "memory.readOnly": "Read-only view (no write permission on remote node)",
 
     "routines.owner": "New task for @{id}",
     "routines.cron": "Cron expression",
@@ -568,6 +574,8 @@ export const CORE_UI = {
     "roundtable.wait": "応答が完了してからラウンドテーブルを開始してください",
     "roundtable.missing": "参加エージェントが見つからないため、議論を続けられません",
     "roundtable.limit": "発言回数の上限に達したため、議論を終了しました",
+    "roundtable.imagesBlocked": "ラウンドテーブルはテキストのみ共有します。画像を削除してから送信してください。",
+    "roundtable.removeImages": "画像を削除",
 
     "agents.steerQueued": "追加指示はキューに入りました。到達は未確認です",
     "agents.steerRejected": "サブエージェントが追加指示を拒否しました。入力は保持されています",
@@ -639,6 +647,7 @@ export const CORE_UI = {
     "memory.invalid": "有効なローカルメモリのスナップショットを取得できませんでした",
     "memory.empty": "空のファイルです",
     "memory.missing": "ファイルは保存時に作成されます",
+    "memory.readOnly": "閲覧のみ（リモートに書き込み権限がありません）",
 
     "routines.owner": "@{id} の新規タスク",
     "routines.cron": "Cron 式",

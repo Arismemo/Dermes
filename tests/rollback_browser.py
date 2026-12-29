@@ -97,7 +97,7 @@ def check(page, url, mode):
         page.keyboard.press("Meta+k")
         expect(palette).to_have_count(0)
         page.keyboard.press("Escape")
-        send(page,"/rollback 1 --all")
+        send(page,"/rollback")
         expect(page.locator("body")).to_contain_text("远端 API 通道" if mode=="remote" else "本机 Native Gateway")
         assert page.evaluate("reviews.length===0 && calls.filter(c=>c.cmd==='send_message').length===1")
         return

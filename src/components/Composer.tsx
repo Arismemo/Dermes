@@ -58,6 +58,8 @@ export interface ComposerProps {
   activeBotId?: string;
   /** 当前对话是不是分身的永久主对话：在这里 /new 和 /reset 改发 /compact，不换会话 */
   isCanonicalBotChat?: boolean;
+  /** 当前对话是否为多专家圆桌讨论（仅共享文本，挂图时前置提示移除图片） */
+  isRoundtable?: boolean;
   /** 当前对话的工作目录。没设置时界面上一片不留 */
   workingDir: string | null;
   workspace?: WorkspaceScope;
@@ -115,6 +117,7 @@ export const Composer: React.FC<ComposerProps> = ({
   bots = [],
   activeBotId = "default",
   isCanonicalBotChat = false,
+  isRoundtable = false,
   workingDir, workspace,
   compute,
   onSend,
@@ -613,6 +616,18 @@ export const Composer: React.FC<ComposerProps> = ({
             </ol>
           </div>}
           {/* 附件栏：有附件才长出来，平时不占一个像素 */}
+          {isRoundtable && attachments.some((item) => item.kind === "image") && (
+            <div role="status" data-roundtable-image-notice className="mb-2 flex items-center justify-between gap-2 rounded-xl bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+              <span>{t("roundtable.imagesBlocked")}</span>
+              <button
+                type="button"
+                className="shrink-0 underline font-medium"
+                onClick={() => setAttachments((prev) => prev.filter((a) => a.kind !== "image"))}
+              >
+                {t("roundtable.removeImages")}
+              </button>
+            </div>
+          )}
           {attachments.length > 0 && (
             <div className="flex flex-wrap items-end gap-2 pb-2.5">
               {attachments.map((item) => (

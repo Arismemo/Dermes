@@ -1,5 +1,7 @@
 //! Hermes 1.1.1 builtin memory files. Never log markdown or derive a filename from an IPC value.
-use crate::{bots, config::ProfileConfig};
+use crate::bots;
+#[cfg(test)]
+use crate::config::ProfileConfig;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -22,6 +24,15 @@ pub fn local(bot: &str, file: MemoryFile) -> AgentMemoryState {
     }
 }
 
+pub(crate) fn remote(bot: &str, can_edit: bool, file: MemoryFile) -> AgentMemoryState {
+    AgentMemoryState {
+        bot_id: bot.into(),
+        can_edit,
+        file: Some(file),
+        unavailable: None,
+    }
+}
+
 pub fn unavailable(bot: &str, gateway: bool) -> Result<AgentMemoryState, String> {
     // slash.exec needs a business session. /memory only reviews approvals, learning.detail
     // addresses a single chunk. Neither is an authoritative, profile-bound snapshot.
@@ -38,6 +49,7 @@ pub fn unavailable(bot: &str, gateway: bool) -> Result<AgentMemoryState, String>
     })
 }
 
+#[cfg(test)]
 pub fn require_local(
     profile: &ProfileConfig,
     expected: &str,
@@ -244,6 +256,149 @@ mod disk {
 #[cfg(unix)]
 pub use disk::{read_local_memory_in, save_local_memory_file_in};
 
+pub(crate) async fn read_ssh_memory(
+    ssh: &crate::tunnel::GatewaySsh,
+    bot: &str,
+    kind: &str,
+) -> Result<AgentMemoryState, String> {
+    let bot = bots::validate_bot_id(bot)?;
+    let name = filename(kind)?;
+    let data = run_ssh_memory(
+        ssh,
+        serde_json::json!({ "bot": bot, "kind": kind, "action": "read" }),
+        name,
+    )
+    .await?;
+    let exists = data["exists"].as_bool().ok_or("无法核实远端记忆状态")?;
+    let content = data["content"]
+        .as_str()
+        .ok_or("无法解析远端记忆内容")?
+        .to_owned();
+    let can_edit = data["can_edit"].as_bool().unwrap_or(false);
+    let file = snapshot(&bot, name, exists.then_some(content));
+    if data["revision"].as_str().is_some_and(|rev| rev != file.revision) {
+        return Err("远端记忆校验摘要不一致".into());
+    }
+    Ok(remote(&bot, can_edit, file))
+}
+
+pub(crate) async fn save_ssh_memory(
+    ssh: &crate::tunnel::GatewaySsh,
+    bot: &str,
+    kind: &str,
+    content: &str,
+    expected_revision: &str,
+) -> Result<MemoryFile, String> {
+    let bot = bots::validate_bot_id(bot)?;
+    let name = filename(kind)?;
+    if content.len() > 4 * 1024 * 1024 {
+        return Err("记忆文件超出 4 MiB 编辑上限".into());
+    }
+    let data = run_ssh_memory(
+        ssh,
+        serde_json::json!({
+            "bot": bot,
+            "kind": kind,
+            "action": "write",
+            "content": content,
+            "expected_revision": expected_revision,
+        }),
+        name,
+    )
+    .await?;
+    let saved = data["content"]
+        .as_str()
+        .ok_or("无法核实远端记忆保存结果")?
+        .to_owned();
+    let file = snapshot(&bot, name, Some(saved));
+    if data["revision"].as_str() != Some(file.revision.as_str()) {
+        return Err("远端记忆保存回执校验不一致".into());
+    }
+    Ok(file)
+}
+
+async fn run_ssh_memory(
+    ssh: &crate::tunnel::GatewaySsh,
+    request: serde_json::Value,
+    name: &str,
+) -> Result<serde_json::Value, String> {
+    use std::process::Stdio;
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+
+    let py_source = include_str!("memories_ssh.py").replace('\'', "'\"'\"'");
+    let script = format!(
+        r#"root=${{HERMES_HOME:-"$HOME/.hermes"}}
+case "$root" in */profiles/*) root=${{root%/profiles/*}} ;; esac
+case "$root" in /*) ;; *) exit 1 ;; esac
+[ "$(CDPATH= cd -P "$root" && pwd -P)" = "$root" ] || exit 1
+export PATH="$PATH:$HOME/.local/bin:$root/hermes-agent/venv/bin:$root/hermes-agent/.venv/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+py=""
+hbin=$(command -v hermes 2>/dev/null || true)
+if [ -n "$hbin" ] && [ -f "$hbin" ]; then
+  IFS= read -r first_line < "$hbin" || true
+  case "$first_line" in
+    '#!'*)
+      interp=${{first_line#\#!}}
+      interp=${{interp%% *}}
+      case "$interp" in
+        /usr/bin/python*|/usr/local/bin/python*|/opt/homebrew/bin/python*) ;;
+        /*python*) [ -x "$interp" ] && py="$interp" ;;
+      esac
+      ;;
+  esac
+fi
+if [ -z "$py" ]; then
+  for p in "$root/hermes-agent/venv/bin/python" "$root/hermes-agent/.venv/bin/python" \
+    "$HOME/.hermes/hermes-agent/venv/bin/python" "$HOME/.local/share/uv/tools/hermes-agent/bin/python" \
+    "$HOME/.local/pipx/venvs/hermes-agent/bin/python"; do
+    if [ -x "$p" ]; then py="$p"; break; fi
+  done
+fi
+if [ -n "$py" ]; then
+  exec "$py" -I -B -c '{py_source}'
+else
+  exec python3 -E -B -c '{py_source}'
+fi"#
+    );
+    let mut cmd = ssh.remote(&script);
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = tokio::time::timeout(Duration::from_secs(20), async {
+        let mut child = cmd.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(request.to_string().as_bytes()).await?;
+        }
+        child.wait_with_output().await
+    })
+    .await
+    .map_err(|_| "读取或保存远端记忆超时，结果尚未确认")?
+    .map_err(|_| "无法建立远端记忆 SSH 通道")?;
+
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|_| {
+            if !output.status.success() {
+                "远端节点未能安全访问记忆目录，请检查 SSH 连接与分身路径"
+            } else {
+                "无法解析远端记忆响应"
+            }
+        })?;
+    if envelope["ok"] == true {
+        return Ok(envelope["data"].clone());
+    }
+    let message = match envelope["code"].as_str().unwrap_or("failed") {
+        "too_large" => format!("{name} 超出 4 MiB 编辑上限"),
+        "locked" => "记忆文件正在使用或无法加锁，请稍后重试".into(),
+        "revision_conflict" => format!("{name} 已被更新。请保留你的修改，重新读取后再合并。"),
+        "read_only" => format!("远端 {name} 为只读权限，无法写入修改"),
+        "invalid_path" | "invalid_bot" => "记忆路径不可用，请检查分身、权限和文件链接".into(),
+        _ => format!("远端无法完成 {name} 操作，请检查权限与磁盘状态"),
+    };
+    Err(message)
+}
+
 #[cfg(not(unix))]
 pub fn read_local_memory_in(_: &Path, _: &str, _: &str) -> Result<MemoryFile, String> {
     Err("此平台暂不支持安全读取记忆文件".into())
@@ -416,5 +571,62 @@ mod tests {
             }
         }
         assert_eq!(fs::read_to_string(victim).unwrap(), "unchanged");
+    }
+
+    #[tokio::test]
+    async fn ssh_memory_channel_reads_saves_guards_revision_and_falls_back_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = Home::new();
+        let canonical_home = h.0.canonicalize().unwrap();
+        let bot_dir = canonical_home.join("profiles/coder");
+        fs::create_dir_all(&bot_dir).unwrap();
+        fs::write(bot_dir.join("profile.yaml"), "name: Coder\n").unwrap();
+
+        let mock_ssh = canonical_home.join("mock-ssh");
+        fs::write(
+            &mock_ssh,
+            format!(
+                "#!/bin/sh\nset -eu\nexport HERMES_HOME='{}'\nexport HOME=\"$HERMES_HOME\"\nwhile [ \"$1\" != user@mock ]; do shift; done\nexec /bin/sh -c \"$2\"\n",
+                canonical_home.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&mock_ssh, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let ssh = crate::tunnel::TunnelManager::with_ssh_program(&mock_ssh)
+            .gateway_ssh("ssh user@mock")
+            .unwrap();
+
+        // 1. 初始文件不存在，返回 exists=false 且 can_edit=true，修订号与本地算法一致
+        let initial = read_ssh_memory(&ssh, "coder", "agent").await.unwrap();
+        assert!(initial.can_edit);
+        let init_file = initial.file.unwrap();
+        assert!(!init_file.exists);
+        assert_eq!(
+            init_file.revision,
+            read_local_memory_in(&canonical_home, "coder", "agent").unwrap().revision
+        );
+
+        // 2. 原子保存并核验修订号冲突拦截
+        let saved = save_ssh_memory(&ssh, "coder", "agent", "Remember SSH rules", &init_file.revision)
+            .await
+            .unwrap();
+        assert!(saved.exists);
+        assert_eq!(saved.content, "Remember SSH rules");
+        assert!(
+            save_ssh_memory(&ssh, "coder", "agent", "stale overwrite", &init_file.revision)
+                .await
+                .err()
+                .unwrap()
+                .contains("已被更新")
+        );
+
+        // 3. 远端文件变只读时自动回退只读浏览 can_edit=false
+        let mem_file = bot_dir.join("memories/MEMORY.md");
+        fs::set_permissions(&mem_file, fs::Permissions::from_mode(0o400)).unwrap();
+        let ro = read_ssh_memory(&ssh, "coder", "agent").await.unwrap();
+        assert!(!ro.can_edit);
+        assert_eq!(ro.file.unwrap().content, "Remember SSH rules");
+        fs::set_permissions(&mem_file, fs::Permissions::from_mode(0o600)).unwrap();
     }
 }

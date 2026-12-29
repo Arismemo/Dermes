@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Copy, RefreshCw, Stethoscope, Terminal } from "lucide-react";
 import { useI18n, type Translator } from "../lib/i18n";
@@ -28,8 +28,8 @@ function runDoctor(profileId: string) {
   return invoke<DoctorReport>("run_connection_doctor", { profileId });
 }
 
-export function OnboardingSetupCard({ profileId, retry, dismiss, settings, notify, paused }: {
-  profileId: string; retry: (silent: boolean) => Promise<void>; dismiss: () => void;
+export function OnboardingSetupCard({ profileId, connectionError, retry, dismiss, settings, notify, paused }: {
+  profileId: string; connectionError?: string | null; retry: (silent: boolean) => Promise<void>; dismiss: () => void;
   settings: () => void; notify: (text: string) => void; paused: boolean;
 }) {
   const { t } = useI18n();
@@ -37,21 +37,66 @@ export function OnboardingSetupCard({ profileId, retry, dismiss, settings, notif
   const [failed, setFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [launching, setLaunching] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [diagnosing, setDiagnosing] = useState(false);
   const busy = useRef(false);
+  const liveRef = useRef(true);
+  const doctorSeqRef = useRef(0);
+
   useEffect(() => {
-    let live = true;
-    runDoctor(profileId).then(r => { if (live && r) setReport(r); }, () => { if (live) setFailed(true); });
-    return () => { live = false; };
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+      doctorSeqRef.current += 1;
+    };
+  }, []);
+
+  const refreshDoctor = useCallback(() => {
+    const seq = ++doctorSeqRef.current;
+    setDiagnosing(true);
+    return runDoctor(profileId).then(
+      (r) => {
+        if (liveRef.current && seq === doctorSeqRef.current && r) {
+          setFailed(false);
+          setReport(r);
+        }
+      },
+      () => {
+        if (liveRef.current && seq === doctorSeqRef.current) setFailed(true);
+      }
+    ).finally(() => {
+      if (liveRef.current && seq === doctorSeqRef.current) setDiagnosing(false);
+    });
   }, [profileId]);
+
+  useEffect(() => {
+    setReport(undefined);
+    setFailed(false);
+    void refreshDoctor();
+  }, [refreshDoctor, connectionError]);
+
+  const probeOnce = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setProbing(true);
+    try {
+      await retry(true);
+      if (liveRef.current) await refreshDoctor();
+    } finally {
+      busy.current = false;
+      if (liveRef.current) setProbing(false);
+    }
+  }, [retry, refreshDoctor]);
+
   useEffect(() => {
     if (paused) return;
-    const timer = window.setInterval(async () => {
-      if (busy.current || document.hidden) return;
-      busy.current = true;
-      try { await retry(true); } finally { busy.current = false; }
-    }, 2400);
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void probeOnce();
+    }, 2000);
     return () => window.clearInterval(timer);
-  }, [retry, paused]);
+  }, [probeOnce, paused]);
+
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 1600);
@@ -63,7 +108,10 @@ export function OnboardingSetupCard({ profileId, retry, dismiss, settings, notif
       await invoke("launch_local_gateway_in_terminal");
       notify(t("doctor.launched"));
     } catch { notify(t("doctor.manual")); }
-    finally { setLaunching(false); }
+    finally {
+      setLaunching(false);
+      if (liveRef.current) void probeOnce();
+    }
   }
   const cmd = report?.isLocalProfile && report.recommendedCommand;
   return <section data-onboarding-card className="w-[calc(100%-3rem)] max-w-xl mb-4 p-4 rounded-2xl border border-zinc-500/20 bg-zinc-500/[.035] text-xs space-y-2.5 leading-relaxed max-h-[44vh] overflow-y-auto">
@@ -87,7 +135,11 @@ export function OnboardingSetupCard({ profileId, retry, dismiss, settings, notif
       <button className="px-2 py-1.5 rounded-lg bg-zinc-500/10 hover:bg-zinc-500/20" onClick={settings}>
         {t(report?.steps[2]?.status === "fail" ? "doctor.key" : "doctor.nodes")} · ⌘,
       </button>
-      <span className={note + " ml-auto inline-flex items-center gap-1"}><RefreshCw size={11}/>{t("doctor.wait")}</span>
+      <button type="button" data-onboarding-retry onClick={() => void probeOnce()}
+        className={note + " ml-auto inline-flex items-center gap-1 hover:text-zinc-700 dark:hover:text-zinc-300"}>
+        <RefreshCw size={11} className={probing || diagnosing ? "animate-spin" : ""}/>
+        {t("doctor.wait")}
+      </button>
     </div>
   </section>;
 }

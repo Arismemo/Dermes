@@ -1,29 +1,34 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 
 // Keep the WebKit scrollbar hit target. Never capture the pointer away from it.
-export function ThreadScroll({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
+// Optional hostRef receives data-* state so find-bar MutationObservers on the scrollport stay untouched.
+export function useFadeScrollbar(
+  scrollRef: RefObject<HTMLElement | null>,
+  hostRef?: RefObject<HTMLElement | null>
+) {
   useEffect(() => {
-    const el = ref.current!;
+    const el = scrollRef.current;
+    const host = hostRef?.current ?? el;
+    if (!el || !host) return;
     let timer: number | undefined;
     const scroll = () => {
-      el.dataset.scrolling = "";
+      host.dataset.scrolling = "";
       clearTimeout(timer);
-      timer = window.setTimeout(() => { delete el.dataset.scrolling; }, 700);
+      timer = window.setTimeout(() => { delete host.dataset.scrolling; }, 700);
     };
-    const release = () => { delete el.dataset.grab; };
-    const leave = () => { delete el.dataset.edge; };
+    const release = () => { delete host.dataset.grab; };
+    const leave = () => { delete host.dataset.edge; };
     const blur = () => { leave(); release(); };
     const edge = (e: PointerEvent) => {
       if (!e.buttons) release();
       const distance = el.getBoundingClientRect().right - e.clientX;
-      if (e.pointerType !== "touch" && distance >= 0 && distance <= 8) el.dataset.edge = "";
+      if (e.pointerType !== "touch" && distance >= 0 && distance <= 8) host.dataset.edge = "";
       else leave();
     };
     const down = (e: PointerEvent) => {
       edge(e);
-      if (e.button === 0 && el.hasAttribute("data-edge") && e.clientX >= el.getBoundingClientRect().left + el.clientWidth)
-        el.dataset.grab = "";
+      if (e.button === 0 && host.hasAttribute("data-edge") && e.clientX >= el.getBoundingClientRect().left + el.clientWidth)
+        host.dataset.grab = "";
     };
     el.addEventListener("scroll", scroll, { passive: true });
     el.addEventListener("pointermove", edge);
@@ -42,6 +47,11 @@ export function ThreadScroll({ children }: { children: ReactNode }) {
       window.removeEventListener("pointercancel", blur, true);
       window.removeEventListener("blur", blur);
     };
-  }, []);
+  }, [scrollRef, hostRef]);
+}
+
+export function ThreadScroll({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useFadeScrollbar(ref);
   return <div ref={ref} className="thread-scroll flex-1 min-h-0 overflow-y-auto text-xs">{children}</div>;
 }

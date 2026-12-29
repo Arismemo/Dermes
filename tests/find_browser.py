@@ -391,7 +391,8 @@ def switcher(page):
     chat = Chat(page, 'nodes.push({id:"two",name:"Second",model:"test",baseUrl:"http://localhost:1"});')
     chat.main.get_by_title("切换节点 (⌘K)").click()
     expect(page.get_by_placeholder("搜索命令", exact=False)).to_be_visible()
-    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.locator("body > dialog[data-command-palette][open]")).to_be_visible()
+    expect(page.get_by_role("dialog", name="偏好设置")).to_have_count(0)
 
 
 if __name__ == "__main__":

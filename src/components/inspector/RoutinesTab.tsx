@@ -10,11 +10,12 @@ type JobAction = "run" | "pause" | "resume" | "delete";
 const jobKey = (job: CronJobItem) => JSON.stringify([job.botId, job.id]);
 const button = "rounded-lg px-2.5 py-1.5 aria-pressed:bg-black/[.07] dark:aria-pressed:bg-white/10 hover:bg-black/5 dark:hover:bg-white/5";
 
-export function RoutinesTab({ local, canEdit, profileId, botId, bots, native, onCount }: {
-  local: boolean; canEdit: boolean;
+export function RoutinesTab({ local, hasSsh = false, canEdit, profileId, botId, bots, native, onCount }: {
+  local: boolean; hasSsh?: boolean; canEdit: boolean;
   profileId: string; botId: string; bots: BotSummary[]; native: boolean; onCount: (count: number) => void;
 }) {
   const { t } = useI18n();
+  const canRun = !native || local || hasSsh;
   const [all, setAll] = useState(false);
   const [jobs, setJobs] = useState<CronJobItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -115,7 +116,7 @@ export function RoutinesTab({ local, canEdit, profileId, botId, bots, native, on
       {local && canEdit && !loading && !busy && !jobs.length && !error && !creating && !all &&
         <button type="button" data-job-template className={button + " block mx-auto bg-zinc-500/10"}
           onClick={() => { setSchedule("0 9 * * 1"); setPrompt(t("learn.job")); setCreating(true); }}>{t("learn.template")}</button>}
-      {jobs.map(job => <JobRow key={jobKey(job)} job={job} native={native} confirming={confirm === jobKey(job)}
+      {jobs.map(job => <JobRow key={jobKey(job)} job={job} native={native} canRun={canRun} confirming={confirm === jobKey(job)}
         onAction={handleAction} onDelete={() => confirm === jobKey(job) ? handleAction(job, "delete") : setConfirm(jobKey(job))}/>)}
     </div>
   </fieldset>;
@@ -124,6 +125,7 @@ export function RoutinesTab({ local, canEdit, profileId, botId, bots, native, on
 interface JobRowProps {
   job: CronJobItem;
   native: boolean;
+  canRun?: boolean;
   /** 这一条正等着再点一下确认删除 */
   confirming: boolean;
   onAction: (job: CronJobItem, action: JobAction) => void;
@@ -132,7 +134,7 @@ interface JobRowProps {
 
 /** 列表里的一条定时任务 */
 export const JobRow: React.FC<JobRowProps> = ({
-  job, native,
+  job, native, canRun = !native,
   confirming,
   onAction,
   onDelete,
@@ -177,7 +179,7 @@ export const JobRow: React.FC<JobRowProps> = ({
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
-        {!native && <button
+        {canRun && <button
           type="button"
           onClick={() => onAction(job, "run")}
           title={t("routines.run")}

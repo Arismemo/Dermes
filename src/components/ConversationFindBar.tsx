@@ -100,7 +100,7 @@ export interface FindHandle {
   isOpen: () => boolean;
   /** 已经打开时重新聚焦输入框并全选 */
   open: () => void;
-  openWithQuery: (initialQuery: string, options?: { stealFocus?: boolean }) => void;
+  openWithQuery: (initialQuery: string, options?: { stealFocus?: boolean; targetMessageId?: string }) => void;
   close: () => void;
   step: (delta: 1 | -1) => void;
 }
@@ -120,7 +120,7 @@ interface Props {
 export const ConversationFindBar: React.FC<Props> = ({ handleRef, listRef, available }) => {
   // 0 是关着，每按一次 ⌘F 加一
   const [focusSeq, setFocusSeq] = useState(0);
-  const [preset, setPreset] = useState<{ query: string; stealFocus: boolean }>();
+  const [preset, setPreset] = useState<{ query: string; stealFocus: boolean; targetMessageId?: string }>();
   const stepRef = useRef<FindHandle["step"] | null>(null);
   const open = available && focusSeq > 0;
   const close = () => { setPreset(undefined); setFocusSeq(0); };
@@ -134,7 +134,7 @@ export const ConversationFindBar: React.FC<Props> = ({ handleRef, listRef, avail
       },
       openWithQuery: (query, options) => {
         if (!available) return;
-        setPreset({ query, stealFocus: options?.stealFocus !== false });
+        setPreset({ query, stealFocus: options?.stealFocus !== false, targetMessageId: options?.targetMessageId });
         setFocusSeq(n => n + 1);
       },
       close,
@@ -150,7 +150,7 @@ interface BarProps {
   listRef: React.RefObject<HTMLElement | null>;
   stepRef: React.RefObject<FindHandle["step"] | null>;
   focusSeq: number;
-  preset?: { query: string; stealFocus: boolean };
+  preset?: { query: string; stealFocus: boolean; targetMessageId?: string };
   onClose: () => void;
 }
 
@@ -234,9 +234,20 @@ const FindBar: React.FC<BarProps> = ({ listRef, stepRef, focusSeq, preset, onClo
       show([], 0);
       return;
     }
-    show(findRanges(list, query), 0);
-    // 只有换了关键词才跳过去；换会话或内容更新不动用户的阅读位置
-    if (revealedQuery.current !== query && found.current.ranges.length) goTo(0, preset?.query === query);
+    const ranges = findRanges(list, query);
+    let initialIndex = 0;
+    if (preset?.query === query && preset.targetMessageId && ranges.length) {
+      const targetIdx = ranges.findIndex(
+        (range) =>
+          range.startContainer.parentElement
+            ?.closest("[data-message-id]")
+            ?.getAttribute("data-message-id") === preset.targetMessageId
+      );
+      if (targetIdx >= 0) initialIndex = targetIdx;
+    }
+    show(ranges, initialIndex);
+    // 只有换了关键词或指定了目标消息才跳过去；换会话或内容更新不动用户的阅读位置
+    if (revealedQuery.current !== query && found.current.ranges.length) goTo(initialIndex, preset?.query === query);
     revealedQuery.current = query;
 
     // React 改写文本节点时，落在上面的 Range 会塌掉。观察器的回调在绘制之前执行，在这里补上才不会闪。

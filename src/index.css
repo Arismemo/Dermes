@@ -204,24 +204,30 @@
   inherits: true;
   initial-value: transparent;
 }
-.thread-scroll {
+.thread-scroll,
+.thread-scroll-host {
   --thread-thumb: transparent;
   transition: --thread-thumb 180ms ease-out;
 }
-.thread-scroll:is([data-scrolling], [data-edge], [data-grab]) {
+:is(.thread-scroll, .thread-scroll-host):is([data-scrolling], [data-edge], [data-grab]) {
   --thread-thumb: rgba(128, 128, 128, .48);
   transition-duration: 0ms;
 }
 .thread-scroll::-webkit-scrollbar-thumb,
-.thread-scroll::-webkit-scrollbar-thumb:hover {
+.thread-scroll::-webkit-scrollbar-thumb:hover,
+.thread-scroll-host > .thread-scroll-port::-webkit-scrollbar-thumb,
+.thread-scroll-host > .thread-scroll-port::-webkit-scrollbar-thumb:hover {
   background-color: var(--thread-thumb);
 }
 .thread-scroll[data-edge]::-webkit-scrollbar-thumb:hover,
-.thread-scroll[data-grab]::-webkit-scrollbar-thumb:active {
+.thread-scroll[data-grab]::-webkit-scrollbar-thumb:active,
+.thread-scroll-host[data-edge] > .thread-scroll-port::-webkit-scrollbar-thumb:hover,
+.thread-scroll-host[data-grab] > .thread-scroll-port::-webkit-scrollbar-thumb:active {
   background-color: rgba(128, 128, 128, .72);
 }
 @media (forced-colors: active), (prefers-contrast: more) {
-  .thread-scroll::-webkit-scrollbar-thumb { background-color: CanvasText !important; }
+  .thread-scroll::-webkit-scrollbar-thumb,
+  .thread-scroll-host > .thread-scroll-port::-webkit-scrollbar-thumb { background-color: CanvasText !important; }
 }
 
 .editor-text {

@@ -771,3 +771,162 @@ test("审批队列角标、批量定时任务勾选、待澄清卡片与流式�
   assert.doesNotMatch(blockedByClarify, /正在生成/);
   assert.match(blockedByClarify, /data-pending-clarify/);
 });
+
+test("三个高频模态框统一使用原生 <dialog>、模糊标题匹配、恢复条标识、分片降级对账与 App.tsx < 750 行门禁", () => {
+  const { CommandPalette, fuzzyTitleMatchScore } = components("CommandPalette.tsx");
+  const { AgentInspectorModal } = components("AgentInspectorModal.tsx");
+  const { RoundtableModal } = components("RoundtableModal.tsx");
+  const { SessionRecovery } = components("SessionRecovery.tsx");
+  const { JobRow } = components("inspector/RoutinesTab.tsx");
+  const { Composer } = components("Composer.tsx");
+  const { reconcileThreadsAfterDegradedFallback } = require(path.join(here, "..", "hooks", "useThreadStorage.ts"));
+
+  // 1. 三个模态框均渲染原生 <dialog>
+  const noop = () => {};
+  const paletteHtml = render(React.createElement(CommandPalette, {
+    open: true,
+    onClose: noop,
+    effectiveCompute: { provider: null, modelId: "m", label: "M", supportsReasoning: false, availableEfforts: [], reasoningEffort: null, hasSessionOverride: false, hasEffortOverride: false, inheritedSummary: "M" },
+    scope: "s",
+    onOpenCompute: noop,
+    onChangeEffort: noop,
+    profiles: [],
+    activeProfileId: "local",
+    connection: null,
+    models: [],
+    threads: [],
+    sidebarPinned: false,
+    canFork: false,
+    jobsAvailable: true,
+    currentWorkingDir: null,
+    onDefaultChat: noop,
+    onNewChat: noop,
+    onOpenMemory: noop,
+    onOpenRoutines: noop,
+    onToggleSidebarPin: noop,
+    onSelectProfile: noop,
+    onApplyComputeOverride: noop,
+    onSelectThread: noop,
+    onForkCurrentThread: noop,
+    onSetWorkingDir: noop,
+    onRefreshHealth: noop,
+    onOpenConfig: noop,
+  }));
+  const inspectorHtml = render(React.createElement(AgentInspectorModal, {
+    bots,
+    local: true,
+    multiplex: true,
+    jobsAvailable: true,
+    profile: { id: "local", name: "Local", baseUrl: "http://127.0.0.1:8642", model: "m", hasSshTunnel: false },
+    scope: { profileId: "local", botId: "default", transport: "gateway" },
+    initial: { tab: "identity" },
+    onClose: noop,
+    onChanged: noop,
+    onInsert: noop,
+    onNotify: noop,
+    onRefreshBots: async () => {},
+    onCreated: noop,
+    onDeleted: noop,
+    onOpenMain: noop,
+  }));
+  const roundtableHtml = render(React.createElement(RoundtableModal, {
+    open: true,
+    onClose: noop,
+    bots,
+    onStartRoundtable: noop,
+  }));
+  assert.match(paletteHtml, /^<dialog[^>]+data-command-palette/);
+  assert.match(inspectorHtml, /^<dialog[^>]+role="dialog"/);
+  assert.match(roundtableHtml, /^<dialog[^>]+role="dialog"/);
+
+  // 2. ⌘K 标题分词与子序列模糊匹配打分
+  assert.ok(fuzzyTitleMatchScore("模型部署失败", "模型失败") > 0);
+  assert.ok(fuzzyTitleMatchScore("Gateway deploy failed", "deploy failed") > 0);
+  assert.equal(fuzzyTitleMatchScore("日常排障", "Palette 18"), null);
+
+  // 3. SessionRecovery 展示未决轮次可见短摘要与代次
+  const recoveryHtml = render(React.createElement(SessionRecovery, {
+    onRefresh: noop,
+    thread: {
+      id: "t1",
+      profileId: "local",
+      pausedUnknown: {
+        sessionId: "s1",
+        admissionId: "a1",
+        executionGeneration: 7,
+        text: "修复分支接口",
+      },
+    },
+  }));
+  assert.match(recoveryHtml, /修复分支接口/);
+  assert.match(recoveryHtml, /第 7 轮/);
+
+  // 4. Gateway 节点开放例行任务 Play 按钮 + 圆桌挂图前置提示条
+  const gatewayJobHtml = render(React.createElement(JobRow, {
+    job: { id: "j1", name: "晨检", schedule: "0 9 * * *", prompt: "check", paused: false },
+    native: true,
+    canRun: true,
+    confirming: false,
+    onAction: noop,
+    onDelete: noop,
+  }));
+  assert.match(gatewayJobHtml, /立即触发一次/);
+
+  const composerRoundtableImg = render(React.createElement(Composer, {
+    centered: false,
+    draftKey: "k",
+    draft: {
+      text: "讨论一下",
+      attachments: [{ id: "img1", kind: "image", name: "a.png", dataUrl: "data:image/png;base64,AA==" }],
+      workingDir: null,
+      reasoningEffort: null,
+    },
+    onDraftChange: noop,
+    visible: true,
+    isStreaming: false,
+    canSteer: false,
+    skills: [],
+    isRoundtable: true,
+    workingDir: null,
+    compute: { provider: null, modelId: "m", label: "M", supportsReasoning: false, availableEfforts: [], reasoningEffort: null, hasSessionOverride: false, hasEffortOverride: false, inheritedSummary: "M" },
+    onSend: noop,
+    onSteer: async () => {},
+    onCancel: noop,
+    onNotify: noop,
+    onOpenCommandPalette: noop,
+    onOpenSkills: noop,
+    focusVersion: 0,
+    onOpenMemory: noop,
+    onOpenRoutines: noop,
+    onRollback: noop,
+    onForkCurrentThread: noop,
+    onSetWorkingDir: noop,
+    onOpenCompute: noop,
+    onChangeEffort: noop,
+    onClearCompute: noop,
+  }));
+  assert.match(composerRoundtableImg, /data-roundtable-image-notice/);
+  assert.match(composerRoundtableImg, /移除图片/);
+
+  // 5. 分片库偶发降级恢复时按 updatedAt 合并较新镜像、补回磁盘图片且尊重已删除 ID
+  const reconciled = reconcileThreadsAfterDegradedFallback({
+    diskThreads: [
+      { id: "kept", updatedAt: 10, messages: [{ id: "m1", content: "old", images: ["data:image/png;base64,AA=="] }] },
+      { id: "deleted_while_degraded", updatedAt: 20, messages: [{ id: "m2", content: "gone" }] },
+    ],
+    mirrorThreads: [
+      { id: "kept", updatedAt: 30, messages: [{ id: "m1", content: "old" }, { id: "m3", content: "newer text" }] },
+      { id: "created_while_degraded", updatedAt: 40, messages: [{ id: "m4", content: "brand new" }] },
+    ],
+    pendingDeleteIds: new Set(["deleted_while_degraded"]),
+    unsyncedIds: new Set(["kept", "created_while_degraded"]),
+    degraded: true,
+  });
+  assert.deepEqual(reconciled.merged.map((t) => t.id), ["created_while_degraded", "kept"]);
+  assert.deepEqual(reconciled.merged[1].messages[0].images, ["data:image/png;base64,AA=="]);
+  assert.equal(reconciled.merged[1].messages[1].content, "newer text");
+
+  // 6. Doc 19 架构门禁：src/App.tsx 总行数严格 < 750 行
+  const appLines = fs.readFileSync(path.join(here, "..", "App.tsx"), "utf8").split("\n").length;
+  assert.ok(appLines < 750, `Expected src/App.tsx < 750 lines, got ${appLines}`);
+});

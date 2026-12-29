@@ -569,7 +569,7 @@ impl BackendTransport {
 
     pub async fn fork(&self, id: &str, title: Option<&str>) -> Result<Option<String>, String> {
         match self {
-            Self::Gateway(_) => Err(UNAVAILABLE.into()),
+            Self::Gateway(g) => g.fork_session(id, title).await,
             Self::Api(a) => management::fork_session(&a.client, &a.profile, id, title).await,
         }
     }

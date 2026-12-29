@@ -74,6 +74,8 @@ export const LEARN = {
     "learn.agent": "项目约定：提交修改之前先运行测试。",
     "learn.job": "每周一列出本周要确认的三件事。",
     "learn.recovery": "上次会话中断，执行结果未知。请先核对已做的改动。解锁后可继续对话，不会自动重发。",
+    "learn.recoveryGeneration": "第 {gen} 轮请求",
+    "learn.recoveryExcerpt": "“{text}”（第 {gen} 轮）",
     "learn.unlock": "丢弃未决状态并解锁队列",
   },
   en: {
@@ -151,6 +153,8 @@ export const LEARN = {
     "learn.agent": "Project convention — run tests before committing changes.",
     "learn.job": "List three priorities to review this week.",
     "learn.recovery": "The last turn was interrupted. Check what changed before unlocking. Unlocking lets you continue without resending.",
+    "learn.recoveryGeneration": "Turn #{gen}",
+    "learn.recoveryExcerpt": "“{text}” (turn #{gen})",
     "learn.unlock": "Clear pending state and unlock",
   },
   ja: {
@@ -228,6 +232,8 @@ export const LEARN = {
     "learn.agent": "プロジェクトの方針として、変更をコミットする前にテストを実行する。",
     "learn.job": "今週確認することを三つ挙げてください。",
     "learn.recovery": "前回の処理結果は不明です。変更を確認してからロックを解除してください。自動で再送されません。",
+    "learn.recoveryGeneration": "第 {gen} 回リクエスト",
+    "learn.recoveryExcerpt": "「{text}」（第 {gen} 回）",
     "learn.unlock": "保留状態を破棄して再開",
   },
 };

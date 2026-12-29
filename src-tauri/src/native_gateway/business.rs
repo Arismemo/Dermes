@@ -16,6 +16,62 @@ pub struct PausedUnknown {
     pub session_id: String,
     pub admission_id: String,
     pub execution_generation: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_at_ms: Option<i64>,
+}
+
+fn summarize_visible_prompt(row: &Value) -> Option<String> {
+    if row["display_kind"].as_str() == Some("hidden") {
+        return None;
+    }
+    let raw = row["text"].as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let visible = [
+        "<context_",
+        "<attached_file",
+        "<pasted_text",
+        "<quoted_excerpt",
+        "<inline_plan_annotations",
+        "<planning_mode_constraint",
+    ]
+    .iter()
+    .filter_map(|tag| raw.find(tag))
+    .min()
+    .map(|idx| &raw[..idx])
+    .unwrap_or(raw)
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ");
+    if visible.is_empty() {
+        return None;
+    }
+    let mut chars = visible.chars();
+    let head: String = chars.by_ref().take(48).collect();
+    Some(if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    })
+}
+
+fn fork_request_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    format!(
+        "dermes_fork_{}_{}_{}",
+        std::process::id(),
+        ts,
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 #[derive(Serialize, Default)]
@@ -137,12 +193,18 @@ impl NativeGatewayTransport {
         for row in pending {
             if row["status"] == "unknown" {
                 self.check_ref(row, sid)?;
+                let detected_at_ms = row["detached_hold"]["first_detected_at"]
+                    .as_f64()
+                    .filter(|t| t.is_finite() && *t > 0.0)
+                    .map(|t| (t * 1000.0) as i64);
                 return Ok(Some(PausedUnknown {
                     session_id: sid.into(),
                     admission_id: required(row, "admission_id")?.into(),
                     execution_generation: row["execution_generation"]
                         .as_i64()
                         .ok_or("未决轮次缺少执行代次")?,
+                    text: summarize_visible_prompt(row),
+                    detected_at_ms,
                 }));
             }
         }
@@ -595,6 +657,69 @@ impl NativeGatewayTransport {
                 Ok("已压缩当前会话的上下文".into())
             }
             _ => Err("服务端未确认压缩完成，请检查原会话".into()),
+        }
+    }
+
+    pub(crate) async fn fork_session(
+        &self,
+        id: &str,
+        title: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let snapshot = self.resume(id).await?;
+        let sid = required(&snapshot, "session_id")?;
+        if read_only(&snapshot) {
+            return Err("只读会话无法在服务端派生分支".into());
+        }
+        if self.paused(&snapshot)?.is_some() {
+            return Err("存在结果未知的轮次，请先核实".into());
+        }
+        let req_id = fork_request_id();
+        let clean_title = title.map(str::trim).filter(|s| !s.is_empty());
+        let mut branch_params = json!({
+            "session_id": sid,
+            "idempotency_key": req_id,
+        });
+        if let Some(name) = clean_title {
+            branch_params["name"] = json!(name);
+        }
+        match self.connection.call("session.branch", branch_params).await {
+            Ok(reply) => {
+                let child = required(&reply, "stored_session_id")
+                    .or_else(|_| required(&reply, "session_id"))?;
+                return Ok(Some(child.into()));
+            }
+            Err(RpcError::Refused { code: -32601, .. }) => {}
+            Err(err) => return Err(ApiFailure::from(err).message),
+        }
+
+        // 共享网关 authority WS 通过 session.mutate(operation = "branch") 派生会话。
+        // 若网关未暴露 revision 或同样返回 -32601，平滑返回 Ok(None) 由前端回退本地补种。
+        let (Some(revision), Some(generation)) = (
+            snapshot["revision"].as_u64(),
+            snapshot["execution_generation"].as_i64(),
+        ) else {
+            return Ok(None);
+        };
+        let mut payload = json!({});
+        if let Some(name) = clean_title {
+            payload["title"] = json!(name);
+        }
+        let mutate_params = json!({
+            "session_id": sid,
+            "request_id": req_id,
+            "operation": "branch",
+            "payload": payload,
+            "expected_revision": revision,
+            "expected_generation": generation,
+        });
+        match self.connection.call("session.mutate", mutate_params).await {
+            Ok(reply) => {
+                let child = required(&reply, "branched_session_id")
+                    .or_else(|_| required(&reply, "session_id"))?;
+                Ok(Some(child.into()))
+            }
+            Err(RpcError::Refused { code: -32601, .. }) => Ok(None),
+            Err(err) => Err(ApiFailure::from(err).message),
         }
     }
 }

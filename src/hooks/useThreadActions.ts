@@ -186,8 +186,8 @@ export function useThreadActions({
       thread.messages[thread.messages.length - 1]?.id === messageId;
     if (
       atThreadEnd &&
-      thread.remoteSessionId && !native &&
-      connection?.capabilities?.supportsSessionsApi
+      thread.remoteSessionId &&
+      (native || connection?.capabilities?.supportsSessionsApi)
     ) {
       try {
         const forkedSessionId = await invoke<string | null>("fork_session", {

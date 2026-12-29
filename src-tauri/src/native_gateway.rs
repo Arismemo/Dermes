@@ -706,6 +706,7 @@ pub(crate) struct NativeGatewayTransport {
     pub(crate) bot: String,
     profile: Arc<ProfileConfig>,
     local_home: Option<PathBuf>,
+    pub(crate) local_cli: Option<(PathBuf, PathBuf)>,
     pub(crate) ssh: Option<GatewaySsh>,
     // 只在同一轮及它的控制句柄之间共享。池只缓存连接，不缓存轮次。
     turn: Arc<Mutex<Option<turn::ActiveTurn>>>,
@@ -841,17 +842,19 @@ impl GatewayPool {
             None if bots::is_direct_local_profile(profile) => None,
             None => return Err(Refused("远端网关需要 SSH 连接")),
         };
+        let local_cli = if bots::is_direct_local_profile(profile) {
+            app.gateway.local_cli()
+        } else {
+            None
+        };
         let bind = |connection| NativeGatewayTransport {
             ssh: ssh.clone(),
             connection,
             bot: bot.into(),
             profile: Arc::new(profile.clone()),
             turn: Default::default(),
-            local_home: if bots::is_direct_local_profile(profile) {
-                app.gateway.local_cli().map(|(_, home)| home)
-            } else {
-                None
-            },
+            local_home: local_cli.as_ref().map(|(_, home)| home.clone()),
+            local_cli: local_cli.clone(),
         };
         let mut current = slot.lock().await;
         if *exit.borrow() {

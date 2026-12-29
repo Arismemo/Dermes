@@ -61,8 +61,9 @@ test("AC-V6-05 bound even a giant single line at a UTF-8 character boundary", ()
   assert.equal(d.files[0].lines.at(-1).text, exact.slice(header.length-1,-2));
 });
 
-test("rollback slash with arguments never reaches model, hover needs completed tool and answer", () => {
-  for (const s of ["/rollback"," /ROLLBACK ","/rollback 1 --all"]) assert.equal(parseSlashCommand(s).kind,"rollback");
+test("bare rollback slash is local while parameterized commands pass through; hover needs completed tool and answer", () => {
+  for (const s of ["/rollback"," /ROLLBACK "]) assert.equal(parseSlashCommand(s)?.kind,"rollback");
+  assert.equal(parseSlashCommand("/rollback 1 --all"),null);
   assert.equal(parseSlashCommand("/rollback-dir"),null);
   const message = {role:"assistant",status:"done",toolCalls:[{name:"patch",status:"done"}]};
   assert.ok(fileTurn(message));

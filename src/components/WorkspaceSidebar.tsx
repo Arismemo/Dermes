@@ -6,7 +6,7 @@ import { botAccentHex } from "../lib/bots";
 import { accessDenied, type Directory } from "../lib/sessionDirectory";
 import { spaceForBot, type Widths, type WorkspaceNavState, workspaceLayout } from "../lib/workspaceNav";
 import { ThreadActions, type ActionTarget } from "./ThreadActions";
-import { ThreadScroll } from "./ThreadScroll";
+import { ThreadScroll, useFadeScrollbar } from "./ThreadScroll";
 import { archiveKey, type ThreadArchive } from "../lib/threadArchive";
 import { threadLabels } from "../lib/threadLabels";
 import { SessionFooter } from "./SessionFooter";
@@ -85,6 +85,8 @@ function Column({ width, label, onResize, children }: {
 function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact, narrow }, mode, roundtables, onToggle,
   onSelectSpace, onCreateBot, onOpenSettings }: Props) {
   const { t } = useI18n();
+  const spacesScrollRef = useRef<HTMLDivElement>(null);
+  useFadeScrollbar(spacesScrollRef);
   const toggle = <button className={icon} title={t("sidebar.collapse")} onClick={onToggle}><PanelLeft size={16}/></button>;
   function space(id: string, name: string, hint: string, badge: ReactNode) {
     const round = id === "roundtables";
@@ -121,7 +123,7 @@ function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact
       {mode === "pinned" && !compact && (narrow
         ? <button className={icon} title={t("sidebar.backToChat")} onClick={onToggle}><PanelLeft size={16}/></button> : toggle)}
     </div>
-    <div className="flex-1 min-h-0 overflow-y-auto space-y-0.5">
+    <div ref={spacesScrollRef} className="thread-scroll flex-1 min-h-0 overflow-y-auto space-y-0.5">
       {primary && botRow(primary, 0)}
       {roundtables > 0 && space("roundtables", t("sidebar.roundtables"), String(roundtables), <Users size={compact ? 17 : 14}/>)}
       {bots.some(b => b.id !== "default") && <div className="mx-1 my-2 border-b border-black/[.06] dark:border-white/10"/>}

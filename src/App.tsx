@@ -5,12 +5,9 @@ import { collapseSiblingThreadsForSidebar, editableTurn, sameGroup } from "./lib
 import { skillHintOf } from "./lib/composerInput";
 import { useContextPressure } from "./components/ContextPressurePill";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
-import { ConversationFindBar, type FindHandle } from "./components/ConversationFindBar";
-import { I18nContext, translate, type TranslationKey } from "./lib/i18n";
-import {
-  applyPreferencesToDom, resolveIsDark, cycleThemePreference, loadUiPreferences, resolveUiLocale,
-  saveUiPreferences, syncNativePreferences, type ThemePreference, type UiPreferences,
-} from "./lib/preferences";
+import { ConversationFindBar } from "./components/ConversationFindBar";
+import { I18nContext } from "./lib/i18n";
+import { resolveUiLocale } from "./lib/preferences";
 import { ContextBreakdownModal } from "./components/ContextBreakdownModal";
 import { RollbackSheet } from "./components/RollbackSheet";
 import type { WorkspaceScope } from "./lib/contextRefs";
@@ -23,12 +20,11 @@ import { completeSkill } from "./lib/composerInput";
 import { SessionRecovery } from "./components/SessionRecovery";
 import { Users } from "lucide-react";
 import type { BootstrapState, ProfilePublic } from "./types";
-import { pendingApprovalOf, type ApprovalChoice } from "./lib/threads";
 import { botAccentHex, botById, ensureCanonicalBotThread, isRoundtableThread } from "./lib/bots";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import {
   draftSlotKeyOf, initialWorkspaceNav, reduceWorkspaceNav, shouldShowL1SpaceRail, botForSpace, spaceForBot,
-  defaultWidths, workspaceLayout, WIDTH_KEY, type WorkspaceNavAction,
+  type WorkspaceNavAction,
 } from "./lib/workspaceNav";
 import { emptyDraft, type ComposerDraft } from "./lib/drafts";
 import { legacyEffort } from "./lib/useEffort";
@@ -46,8 +42,9 @@ import { useInbox } from "./hooks/useInbox";
 import { useBackgroundNotices } from "./hooks/useBackgroundNotices";
 import { useCheckpointRollback } from "./hooks/useCheckpointRollback";
 import { useDeepLinks } from "./hooks/useDeepLinks";
-import { useGlobalShortcuts, type VisibleApprovalTarget } from "./hooks/useGlobalShortcuts";
+import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useNoticeJump } from "./hooks/useNoticeJump";
+import { usePendingFindJump } from "./hooks/usePendingFindJump";
 import { useRoundtableRunner } from "./hooks/useRoundtableRunner";
 import { useSendMessage } from "./hooks/useSendMessage";
 import { useSessionCompute } from "./hooks/useSessionCompute";
@@ -55,15 +52,10 @@ import { useSessionDirectories, useSessionSnapshot } from "./hooks/useSessionDir
 import { useStreamController, useStreamState } from "./hooks/useStreamController";
 import { useThreadActions, type ReadonlyCopy } from "./hooks/useThreadActions";
 import { useThreadStorage, type ThreadStore } from "./hooks/useThreadStorage";
+import { useVisibleApprovalTarget } from "./hooks/useVisibleApprovalTarget";
+import { useUiPreferencesState, useWorkspaceShellLayout } from "./hooks/useWorkspacePreferences";
 
 const TOAST_MS = 2400;
-function storedWidths() {
-  try {
-    const widths = JSON.parse(localStorage.getItem(WIDTH_KEY) || "null");
-    if (Object.keys(defaultWidths).every(key => Number.isFinite(widths?.[key]))) return widths as typeof defaultWidths;
-  } catch { /* 使用默认宽度 */ }
-  return defaultWidths;
-}
 
 export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -72,34 +64,8 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
-  const [preferences, setPreferences] = useState(() => loadUiPreferences());
   const [systemLocale, setSystemLocale] = useState<string | null>();
-  const locale = resolveUiLocale(preferences.language, systemLocale);
-  const i18n = React.useMemo(() => ({
-    locale, t: (key: TranslationKey, vars?: Record<string, string | number>) => translate(locale, key, vars),
-  }), [locale]);
-  const updatePreferences = (patch: Partial<UiPreferences>) => {
-    const next = { ...preferences, ...patch };
-    saveUiPreferences(next);
-    setPreferences(next);
-  };
-  const cycleTheme = (theme?: ThemePreference | "warm" | "neutral") =>
-    theme === "warm" || theme === "neutral" ? updatePreferences({ surfaceStyle: theme,
-      typographyMode: theme === "warm" ? "editorial" : "sans" }) :
-    updatePreferences({ theme: theme ?? cycleThemePreference(preferences.theme) });
-  const [warmCode, setWarmCode] = useState(false);
-  React.useLayoutEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => {
-      applyPreferencesToDom(preferences, locale, media.matches);
-      setWarmCode(preferences.surfaceStyle === "warm" && !resolveIsDark(preferences.theme, media.matches));
-    };
-    apply();
-    if (preferences.theme !== "system") return;
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [preferences, locale]);
-  useEffect(() => syncNativePreferences(preferences.theme, locale), [preferences.theme, locale]);
+  const { preferences, locale, i18n, updatePreferences, cycleTheme, warmCode } = useUiPreferencesState(systemLocale);
 
   const [editingTurnIndex, setEditingTurnIndex] = useState<number | null>(null);
   const [pinOverride, setPinOverride] = useState<boolean | null>(null);
@@ -166,7 +132,9 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     setSystemLocale(boot.systemLocale);
   }, []);
   const session = useSessionDirectories({
-    t: i18n.t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef, showToast, clearToast, setRollbackOpen,
+    t: i18n.t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef,
+    modalBlockingRefresh: Boolean(inspector) || settingsOpen,
+    showToast, clearToast, setRollbackOpen,
     onBootstrap: applyBootstrap, onProfileReset: () => setSkillRevision(v => v + 1),
   });
   const {
@@ -178,44 +146,17 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const roundtables = threads.filter(t => t.profileId === activeProfileId && isRoundtableThread(t))
     .sort((a,b) => b.updatedAt - a.updatedAt);
   const hasL1 = shouldShowL1SpaceRail(bots, !!roundtables.length);
-  const [widths, setWidths] = useState(storedWidths);
-  const [viewport, setViewport] = useState(window.innerWidth);
-  const layout = workspaceLayout(viewport, widths, hasL1);
-  const { narrow } = layout;
   const missingSpace = !!botsWorkspace && activeBotId !== "default" && !bots.some(b => b.id === activeBotId);
-  const showChat = !narrow || nav.narrowPane === "chat" || (!hasL1 && missingSpace);
   const sidebarReachable = !!visibleThreads.length || hasL1;
-  const pinKey = "dermes_sidebar_pinned_v1:" + activeProfileId;
-  const rememberedPin = useMemo(() => {
-    if (!sidebarReachable) return false;
-    try { return localStorage.getItem(pinKey) === "1"; } catch { return false; }
-  }, [pinKey, sidebarReachable]);
-  // A manual ⌘B on an empty workspace only affects this visit.
-  const sidebarPinned = pinOverride ?? rememberedPin;
-  const toggleSidebar = () => {
-    setSidebarPeekOpen(false);
-    if (narrow && missingSpace && !hasL1) { selectSpace("default"); return; }
-    if (narrow) navigate({ type: "NARROW_GO", pane: showChat ? "threads" : "chat" });
-    else {
-      setPinOverride(!sidebarPinned);
-      if (sidebarReachable) {
-        try { localStorage.setItem(pinKey, sidebarPinned ? "0" : "1"); } catch { /* session only */ }
-      }
-    }
+  const selectSpace = (spaceId: string) => {
+    if (navRef.current.activeProfileId !== activeProfileId) return;
+    navigate({ type: "SELECT_SPACE", spaceId,
+      fallbackThreadId: spaceId === "roundtables" ? roundtables[0]?.id : undefined });
   };
-  useEffect(() => { if (narrow) setSidebarPeekOpen(false); }, [narrow]);
-  useEffect(() => {
-    const resize = () => setViewport(window.innerWidth);
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, []);
-  useEffect(() => {
-    try { localStorage.setItem(WIDTH_KEY, JSON.stringify(widths)); } catch { /* 只在本次窗口生效 */ }
-  }, [widths]);
-  const resizeColumn = (key: keyof typeof widths, value: number) => {
-    const next = workspaceLayout(viewport, { ...widths, [key]: value }, hasL1);
-    setWidths(prev => ({ ...prev, [key]: next[key] }));
-  };
+  const { layout, narrow, showChat, sidebarPinned, toggleSidebar, resizeColumn } = useWorkspaceShellLayout({
+    activeProfileId, hasL1, missingSpace, narrowPane: nav.narrowPane, sidebarReachable,
+    pinOverride, setPinOverride, setSidebarPeekOpen, navigate, selectDefaultSpace: () => selectSpace("default"),
+  });
 
   const handleSelectProfile = (profileId: string) => refreshHealth(false, profileId);
   const handleNewChat = () => {
@@ -223,11 +164,6 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     else navigate({ type: "NEW_CHAT_IN_ACTIVE_SPACE" });
   };
   const handleDefaultChat = () => navigate({ type: "NEW_DEFAULT_HERMES_CHAT" });
-  const selectSpace = (spaceId: string) => {
-    if (navRef.current.activeProfileId !== activeProfileId) return;
-    navigate({ type: "SELECT_SPACE", spaceId,
-      fallbackThreadId: spaceId === "roundtables" ? roundtables[0]?.id : undefined });
-  };
   const handleSelectBot = (botId: string) => selectSpace(spaceForBot(botId));
 
   const handleOpenConfig = useCallback(async () => {
@@ -301,21 +237,8 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
 
   const [dismissedSetup, setDismissedSetup] = useState<string>();
   const showStageZero = !audit.length && !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
-  const messageListRef = useRef<HTMLDivElement>(null);
-  const findRef = useRef<FindHandle>(null);
-  const pendingFindQueryRef = useRef<{ threadId: string; query: string } | null>(null);
-  React.useLayoutEffect(() => {
-    const pending = pendingFindQueryRef.current;
-    if (!pending) return;
-    if (activeThreadId !== pending.threadId || denied || readError || !showChat) {
-      pendingFindQueryRef.current = null;
-      return;
-    }
-    if (reading) return;
-    if (currentMessages.length && messageListRef.current) {
-      findRef.current?.openWithQuery(pending.query, { stealFocus: false });
-    }
-    pendingFindQueryRef.current = null;
+  const { messageListRef, findRef, handleSelectPaletteThread } = usePendingFindJump({
+    activeThreadId, denied, readError, reading, showChat, currentMessages, paletteThreads, openThread,
   });
   const viewKey = JSON.stringify([activeProfileId, activeBotId, activeThreadId, sessionId, native, denied, missingSpace, connection?.ok]);
   const latestScope = useRef(viewKey);
@@ -329,7 +252,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     ? {profileId: activeProfileId, botId: activeBotId, sessionId} : null,
     [auditKey, native, connection?.ok, sessionId, activeProfileId, activeBotId, currentThread?.profileId, currentThread?.botId]);
   const [contextRevision, refreshContext] = React.useReducer(n => n + 1, 0);
-  const pressure = useContextPressure(target, currentMessages,
+  const pressure = useContextPressure(contextTarget, currentMessages,
     !!activeRequestId || dialogOpen || !showChat || checkingCompute, contextRevision);
   const openContext = () => {
     if (denied || missingSpace || reading || readError) return showToast(i18n.t("chat.unreadable"));
@@ -388,44 +311,12 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const togglePlan = (off = false) => {
     if (canPlan) updateDraft(d => ({ ...d, planMode: !off && !d.planMode }));
   };
-  const recoveryShortcutBusyRef = useRef(false);
-  const visibleApproval: VisibleApprovalTarget | null = useMemo(() => {
-    if (!showChat || dialogOpen || reading || readError || denied || missingSpace || !currentThread || currentThread.readOnly) {
-      return null;
-    }
-    if (currentThread.id !== activeThreadId || currentThread.profileId !== activeProfileId ||
-        (!round && (currentThread.botId ?? "default") !== activeBotId)) {
-      return null;
-    }
-    if (streamingThreadIdRef.current === activeThreadId) {
-      const live = pendingApprovalOf(threads, activeThreadId);
-      if (live && !live.sending) return { approval: live };
-    }
-    if (!activeRequestId && native && !currentThread.pausedUnknown && currentThread.recoveredApprovals?.length) {
-      const recovered = currentThread.recoveredApprovals[0];
-      return { approval: { ...recovered, runId: "" }, recoveredGeneration: recovered.executionGeneration };
-    }
-    return null;
-  }, [showChat, dialogOpen, reading, readError, denied, missingSpace, currentThread, activeThreadId, activeProfileId,
-      round, activeBotId, threads, activeRequestId, native]);
-  const visibleApprovalRef = useLatest(visibleApproval);
+  const { visibleApprovalRef, decideVisibleApproval } = useVisibleApprovalTarget({
+    showChat, dialogOpen, reading, readError, denied, missingSpace, currentThread, activeThreadId, activeProfileId,
+    round, activeBotId, threads, streamingThreadIdRef, activeRequestId, native,
+    handleDecideApproval, handleResolveUnknown: controller.handleResolveUnknown, showToast, t: i18n.t,
+  });
   const canCancelRef = useLatest(Boolean(activeRequestId || stream.submittingState));
-  const decideVisibleApproval = (target: VisibleApprovalTarget, choice: ApprovalChoice) => {
-    if (target.recoveredGeneration === undefined) {
-      void handleDecideApproval(target.approval, choice);
-      return;
-    }
-    if (!currentThread?.remoteSessionId || recoveryShortcutBusyRef.current) return;
-    recoveryShortcutBusyRef.current = true;
-    void invoke("respond_pending_approval", {
-      profileId: currentThread.profileId, botId: currentThread.botId ?? "default",
-      sessionId: currentThread.remoteSessionId, approvalId: target.approval.approvalId,
-      executionGeneration: target.recoveredGeneration, choice,
-    }).then(
-      () => controller.handleResolveUnknown(currentThread, false),
-      (err) => showToast(i18n.t("stream.approvalFailed", { error: errorText(err) }))
-    ).finally(() => { recoveryShortcutBusyRef.current = false; });
-  };
   const keysRef = useLatest({
     toggleShortcuts: () => setShortcutsOpen(open => !open),
     togglePlan,
@@ -497,6 +388,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     bots,
     activeBotId,
     isCanonicalBotChat: Boolean(currentThread?.isCanonicalBotChat),
+    isRoundtable: Boolean(currentThread && isRoundtableThread(currentThread)),
     workingDir: activeWorkingDir, workspace,
     compute, onOpenCompute: openCompute, onChangeEffort: changeEffort, onClearCompute: () => applyCompute(null, null),
     onSend: handleSend,
@@ -689,6 +581,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
             <ProjectSkillsTrustBar key={skillKey} slot={draftKey} scope={skillScope} ignored={ignoredProjects} onChanged={refreshSkills}/>}
           {showStageZero && !checkingHealth && connection && !connection.ok && !visibleThreads.length &&
             activeProfileId !== dismissedSetup && <OnboardingSetupCard key={activeProfileId} profileId={activeProfileId}
+              connectionError={connection.error}
               paused={settingsOpen || !!inspector || !!activeRequestId} retry={refreshHealth} notify={showToast}
               dismiss={() => setDismissedSetup(activeProfileId)} settings={() => showSettings("nodes")}/>}
           <Composer centered={showStageZero} {...composerProps} />
@@ -750,12 +643,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
         onToggleSidebarPin={toggleSidebar}
         onSelectProfile={handleSelectProfile}
         onApplyComputeOverride={applyCompute}
-        onSelectThread={(id, query) => {
-          const thread = paletteThreads.find(t => t.id === id);
-          if (!thread) return;
-          pendingFindQueryRef.current = query ? { threadId: id, query } : null;
-          openThread(thread);
-        }}
+        onSelectThread={handleSelectPaletteThread}
         onForkCurrentThread={handleForkCurrentThread}
         onSetWorkingDir={sessionCompute.handleSetWorkingDir}
         onRefreshHealth={() => void refreshHealth()}

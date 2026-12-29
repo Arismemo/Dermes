@@ -5,9 +5,11 @@ import { makeAnchor } from "./additions.ts";
 import { estimate } from "./context.ts";
 import { parseSlashCommand } from "./composerInput.ts";
 
-test("M11 commands are local, including during steering", () => {
-  for (const s of ["/ctx", " /Context ", "/ctx unexpected"]) assert.equal(parseSlashCommand(s).kind, "context");
-  for (const s of ["/export", "/EXPORT ../path"]) assert.equal(parseSlashCommand(s).kind, "export");
+test("M11 commands are local when bare, and pass through when arguments are supplied", () => {
+  for (const s of ["/ctx", " /Context "]) assert.equal(parseSlashCommand(s)?.kind, "context");
+  for (const s of ["/export", " /EXPORT "]) assert.equal(parseSlashCommand(s)?.kind, "export");
+  assert.equal(parseSlashCommand("/ctx unexpected"), null);
+  assert.equal(parseSlashCommand("/EXPORT ../path"), null);
   assert.equal(parseSlashCommand("/contextual"), null);
 });
 

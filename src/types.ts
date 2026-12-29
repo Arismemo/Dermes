@@ -172,6 +172,8 @@ export interface PausedUnknown {
   sessionId: string;
   admissionId: string;
   executionGeneration: number;
+  text?: string;
+  detectedAtMs?: number;
 }
 
 export interface ApprovalJob {
@@ -404,6 +406,8 @@ export interface ChatThread {
   isCanonicalBotChat?: boolean;
   /** 多专家圆桌：参与讨论的 2 到 4 位分身 */
   participantBotIds?: string[];
+  /** 圆桌讨论中每位发言人对应的原生会话 id（按 botId 索引） */
+  speakerSessionIds?: Record<string, string>;
   sessionKey: string;
   remoteSessionId?: string | null;
   /**

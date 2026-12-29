@@ -159,9 +159,9 @@ export function parseSlashCommand(text: string): SlashCommand | null {
     }
     return null;
   }
-  if (command === "/ctx" || command === "/context") return { kind: "context" };
-  if (command === "/export") return { kind: "export" };
-  if (command === "/rollback") return { kind: "rollback" };
+  if (!rest.length && (command === "/ctx" || command === "/context")) return { kind: "context" };
+  if (!rest.length && command === "/export") return { kind: "export" };
+  if (!rest.length && command === "/rollback") return { kind: "rollback" };
   if (command === "/learn" && !rest.length) return { kind: "learn-sheet" };
   if (command === "/skills") {
     if (!rest.length || (rest.length === 1 && rest[0] === "manage")) return { kind: "skills" };
@@ -170,18 +170,18 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   }
   if (!rest.length && command === "/memory") return { kind: "memory" };
   if (!rest.length && command === "/soul") return { kind: "bots" };
-  if (command === "/jobs" || command === "/cron" && !rest.length) return { kind: "jobs" };
-  if (command === "/bots" || command === "/agents" || command === "/bot") {
+  if (!rest.length && (command === "/jobs" || command === "/cron")) return { kind: "jobs" };
+  if (!rest.length && (command === "/bots" || command === "/agents" || command === "/bot")) {
     return { kind: "bots" };
   }
-  if (command === "/group" || command === "/roundtable") return { kind: "group" };
+  if (!rest.length && (command === "/group" || command === "/roundtable")) return { kind: "group" };
   if ((command === "/new" || command === "/reset") && rest.length === 0) {
     return { kind: "new-or-reset" };
   }
   if (command === "/model" || command === "/m") return { kind: "compute", query: rest.join(" ") };
   if (command === "/effort" || command === "/e") return rest.length
     ? { kind: "effort", rawLevel: rest.join(" ") } : { kind: "compute", query: "" };
-  if (command === "/fork" || command === "/branch") return { kind: "fork" };
+  if (!rest.length && (command === "/fork" || command === "/branch")) return { kind: "fork" };
   if (command === "/cwd") {
     const path = rest.join(" ").trim();
     return path ? { kind: "cwd", path } : { kind: "clear-cwd" };

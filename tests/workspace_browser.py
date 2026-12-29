@@ -278,6 +278,7 @@ def inspector(page):
     identity = lambda name: panel.locator(f'[data-identity="{name}"]')
     expect(panel.get_by_label("SOUL.md",exact=True)).to_have_value("# coder")
     assert not page.evaluate("records.some(r=>r.cmd==='fetch_agent_memory')")
+    panel.evaluate("el => Promise.all(el.getAnimations().map(a => a.finished))")
     geometry = panel.bounding_box()
     shot(page,"identity")
     panel.get_by_label("SOUL.md",exact=True).fill("unsaved")

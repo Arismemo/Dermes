@@ -8,6 +8,7 @@ import { ChatMessage, PendingApproval, PendingClarify } from "../types";
 import type { ArtifactScope } from "./ArtifactBar";
 import { SelectionQuoteToolbar } from "./SelectionQuoteToolbar";
 import { MessageItem, type ReviewActions } from "./MessageItem";
+import { useFadeScrollbar } from "./ThreadScroll";
 
 interface MessageListProps {
   review?: ReviewActions & { onQuote: (text: string) => void };
@@ -41,7 +42,9 @@ export const MessageList: React.FC<MessageListProps> = ({
   onContinueIncomplete,
 }) => {
   const ownRef = useRef<HTMLDivElement>(null);
+  const scrollHostRef = useRef<HTMLDivElement>(null);
   const containerRef = scrollRef ?? ownRef;
+  useFadeScrollbar(containerRef, scrollHostRef);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
 
   const { t } = useI18n();
@@ -146,7 +149,7 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   return (
     <ImageViewer>
-    <div className="relative flex-1 min-h-0">
+    <div ref={scrollHostRef} className="thread-scroll-host relative flex-1 min-h-0">
       <div
         ref={containerRef}
         data-message-list
@@ -156,7 +159,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             lock(e.currentTarget, false);
         }}
         onScroll={handleScroll}
-        className="h-full overflow-y-auto px-6 py-3 [overflow-anchor:none]"
+        className="thread-scroll-port h-full overflow-y-auto px-6 py-3 [overflow-anchor:none]"
       >
         <div className="max-w-2xl mx-auto pb-4">
           {messages.flatMap((msg, index) => [

@@ -37,3 +37,22 @@ test("title exclusion, ten result cap and hard character bound", () => {
   assert.equal(search([thread("x", { content: prefix + "BCM89586" })]).length, 1);
   assert.equal(search([thread("x", { content: prefix + "<context_file>BCM89586" })]).length, 0);
 });
+
+test("visible markdown projection aligns body search with rendered text and returns messageId", () => {
+  const t = thread(
+    "md",
+    { id: "m1", content: "early mention" },
+    {
+      id: "m2",
+      content: "Please follow **red** apple and open [release notes](https://example.com/v1) with `foo_bar_baz`.",
+    }
+  );
+  const redApple = search([t], "red apple");
+  assert.equal(redApple.length, 1);
+  assert.equal(redApple[0].messageId, "m2");
+  assert.match(redApple[0].snippet, /follow red apple/);
+  assert.equal(search([t], "**red**").length, 0);
+  assert.equal(search([t], "https://example.com/v1").length, 0);
+  assert.equal(search([t], "release notes")[0].messageId, "m2");
+  assert.equal(search([t], "foo_bar_baz")[0].messageId, "m2");
+});

@@ -1,5 +1,6 @@
 import { useI18n } from "../lib/i18n";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { botAccentHex } from "../lib/bots";
 import type { BotSummary, ProfilePublic } from "../types";
@@ -32,6 +33,7 @@ interface Props {
 }
 
 const chip = "rounded-lg px-2.5 py-1.5 shrink-0 flex items-center gap-1.5 hover:bg-zinc-500/10 aria-pressed:bg-zinc-500/15";
+const useModalLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailable, local, multiplex,
   onClose, onChanged, onInsert, onNotify, onRefreshBots, onCreated, onDeleted, onOpenMain }: Props) {
@@ -43,7 +45,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
   const [pending, setPending] = useState<() => void>();
   const state = useRef<PanelState>({dirty: false});
   const { t } = useI18n();
-  const dialog = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const request = useCallback((action: () => void) => {
     if (state.current.busy) return;
@@ -59,15 +61,22 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
   const bot = bots.find(b => b.id === id);
   const current = id === scope.botId;
   const skillScope = current ? scope : { ...scope, botId: id, sessionId: null, workingDir: null };
+  const sshTarget = !local && profile.hasSshTunnel ? (profile.workspaceSshTarget ?? "") : undefined;
   const exit = () => request(onClose);
-  useLayoutEffect(() => {
+  useModalLayoutEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
     const prior = document.activeElement;
-    dialog.current?.focus();
-    return () => { if (prior instanceof HTMLElement && prior.isConnected) prior.focus(); };
+    if (!el.open) el.showModal();
+    el.focus({ preventScroll: true });
+    return () => {
+      if (el.open) el.close();
+      if (prior instanceof HTMLElement && prior.isConnected) prior.focus({ preventScroll: true });
+    };
   }, []);
-  useLayoutEffect(() => {
+  useModalLayoutEffect(() => {
     if (pending) cancel.current?.focus();
-    else if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus();
+    else if (!dialog.current?.contains(document.activeElement)) dialog.current?.focus({ preventScroll: true });
     const keydown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
@@ -91,10 +100,16 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);
   });
-  return <div className="fixed inset-0 z-50 bg-black/25 dark:bg-black/50 backdrop-blur-[2px] grid place-items-center px-4 select-none"
-    onMouseDown={e => { if (e.target === e.currentTarget && !pending) exit(); }}>
-    <div role="dialog" aria-modal="true" aria-label={t("shortcut.inspector")} ref={dialog} tabIndex={-1}
-      className="relative flex flex-col w-full max-w-2xl rounded-2xl border border-black/[.08] dark:border-white/10 bg-white dark:bg-zinc-900 shadow-2xl text-xs overflow-hidden outline-none">
+  const modal = <dialog role="dialog" aria-modal="true" aria-label={t("shortcut.inspector")} ref={dialog} tabIndex={-1}
+    onCancel={e => {
+      e.preventDefault();
+      if (pending) setPending(undefined);
+      else if (state.current.cancelConfirmation) state.current.cancelConfirmation();
+      else request(state.current.back ?? onClose);
+    }}
+    onMouseDown={e => { if (e.target === e.currentTarget && !pending) exit(); }}
+    className="m-auto p-0 w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-black/[.08] dark:border-white/10 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xl text-xs overflow-hidden outline-none select-none backdrop:bg-black/25 dark:backdrop:bg-black/50 backdrop:backdrop-blur-[2px]">
+    <div className="relative flex flex-col w-full overflow-hidden">
       <div ref={el => { if (el) el.inert = !!pending; }}>
         <div className="flex items-center gap-2 px-3 py-2 border-b border-zinc-500/15">
           <div className="flex flex-1 items-center overflow-x-auto gap-1">
@@ -134,9 +149,9 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
               : <p className="p-5 text-zinc-500">{t("inspector.noProfile")}</p>)}
             {tab === "skills" && <SkillsTab scope={skillScope} current={current} entry={current ? initial.entry ?? {} : {}}
               onCount={setSkillCount} onInsert={onInsert} onChanged={onChanged} onNotify={onNotify}/>}
-            {tab === "memory" && <MemoryTab profileId={profile.id} baseUrl={profile.baseUrl} botId={id} isLocal={local}/>}
+            {tab === "memory" && <MemoryTab profileId={profile.id} baseUrl={profile.baseUrl} botId={id} isLocal={local} sshTarget={sshTarget}/>}
             {tab === "routines" && (jobsAvailable ?
-              <RoutinesTab local={local} canEdit={jobsAvailable} profileId={profile.id} botId={id} bots={bots} native={scope.transport === "gateway"} onCount={setRoutineCount}/> :
+              <RoutinesTab local={local} hasSsh={Boolean(profile.hasSshTunnel)} canEdit={jobsAvailable} profileId={profile.id} botId={id} bots={bots} native={scope.transport === "gateway"} onCount={setRoutineCount}/> :
               <p className="p-5 text-zinc-500">{t("inspector.routinesUnavailable")}</p>)}
           </div>
         </InspectorContext.Provider>
@@ -151,5 +166,6 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
         </div>
       </div>}
     </div>
-  </div>;
+  </dialog>;
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 }

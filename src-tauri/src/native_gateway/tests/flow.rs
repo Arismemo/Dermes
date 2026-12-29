@@ -1436,3 +1436,188 @@ async fn managed_session_rejects_implicit_history_skill_or_cwd_before_submit() {
         silent(&mut ws).await;
     }
 }
+
+#[tokio::test]
+async fn gateway_fork_supports_session_branch_mutate_and_unsupported_fallback() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(native);
+
+    // 1. 支持 session.branch 时优先解析 stored_session_id
+    let (forked, ()) = tokio::join!(route.fork("desk", Some("Branch A")), async {
+        assert_eq!(
+            reply(&mut ws, "session.resume", snapshot()).await,
+            json!({"session_id":"desk","omit_messages":true})
+        );
+        let frame = read(&mut ws).await;
+        assert_eq!(frame["method"], "session.branch");
+        assert_eq!(frame["params"]["session_id"], "desk");
+        assert_eq!(frame["params"]["name"], "Branch A");
+        assert!(frame["params"]["idempotency_key"].as_str().is_some_and(|s| s.starts_with("dermes_fork_")));
+        result(
+            &mut ws,
+            &frame,
+            json!({"session_id":"live_child","stored_session_id":"stored_child_1"}),
+        )
+        .await;
+    });
+    assert_eq!(forked.unwrap().as_deref(), Some("stored_child_1"));
+
+    // 2. 权威共享网关对 session.branch 返回 -32601 时无缝走 session.mutate(operation="branch")
+    let mut auth_snap = snapshot();
+    auth_snap["revision"] = json!(7);
+    let (forked_auth, ()) = tokio::join!(route.fork("desk", Some("Branch B")), async {
+        reply(&mut ws, "session.resume", auth_snap).await;
+        let branch_req = read(&mut ws).await;
+        assert_eq!(branch_req["method"], "session.branch");
+        send(
+            &mut ws,
+            json!({"id":branch_req["id"],"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}),
+        )
+        .await;
+        let mutate_req = read(&mut ws).await;
+        assert_eq!(mutate_req["method"], "session.mutate");
+        assert_eq!(mutate_req["params"]["operation"], "branch");
+        assert_eq!(mutate_req["params"]["expected_revision"], 7);
+        assert_eq!(mutate_req["params"]["payload"], json!({"title":"Branch B"}));
+        result(
+            &mut ws,
+            &mutate_req,
+            json!({"branched_session_id":"auth_child_2","copied_messages":4}),
+        )
+        .await;
+    });
+    assert_eq!(forked_auth.unwrap().as_deref(), Some("auth_child_2"));
+
+    // 3. 远端网关均返回 -32601 不支持时返回 Ok(None) 平滑回退本地补种
+    let (unsupported, ()) = tokio::join!(route.fork("desk", None), async {
+        reply(&mut ws, "session.resume", snapshot()).await;
+        let branch_req = read(&mut ws).await;
+        assert_eq!(branch_req["method"], "session.branch");
+        send(
+            &mut ws,
+            json!({"id":branch_req["id"],"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}),
+        )
+        .await;
+        let mutate_req = read(&mut ws).await;
+        assert_eq!(mutate_req["method"], "session.mutate");
+        send(
+            &mut ws,
+            json!({"id":mutate_req["id"],"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}),
+        )
+        .await;
+    });
+    assert_eq!(unsupported.unwrap(), None);
+    silent(&mut ws).await;
+}
+
+#[tokio::test]
+async fn skills_reload_skips_unbound_or_unloaded_session_without_false_warning() {
+    use crate::skills::{tests::gateway_with_session, Change};
+    let mut f = Fixture::new().await;
+    let profile = f.profile.clone();
+    let app = Arc::get_mut(&mut f.app).unwrap();
+    app.config_loader = Arc::new(move || {
+        Ok(AppConfig {
+            active_profile: profile.id.clone(),
+            profiles: vec![profile.clone()],
+        })
+    });
+    let (_native, mut ws, _) = f.pair("coder").await;
+    let home = f.home.join("profiles/coder");
+    fs::write(home.join("profile.yaml"), "name: mock").unwrap();
+
+    // 1. session_id 为 None（如 Stage-0 空首屏或跨分身管理技能）：不发 skills.reload，零黄条警告
+    let change_empty: Change = serde_json::from_value(gateway_with_session(&f.app, None).await).unwrap();
+    assert!(change_empty.warning_text().is_none());
+    silent(&mut ws).await;
+
+    // 2. session_id 非空但尚未加载进运行态会话（网关返回 not_found）：静默放行无假黄条警告
+    let (val, ()) = tokio::join!(gateway_with_session(&f.app, Some("cold_hist")), async {
+        let frame = read(&mut ws).await;
+        assert_eq!(frame["method"], "skills.reload");
+        assert_eq!(frame["params"], json!({"profile":"coder","session_id":"cold_hist"}));
+        send(
+            &mut ws,
+            json!({
+                "id": frame["id"],
+                "jsonrpc": "2.0",
+                "error": {"code": 4004, "message": "not_found", "data": {"reason": "not_found"}}
+            }),
+        )
+        .await;
+    });
+    assert!(val["warning"].is_null(), "{val}");
+}
+
+#[tokio::test]
+async fn gateway_cron_run_triggers_scoped_cli_and_rejects_foreign_job() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(native);
+    let marker = f.home.join("profiles/coder/cron-triggered");
+    script(
+        &f.home.join("hermes"),
+        r#"
+[ "$*" = "-p coder cron run job_daily" ] || exit 1
+printf '%s' "$*" > "$HERMES_HOME/profiles/coder/cron-triggered"
+"#,
+    );
+    let jobs_reply = json!({
+        "success": true,
+        "scoped": "coder",
+        "jobs": [{"id": "job_daily", "name": "Daily", "schedule": "0 9 * * *", "prompt": "check", "enabled": true}]
+    });
+
+    // 归属本分身的任务允许立即触发
+    let (ok, params) = tokio::join!(
+        route.control_job("job_daily", "run"),
+        reply(&mut ws, "cron.manage", jobs_reply.clone())
+    );
+    ok.unwrap();
+    assert_eq!(params["profile"], "coder");
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "-p coder cron run job_daily");
+
+    // 不在当前分身任务表中的任务拒绝执行 CLI
+    let (err, _) = tokio::join!(
+        route.control_job("foreign_job", "run"),
+        reply(&mut ws, "cron.manage", jobs_reply)
+    );
+    assert!(err.unwrap_err().contains("没有此任务"));
+}
+
+#[tokio::test]
+async fn paused_unknown_extracts_visible_summary_and_hides_model_only_rows() {
+    let f = Fixture::new().await;
+    let (native, _ws, _) = f.pair("coder").await;
+    let pid = native.meta()["profile_id"].clone();
+
+    let visible_snap = json!({
+        "session_id": "desk",
+        "pending": [{
+            "status": "unknown",
+            "admission_id": "adm_1",
+            "execution_generation": 5,
+            "text": "帮我检查部署脚本\n\n<context_ref>secret</context_ref>",
+            "detached_hold": {"first_detected_at": 1700000000.5},
+            "ref": {"profile_id": pid, "session_id": "desk"}
+        }]
+    });
+    let paused = native.paused(&visible_snap).unwrap().unwrap();
+    assert_eq!(paused.text.as_deref(), Some("帮我检查部署脚本"));
+    assert_eq!(paused.detected_at_ms, Some(1_700_000_000_500));
+
+    let hidden_snap = json!({
+        "session_id": "desk",
+        "pending": [{
+            "status": "unknown",
+            "admission_id": "adm_2",
+            "execution_generation": 6,
+            "text": "internal prompt",
+            "display_kind": "hidden",
+            "ref": {"profile_id": native.meta()["profile_id"], "session_id": "desk"}
+        }]
+    });
+    let hidden_paused = native.paused(&hidden_snap).unwrap().unwrap();
+    assert_eq!(hidden_paused.text, None);
+}

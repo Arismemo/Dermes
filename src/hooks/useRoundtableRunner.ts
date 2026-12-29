@@ -1,5 +1,5 @@
 import type { Translator } from "../lib/i18n";
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
   BotSummary, ChatMessage, ChatThread, ComposerAttachment, ModelOption, ProfilePublic, WorkspaceCatalog,
@@ -52,6 +52,9 @@ export function useRoundtableRunner({
   const { activeProfileId, botsWorkspace, botsRef, selection } = session;
   const { streamTurn, releaseStream } = controller;
   const [roundtableOpen, setRoundtableOpen] = useState(false);
+  const speakerSessionsRef = useRef(new Map<string, string>());
+  const speakerSessionKey = (profileId: string, threadId: string, botId: string) =>
+    JSON.stringify([profileId, threadId, botId]);
 
   // 发起一场圆桌：建一段记着与会分身的空对话，把问题发进去讨论就开始
   const handleStartRoundtable = (title: string, participantBotIds: string[]) => {
@@ -188,6 +191,33 @@ export function useRoundtableRunner({
 
     appendMessage(userMessage);
 
+    const threadProfileId = thread.profileId;
+    if (threadProfileId === activeProfileId && thread.speakerSessionIds) {
+      for (const [botId, sid] of Object.entries(thread.speakerSessionIds)) {
+        const key = speakerSessionKey(threadProfileId, threadId, botId);
+        if (sid && !speakerSessionsRef.current.has(key)) {
+          speakerSessionsRef.current.set(key, sid);
+        }
+      }
+    }
+    const saveSpeakerSession = (botId: string, sid: string | null) => {
+      const key = speakerSessionKey(threadProfileId, threadId, botId);
+      if (sid) speakerSessionsRef.current.set(key, sid);
+      else speakerSessionsRef.current.delete(key);
+      setThreads((prev) =>
+        prev.map((item) => {
+          if (item.id !== threadId) return item;
+          const nextMap = { ...(item.speakerSessionIds ?? {}) };
+          if (sid) nextMap[botId] = sid;
+          else delete nextMap[botId];
+          return {
+            ...item,
+            speakerSessionIds: Object.keys(nextMap).length ? nextMap : undefined,
+          };
+        })
+      );
+    };
+
     const promptFor = (botId: string) => {
       const speaker = speakers.find((bot) => bot.id === botId);
       return buildRoundtablePrompt(speaker ?? speakers[0], speakers, roundtable.transcript);
@@ -220,26 +250,64 @@ export function useRoundtableRunner({
         sessionModelOverride: activeModelOverride, sessionReasoningEffort: draft.reasoningEffort,
         effortSource: draft.effortSource,
       });
-      const outcome = await streamTurn(
-        {
-          requestId,
-          submittedAt: input.now,
-          threadId,
-          assistantMessage: speakerMessage,
-          prompt: promptFor(botId),
-          images: [],
-          // 每位成员在圆桌里有自己的一条会话，同一场里的各次发言接得上
-          sessionKey: `group-${threadId}-${speaker.id}`,
-          previousResponseId: null,
-          sessionId: null,
-          conversationHistory: [],
-          workingDir: thread.workingDir ?? null,
-          modelOverride: choice.requestModel, reasoningEffort: choice.reasoningEffort,
-          skillHint: null,
-          botId: speaker.id,
-        },
-        { speaker: true, onAccepted: turn === 1 ? onAccepted : undefined, onFailure }
-      );
+      const existingSessionId =
+        threadProfileId === activeProfileId
+          ? (speakerSessionsRef.current.get(speakerSessionKey(threadProfileId, threadId, speaker.id)) ?? null)
+          : null;
+      let acceptedFirstTurn = false;
+      const runSpeakerTurn = (reqId: string, sessionId: string | null, allowFallback: boolean) =>
+        streamTurn(
+          {
+            requestId: reqId,
+            submittedAt: input.now,
+            threadId,
+            assistantMessage: speakerMessage,
+            prompt: promptFor(botId),
+            images: [],
+            // 每位成员在圆桌里有自己的一条会话，同一场里的各次发言接得上
+            sessionKey: `group-${threadId}-${speaker.id}`,
+            previousResponseId: null,
+            sessionId,
+            conversationHistory: [],
+            workingDir: thread.workingDir ?? null,
+            modelOverride: choice.requestModel, reasoningEffort: choice.reasoningEffort,
+            skillHint: null,
+            botId: speaker.id,
+          },
+          {
+            speaker: true,
+            onAccepted: turn === 1 ? () => {
+              if (!acceptedFirstTurn) {
+                acceptedFirstTurn = true;
+                onAccepted();
+              }
+            } : undefined,
+            onFailure: allowFallback ? undefined : onFailure,
+          }
+        );
+
+      let outcome = await runSpeakerTurn(requestId, existingSessionId, Boolean(existingSessionId));
+      if (existingSessionId && outcome.error !== null && !outcome.aborted && !outcome.text.trim()) {
+        // 旧会话已失效或无法续接时，清除旧会话记录并安全回退新建会话重试一次
+        saveSpeakerSession(speaker.id, null);
+        setThreads((prev) =>
+          prev.map((item) =>
+            item.id !== threadId
+              ? item
+              : {
+                  ...item,
+                  messages: item.messages.map((m) =>
+                    m.id === speakerMessage.id
+                      ? { ...speakerMessage, content: "", reasoning: "", toolCalls: [], status: "streaming", errorMessage: undefined }
+                      : m
+                  ),
+                }
+          )
+        );
+        const retryReqId = newRequestId();
+        lastRequestId = retryReqId;
+        outcome = await runSpeakerTurn(retryReqId, null, false);
+      }
 
       if (outcome.aborted) {
         // 叫停的时候这位还没开口：空气泡不留
@@ -251,6 +319,9 @@ export function useRoundtableRunner({
         roundtable.cancelled = true;
         failed = true;
         return null;
+      }
+      if (outcome.sessionId) {
+        saveSpeakerSession(speaker.id, outcome.sessionId);
       }
       roundtable.transcript.push({
         ...speakerMessage,

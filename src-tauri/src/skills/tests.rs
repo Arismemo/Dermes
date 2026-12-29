@@ -491,6 +491,21 @@ pub(crate) async fn gateway(app: &AppState, action: &str) -> Value {
     serde_json::to_value(change).unwrap()
 }
 
+pub(crate) async fn gateway_with_session(app: &AppState, session_id: Option<&str>) -> Value {
+    let target = Target::bind(
+        app,
+        Scope {
+            profile_id: "local".into(),
+            transport: "gateway".into(),
+            session_id: session_id.map(str::to_owned),
+            ..scope()
+        },
+    )
+    .await
+    .unwrap();
+    serde_json::to_value(target.changed().await).unwrap()
+}
+
 #[tokio::test]
 async fn configured_shared_subtree_and_ghost_profile_are_protected() {
     let f = Fixture::new();

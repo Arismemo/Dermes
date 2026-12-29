@@ -171,6 +171,11 @@ export function useSendMessage({
       }
 
       if (existing && isRoundtableThread(existing)) {
+        if (images.length > 0) {
+          setSubmittingState(null);
+          showToast(t("roundtable.imagesBlocked"));
+          return;
+        }
         await runRoundtableTurn(existing, {
           text,
           prompt,
@@ -178,9 +183,6 @@ export function useSendMessage({
           images,
           now,
         }, () => consume(draftKey), restore);
-        if (images.length > 0) {
-          showToast(t("send.noImages"));
-        }
         return;
       }
 

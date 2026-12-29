@@ -640,12 +640,18 @@ impl NativeGatewayTransport {
         self.check_ref(&receipt, sid)?;
         let id = required(&receipt, "admission_id")?;
         if receipt["status"] == "unknown" {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_millis()).ok());
             let admission = super::PausedUnknown {
                 session_id: sid.into(),
                 admission_id: id.into(),
                 execution_generation: receipt["execution_generation"]
                     .as_i64()
                     .ok_or_else(|| "缺少未决代次".to_owned())?,
+                text: None,
+                detected_at_ms: now_ms,
             };
             emit(StreamEvent::PausedUnknown { admission })?;
             return Err(ApiFailure {

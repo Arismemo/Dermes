@@ -1,5 +1,6 @@
 import { useI18n } from "../lib/i18n";
-import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Check, Users, X } from "lucide-react";
 import { BotSummary } from "../types";
 import {
@@ -27,14 +28,27 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
   const { t } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
   const [title, setTitle] = useState("");
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const topicInputRef = useRef<HTMLInputElement>(null);
+  const useModalLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
   // 打开时预选花名册的前三位。只认打开那一下的分身表：后台刷新目录不该改掉用户刚勾的人
   const botsRef = useRef(bots);
   botsRef.current = bots;
-  useEffect(() => {
-    if (!open) return;
+  useModalLayoutEffect(() => {
+    const el = dialogRef.current;
+    if (!open || !el) return;
+    const prior = document.activeElement;
     setSelected(defaultRoundtableSeats(botsRef.current));
     setTitle("");
+    if (!el.open) el.showModal();
+    topicInputRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (el.open) el.close();
+      if (prior instanceof HTMLElement && prior.isConnected) {
+        prior.focus({ preventScroll: true });
+      }
+    };
   }, [open]);
 
   if (!open) return null;
@@ -49,16 +63,29 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
     onClose();
   };
 
-  return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/25 dark:bg-black/50 backdrop-blur-[2px] flex items-start justify-center pt-[16vh] px-4 select-none"
+  const modal = (
+    <dialog
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("roundtable.title")}
+      tabIndex={-1}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) onClose();
+      }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="mt-[16vh] mb-auto mx-auto p-0 w-[calc(100%-2rem)] max-w-md rounded-2xl bg-white/95 dark:bg-zinc-900/95 text-zinc-800 dark:text-zinc-100 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] overflow-hidden outline-none text-xs select-none backdrop:bg-black/25 dark:backdrop:bg-black/50 backdrop:backdrop-blur-[2px]"
     >
-      <form
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-2xl bg-white/95 dark:bg-zinc-900/95 backdrop-blur-2xl shadow-2xl border border-black/[0.08] dark:border-white/[0.1] overflow-hidden text-xs"
-      >
+      <form onSubmit={handleSubmit} className="w-full overflow-hidden">
         <div className="flex items-center justify-between px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.08]">
           <div className="flex items-center gap-2 text-sm font-medium text-zinc-800 dark:text-zinc-100">
             <Users className="w-4 h-4 text-zinc-400" />
@@ -75,6 +102,7 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
 
         <div className="p-4 space-y-3">
           <input
+            ref={topicInputRef}
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -124,6 +152,7 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
           </div>
         </div>
       </form>
-    </div>
+    </dialog>
   );
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 };

@@ -19,6 +19,18 @@ export function SessionRecovery({ thread, onRefresh }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const paused = thread.pausedUnknown;
+  const pausedMeta = React.useMemo(() => {
+    if (!paused) return "";
+    const excerpt = paused.text?.trim();
+    const base = excerpt
+      ? t("learn.recoveryExcerpt", { text: excerpt, gen: paused.executionGeneration })
+      : t("learn.recoveryGeneration", { gen: paused.executionGeneration });
+    if (typeof paused.detectedAtMs === "number" && Number.isFinite(paused.detectedAtMs) && paused.detectedAtMs > 0) {
+      const stamp = new Date(paused.detectedAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      return `${base} · ${stamp}`;
+    }
+    return base;
+  }, [paused, t]);
   const approvals = thread.recoveredApprovals ?? [];
   const clarifies = thread.recoveredClarifies ?? [];
   const firstApproval = approvals[0];
@@ -42,6 +54,11 @@ export function SessionRecovery({ thread, onRefresh }: Props) {
     <div className="mx-6 mb-2 text-xs text-amber-700 dark:text-amber-300">
       {paused ? (
         <p role="alert" className="text-center leading-5">
+          {pausedMeta && (
+            <span data-recovery-turn className="font-medium mr-1.5">
+              [{pausedMeta}]
+            </span>
+          )}
           {t("learn.recovery")}
           <button disabled={busy} className="ml-2 underline disabled:opacity-50"
             onClick={() => void act("resolve_unknown_session_turn", {

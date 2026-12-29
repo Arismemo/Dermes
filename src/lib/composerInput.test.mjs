@@ -147,3 +147,37 @@ test("分身再多，@ 浮层里也给技能留位置", () => {
   // 没有简介的分身给一句兜底说明
   assert.equal(list[0].description, "专家分身");
 });
+
+test("无参本地面板命令在带额外参数时原样直通，既有带参命令保持契约不变", () => {
+  for (const [bare, expectedKind] of [
+    ["/ctx", "context"],
+    ["/context", "context"],
+    ["/export", "export"],
+    ["/rollback", "rollback"],
+    ["/jobs", "jobs"],
+    ["/cron", "jobs"],
+    ["/agents", "bots"],
+    ["/bots", "bots"],
+    ["/bot", "bots"],
+    ["/group", "group"],
+    ["/roundtable", "group"],
+    ["/fork", "fork"],
+    ["/branch", "fork"],
+    ["/settings", "settings"],
+    ["/prefs", "settings"],
+  ]) {
+    assert.equal(parseSlashCommand(bare)?.kind, expectedKind, bare);
+    assert.equal(parseSlashCommand(`${bare} extra-arg`), null, `${bare} extra-arg should pass through`);
+  }
+
+  // 既有带参命令契约保持不变
+  assert.deepEqual(parseSlashCommand("/cwd /tmp/demo"), { kind: "cwd", path: "/tmp/demo" });
+  assert.deepEqual(parseSlashCommand("/theme dark"), { kind: "theme", mode: "dark" });
+  assert.deepEqual(parseSlashCommand("/model claude"), { kind: "compute", query: "claude" });
+  assert.deepEqual(parseSlashCommand("/e high"), { kind: "effort", rawLevel: "high" });
+  assert.deepEqual(parseSlashCommand("/skills install owner/repo/skill"), {
+    kind: "skills",
+    installTarget: "owner/repo/skill",
+  });
+  assert.equal(parseSlashCommand("/plan write architecture"), null);
+});

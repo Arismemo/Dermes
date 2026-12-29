@@ -53,6 +53,8 @@ export interface TurnOutcome {
   aborted: boolean;
   /** 出错时的原因 */
   error: string | null;
+  /** 服务端已确认的本轮会话 id（供圆桌逐棒续接同一发言人上下文） */
+  sessionId?: string | null;
 }
 
 export interface SubmittingState {
@@ -363,6 +365,7 @@ export function useStreamController({
     const assistantMessageId = assistantMessage.id;
     let text = "";
     let failure: string | null = null;
+    let resolvedSessionId: string | null = request.sessionId ?? null;
 
     childScope.current = undefined;
     activeRequestIdRef.current = requestId;
@@ -578,6 +581,7 @@ export function useStreamController({
           })));
           break;
         case "started": {
+          if (ev.sessionId) resolvedSessionId = ev.sessionId;
           if (native && ev.sessionId && ev.runId) {
             childScope.current = {
               requestId, profileId: activeProfileId, botId: request.botId ?? "default",
@@ -792,6 +796,7 @@ export function useStreamController({
           break;
         }
         case "completed": {
+          if (ev.sessionId) resolvedSessionId = ev.sessionId;
           if (!finish()) return;
           const unsavedWarning =
             ev.warning || (ev.unsaved ? t("message.unsaved") : undefined);
@@ -858,16 +863,16 @@ export function useStreamController({
     } catch (err) {
       // 用户主动取消不算出错
       if (!settled && activeRequestIdRef.current !== requestId) {
-        return { text, aborted: true, error: null };
+        return { text, aborted: true, error: null, sessionId: resolvedSessionId };
       }
-      if (!finish()) return { text, aborted: false, error: failure };
+      if (!finish()) return { text, aborted: false, error: failure, sessionId: resolvedSessionId };
       markFailed(err);
     }
     // 按 Esc 之后后端把任务掐掉，这个调用本身是正常返回的
     if (!settled && activeRequestIdRef.current !== requestId) {
-      return { text, aborted: true, error: null };
+      return { text, aborted: true, error: null, sessionId: resolvedSessionId };
     }
-    return { text, aborted: false, error: failure };
+    return { text, aborted: false, error: failure, sessionId: resolvedSessionId };
   };
 
   // 恢复胶囊处理完之后只刷新原来的会话。确认解锁时一并放开草稿，不会重发消息

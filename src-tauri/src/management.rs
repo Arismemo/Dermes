@@ -547,8 +547,10 @@ pub async fn fetch_sessions_page(
     if value["offset"].as_u64().is_some_and(|n| n != offset as u64) {
         return fail("error", "服务端会话分页位置不匹配".into());
     }
-    // 置顶项可能额外出现在窗口外，按请求窗口推进，先判断原始长度再过滤。
-    let has_more = raw.len() >= limit as usize;
+    // 优先采用服务端返回的布尔 has_more（排除窗口外补入的置顶会话），未提供该字段时按原始页长回退。
+    let has_more = value["has_more"]
+        .as_bool()
+        .unwrap_or(raw.len() >= limit as usize);
     let mut sessions = parse_session_rows(&value, true);
     sessions.retain(|s| !is_internal_source(&s.source));
     SessionsPageResult {
@@ -1680,5 +1682,29 @@ mod tests {
             assert!(ensure_bot_chat(&Client::new(), &profile(&base), None).await.is_err());
             assert_eq!(log.lock().unwrap().len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn session_page_prefers_server_has_more_boolean_over_pinned_row_count() {
+        // 服务端在窗口外额外补入置顶项使总条数达到 limit，但显式声明 has_more: false 时不展示无效翻页
+        let (base, _) = spawn_mock(move |_, _, _, _| {
+            json_reply(
+                200,
+                &json!({
+                    "sessions": [
+                        {"id": "pinned", "message_count": 1},
+                        {"id": "s1", "message_count": 1},
+                        {"id": "s2", "message_count": 1}
+                    ],
+                    "has_more": false
+                })
+                .to_string(),
+            )
+        })
+        .await;
+        let page = fetch_sessions_page(&Client::new(), &profile(&base), None, 3, 0).await;
+        assert_eq!(page.status, "ok");
+        assert_eq!(page.sessions.len(), 3);
+        assert!(!page.has_more);
     }
 }

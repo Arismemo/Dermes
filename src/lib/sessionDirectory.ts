@@ -49,7 +49,14 @@ export function directoryFailure(previous: Directory, status: SessionsPageResult
 
 export function mergePage(previous: Directory, page: SessionsPageResult, offset: number, botId: string): Directory {
   if (page.status !== "ok") return directoryFailure(previous, page.status, offset, botId, page.error);
-  if (page.hasMore && (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset)) {
+  const rawHasMore = (page as SessionsPageResult & { has_more?: unknown }).has_more;
+  const hasMore =
+    typeof page.hasMore === "boolean"
+      ? page.hasMore
+      : typeof rawHasMore === "boolean"
+        ? rawHasMore
+        : page.sessions.length >= PAGE_SIZE;
+  if (hasMore && (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset)) {
     return directoryFailure(previous, "error", offset, botId, "服务端会话分页没有前进");
   }
   const rows = new Map((offset ? previous.rows : []).map(row => [row.id, row]));
@@ -60,5 +67,5 @@ export function mergePage(previous: Directory, page: SessionsPageResult, offset:
   const mainId = offset ? previous.canonicalSessionId : page.canonicalSessionId;
   return { ...emptyDirectory, status: "ok", rows: [...rows.values()],
     ...(mainId && { canonicalSessionId: mainId }),
-    hasMore: page.hasMore, nextOffset: page.nextOffset, ...(page.nextCursor && { nextCursor: page.nextCursor }) };
+    hasMore, nextOffset: page.nextOffset, ...(page.nextCursor && { nextCursor: page.nextCursor }) };
 }

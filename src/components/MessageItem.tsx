@@ -69,7 +69,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
     if (message.role === "user") {
       return (
-        <div data-user-message={message.id} className="group flex flex-col items-end py-2.5 gap-1.5">
+        <div data-message-id={message.id} data-user-message={message.id} className="group flex flex-col items-end py-2.5 gap-1.5">
           {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">{t("message.steerTag")}</span>}
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
@@ -152,7 +152,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     const blockedByUser = hasPendingApproval || hasPendingClarify;
 
     return (
-      <div className={message.status === "streaming" ? "group py-3 min-h-[32vh]" : "group py-3"}>
+      <div data-message-id={message.id} className={message.status === "streaming" ? "group py-3 min-h-[32vh]" : "group py-3"}>
         {/* 圆桌讨论里的一条发言：先写明是哪位专家说的 */}
         {message.role === "assistant" && message.authorBotName && (
           <div className="flex items-center gap-1.5 mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 select-none">
