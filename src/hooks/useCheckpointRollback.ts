@@ -59,12 +59,16 @@ export function useCheckpointRollback({
   }, [target, activeRequestId, rollbackOpen, connection]);
   useEffect(() => { if (!target) setRollbackOpen(false); }, [target]);
 
-  const openRollback = () => {
+  const [initialFilePath, setInitialFilePath] = useState<string>();
+  const openRollback = (focusFilePath?: string) => {
     if (!native) {
       showToast(botsWorkspace?.isLocalGateway ? t("rollback.localGateway")
         : t("rollback.remoteApi"));
     } else if (!target) showToast(t("rollback.openSession"));
-    else setRollbackOpen(true);
+    else {
+      setInitialFilePath(focusFilePath);
+      setRollbackOpen(true);
+    }
   };
   const restoreCheckpoint = async (review: ReviewScope, hash: string, permit: number) => {
     const thread = currentThread;
@@ -103,6 +107,6 @@ export function useCheckpointRollback({
   };
 
   return {
-    auditKey, audit, target, canRollback: !!target && available === target, openRollback, restoreCheckpoint,
+    auditKey, audit, target, initialFilePath, canRollback: !!target && available === target, openRollback, restoreCheckpoint,
   };
 }

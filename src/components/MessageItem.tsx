@@ -1,3 +1,4 @@
+import { InspectableImage } from "./ImageLightboxModal";
 import { isAnnotatablePlanMessage, type PlanAnnotationItem } from "../lib/structuredFeedback";
 import { PlanAnnotationPopover } from "./PlanAnnotationPopover";
 import { TurnVariants, type VariantActions } from "./TurnVariants";
@@ -42,7 +43,7 @@ interface MessageItemProps {
     choice: "once" | "session" | "always" | "deny"
   ) => void;
   onOpenContext?: () => void;
-  onRollback?: () => void;
+  onRollback?: (focusFilePath?: string) => void;
   onLearnFromMessage?: () => void;
   onForkFromHere?: (messageId: string) => void;
   onContinueIncomplete?: () => void;
@@ -68,7 +69,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
               {message.images.map((src, idx) => (
-                <img
+                <InspectableImage
                   key={idx}
                   src={src}
                   alt="attachment"
@@ -274,7 +275,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
                 <Sparkles size={12}/>{t("message.learn")}
               </button>
             )}
-            {rollback && <button type="button" onClick={onRollback} title={t("message.rollbackHint")}
+            {rollback && <button type="button" onClick={() => onRollback?.()} title={t("message.rollbackHint")}
               className="text-[11px] text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200">
               {t("message.rollback")}
             </button>}

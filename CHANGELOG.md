@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.1.0 - 2026-12-29
+
+### Added
+
+- Inspect attached and inline images with zoom, pan and reset controls. Remote images still open as external links.
+- Jump from a changed file to its checkpoint diff, compare old and new line numbers, and use `[` and `]` to switch files. Short paired changes highlight the edited words.
+- Press ↑ in an empty composer to edit the last eligible question.
+- Remember sidebar pinning in established workspaces and restore the window on a visible display after restart.
+
+### Changed
+
+- Warm paper now has translucent sidebars and a light linen code surface in light mode. Dialogs respect reduced motion.
+- Long code blocks open in a compact scrollable view with a sticky header. Find still reaches every line.
+
 ## 1.0.1 - 2026-12-29
 
 ### Fixed

@@ -1,3 +1,4 @@
+import { ImageViewer } from "./ImageLightboxModal";
 import { useI18n } from "../lib/i18n";
 import { nextDetachedOnUserScroll, shouldDisengageOnWheel } from "../lib/streamScroll";
 import type { ChildScope } from "../lib/subagents";
@@ -24,7 +25,7 @@ interface MessageListProps {
   ) => void;
   audit?: { note: string; at: number }[];
   onOpenContext?: () => void;
-  onRollback?: () => void;
+  onRollback?: (focusFilePath?: string) => void;
   onLearnFromMessage?: () => void;
   onForkFromHere: (messageId: string) => void;
   onContinueIncomplete?: () => void;
@@ -128,6 +129,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   };
 
   return (
+    <ImageViewer>
     <div className="relative flex-1 min-h-0">
       <div
         ref={containerRef}
@@ -179,5 +181,6 @@ export const MessageList: React.FC<MessageListProps> = ({
         </button>
       )}
     </div>
+    </ImageViewer>
   );
 };

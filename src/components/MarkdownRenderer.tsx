@@ -1,3 +1,4 @@
+import { InspectableImage } from "./ImageLightboxModal";
 import type { Element } from "hast";
 import type { PlanAnnotationItem } from "../lib/structuredFeedback";
 import { MessageSquarePlus } from "lucide-react";
@@ -14,6 +15,8 @@ import { useI18n } from "../lib/i18n";
 import { classifyCodeFenceLanguage } from "../lib/codeFence";
 import { classifyMarkdownImage, isInlineImage } from "../lib/markdownImages";
 
+export const WarmCodeContext = React.createContext(false);
+
 interface CodeBlockProps {
   language: string;
   code: string;
@@ -25,6 +28,12 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
   const { displayLabel, highlightLanguage } = classifyCodeFenceLanguage(language);
   const trimmedCode = code.replace(/\n$/, "");
 
+  const warm = React.useContext(WarmCodeContext);
+  const [expanded, setExpanded] = useState(false);
+  const lineCount = trimmedCode.split("\n").length;
+  const long = lineCount > 36;
+  const bar = warm ? "bg-[#eae4d7] border-black/[0.06] text-zinc-600" : "bg-[#252527] border-white/[0.06] text-zinc-400";
+
   const handleCopy = async () => {
     await navigator.clipboard.writeText(code);
     setCopied(true);
@@ -32,52 +41,67 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
   };
 
   return (
-    <div data-code-block data-code-lang={displayLabel} className="my-3 rounded-xl overflow-hidden border border-black/[0.08] dark:border-white/[0.09] bg-[#1c1c1e]">
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-white/[0.04] border-b border-white/[0.06] text-[11px] text-zinc-400 select-none">
-        <span className="font-mono">{displayLabel}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 hover:text-zinc-100 transition-colors"
-        >
-          {copied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="text-emerald-400">{t("message.copied")}</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3.5 h-3.5" />
-              <span>{t("message.copy")}</span>
-            </>
-          )}
-        </button>
+    <div data-code-block data-code-lang={displayLabel} className={`my-3 rounded-xl overflow-clip border border-black/[0.08] dark:border-white/[0.09] ${warm ? "bg-[#f3efe6] text-[#24221e]" : "bg-[#1c1c1e]"}`}>
+      <div data-code-scroll className={long && !expanded ? "max-h-[360px] overflow-y-auto" : undefined}>
+        <div className={"sticky top-0 z-10 flex items-center justify-between px-3.5 py-1.5 border-b text-[11px] select-none " + bar}>
+          <span className="font-mono">{displayLabel}</span>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={"flex items-center gap-1 transition-colors " + (warm ? "hover:text-black" : "hover:text-zinc-100")}
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-400">{t("message.copied")}</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>{t("message.copy")}</span>
+              </>
+            )}
+          </button>
+        </div>
+        {highlightLanguage === null ? (
+          <pre data-plain-code="true" className={"p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0 whitespace-pre " + (warm ? "text-[#24221e]" : "text-zinc-200")}>
+            <code>{trimmedCode}</code>
+          </pre>
+        ) : (
+          <Highlight theme={warm ? themes.github : themes.vsDark} code={trimmedCode} language={highlightLanguage}>
+            {({ style, tokens, getLineProps, getTokenProps }) => (
+              <pre
+                style={{ ...style, backgroundColor: "transparent" }}
+                className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0"
+              >
+                {tokens.map((line, i) => (
+                  <div key={i} {...getLineProps({ line })}>
+                    {line.map((token, key) => (
+                      <span key={key} {...getTokenProps({ token })} />
+                    ))}
+                  </div>
+                ))}
+              </pre>
+            )}
+          </Highlight>
+        )}
       </div>
-      {highlightLanguage === null ? (
-        <pre data-plain-code="true" className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0 text-zinc-200 whitespace-pre">
-          <code>{trimmedCode}</code>
-        </pre>
-      ) : (
-        <Highlight theme={themes.vsDark} code={trimmedCode} language={highlightLanguage}>
-          {({ style, tokens, getLineProps, getTokenProps }) => (
-            <pre
-              style={{ ...style, backgroundColor: "transparent" }}
-              className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0"
-            >
-              {tokens.map((line, i) => (
-                <div key={i} {...getLineProps({ line })}>
-                  {line.map((token, key) => (
-                    <span key={key} {...getTokenProps({ token })} />
-                  ))}
-                </div>
-              ))}
-            </pre>
-          )}
-        </Highlight>
-      )}
+      {long && <button type="button" aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        className={"block w-full border-t py-1.5 text-xs hover:underline select-none " + bar}>
+        {expanded ? t("code.collapse") : t("code.expand", { n: lineCount })}
+      </button>}
     </div>
   );
 };
+
+function CodeFence({ node, children }: { node?: Element; children?: React.ReactNode }) {
+  const code = node?.children[0];
+  if (code?.type !== "element" || code.tagName !== "code") return <pre>{children}</pre>;
+  const language = /language-([^\s,]+)/.exec(String(code.properties.className ?? ""))?.[1];
+  const raw = code.children.map(child => child.type === "text" ? child.value : "").join("");
+  return <CodeBlock language={language ?? ""} code={raw} />;
+}
 
 const urlTransform: UrlTransform = (url, key, node) =>
   node.tagName === "img" && key === "src" && isInlineImage(url) ? url : defaultUrlTransform(url);
@@ -90,7 +114,7 @@ const MarkdownImage: React.FC<{ src?: string; alt?: string }> = ({ src, alt }) =
   if (image.kind === "blocked") return label ? <span>{label}</span> : null;
   if (image.kind === "inline") {
     return (
-      <img
+      <InspectableImage
         src={image.src}
         alt={label ?? ""}
         className="max-h-80 max-w-full rounded-xl border border-black/[0.08] dark:border-white/[0.1] my-2 object-contain"
@@ -212,13 +236,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             </td>
           ),
           // Markdown wraps block code in a pre, including empty fences. Keep inline code separate.
-          pre: ({ node, children }) => {
-            const code = node?.children[0];
-            if (code?.type !== "element" || code.tagName !== "code") return <pre>{children}</pre>;
-            const language = /language-([^\s,]+)/.exec(String(code.properties.className ?? ""))?.[1];
-            const raw = code.children.map(child => child.type === "text" ? child.value : "").join("");
-            return <CodeBlock language={language ?? ""} code={raw} />;
-          },
+          pre: CodeFence,
           code: ({ children }) => (
             <code className="px-1.5 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.1] font-mono chat-code-scale text-zinc-800 dark:text-zinc-200">
               {children}

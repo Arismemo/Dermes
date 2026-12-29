@@ -16,6 +16,7 @@ mod skills;
 mod memories;
 mod transport;
 mod updater;
+mod window_state;
 mod workspace_refs;
 pub mod tunnel;
 use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
@@ -1631,6 +1632,7 @@ pub fn run() {
             // macOS 原生毛玻璃材质，配合窗口的 transparent 配置生效
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
+                window_state::restore(&window);
                 let _ = window_vibrancy::apply_vibrancy(
                     &window,
                     window_vibrancy::NSVisualEffectMaterial::Sidebar,
@@ -1646,6 +1648,13 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let RunEvent::Opened { urls } = &event {
                 native_events::opened(app, urls.clone());
+            }
+            if matches!(&event, RunEvent::WindowEvent {
+                label, event: tauri::WindowEvent::CloseRequested { .. }, ..
+            } if label == "main") || matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+                if let Some(window) = app.get_webview_window("main") {
+                    window_state::save(&window);
+                }
             }
             if let RunEvent::Exit = event {
                 // 先掐断所有还在跑的响应流：它们可能正占着隧道，直接等隧道锁会卡住退出

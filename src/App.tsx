@@ -1,13 +1,14 @@
+import { WarmCodeContext } from "./components/MarkdownRenderer";
 import { ShortcutSheetModal } from "./components/ShortcutSheetModal";
 import { OnboardingSetupCard } from "./components/OnboardingSetupCard";
-import { collapseSiblingThreadsForSidebar, sameGroup } from "./lib/turnVariants";
+import { collapseSiblingThreadsForSidebar, editableTurn, sameGroup } from "./lib/turnVariants";
 import { skillHintOf } from "./lib/composerInput";
 import { useContextPressure } from "./components/ContextPressurePill";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { ConversationFindBar, type FindHandle } from "./components/ConversationFindBar";
 import { I18nContext, translate, type TranslationKey } from "./lib/i18n";
 import {
-  applyPreferencesToDom, cycleThemePreference, loadUiPreferences, resolveUiLocale,
+  applyPreferencesToDom, resolveIsDark, cycleThemePreference, loadUiPreferences, resolveUiLocale,
   saveUiPreferences, syncNativePreferences, type ThemePreference, type UiPreferences,
 } from "./lib/preferences";
 import { ContextBreakdownModal } from "./components/ContextBreakdownModal";
@@ -86,9 +87,13 @@ export const App: React.FC = () => {
     theme === "warm" || theme === "neutral" ? updatePreferences({ surfaceStyle: theme,
       typographyMode: theme === "warm" ? "editorial" : "sans" }) :
     updatePreferences({ theme: theme ?? cycleThemePreference(preferences.theme) });
+  const [warmCode, setWarmCode] = useState(false);
   React.useLayoutEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const apply = () => applyPreferencesToDom(preferences, locale, media.matches);
+    const apply = () => {
+      applyPreferencesToDom(preferences, locale, media.matches);
+      setWarmCode(preferences.surfaceStyle === "warm" && !resolveIsDark(preferences.theme, media.matches));
+    };
     apply();
     if (preferences.theme !== "system") return;
     media.addEventListener("change", apply);
@@ -96,8 +101,8 @@ export const App: React.FC = () => {
   }, [preferences, locale]);
   useEffect(() => syncNativePreferences(preferences.theme, locale), [preferences.theme, locale]);
 
-  // 默认不展开常驻侧边栏，保证首屏极致纯净
-  const [sidebarPinned, setSidebarPinned] = useState(false);
+  const [editingTurnIndex, setEditingTurnIndex] = useState<number | null>(null);
+  const [pinOverride, setPinOverride] = useState<boolean | null>(null);
   const [sidebarPeekOpen, setSidebarPeekOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
@@ -149,6 +154,8 @@ export const App: React.FC = () => {
       action.type === "SELECT_SPACE" || action.type === "SWITCH_PROFILE" ||
       action.type === "BOT_DELETED" || action.type === "ACTIVE_THREAD_DELETED");
     selection.current++;
+    setEditingTurnIndex(null);
+    if (action.type === "SWITCH_PROFILE") setPinOverride(null);
     setContextOpen(false);
     setRollbackOpen(false);
     setConfirmCopy(null);
@@ -177,11 +184,24 @@ export const App: React.FC = () => {
   const { narrow } = layout;
   const missingSpace = !!botsWorkspace && activeBotId !== "default" && !bots.some(b => b.id === activeBotId);
   const showChat = !narrow || nav.narrowPane === "chat" || (!hasL1 && missingSpace);
+  const sidebarReachable = !!visibleThreads.length || hasL1;
+  const pinKey = "dermes_sidebar_pinned_v1:" + activeProfileId;
+  const rememberedPin = useMemo(() => {
+    if (!sidebarReachable) return false;
+    try { return localStorage.getItem(pinKey) === "1"; } catch { return false; }
+  }, [pinKey, sidebarReachable]);
+  // A manual ⌘B on an empty workspace only affects this visit.
+  const sidebarPinned = pinOverride ?? rememberedPin;
   const toggleSidebar = () => {
     setSidebarPeekOpen(false);
     if (narrow && missingSpace && !hasL1) { selectSpace("default"); return; }
     if (narrow) navigate({ type: "NARROW_GO", pane: showChat ? "threads" : "chat" });
-    else setSidebarPinned(v => !v);
+    else {
+      setPinOverride(!sidebarPinned);
+      if (sidebarReachable) {
+        try { localStorage.setItem(pinKey, sidebarPinned ? "0" : "1"); } catch { /* session only */ }
+      }
+    }
   };
   useEffect(() => { if (narrow) setSidebarPeekOpen(false); }, [narrow]);
   useEffect(() => {
@@ -236,7 +256,6 @@ export const App: React.FC = () => {
       ? botById(bots, "default")
       : bots.find((bot) => bot.id === activeBotId);
   const paletteThreads = visibleThreads.filter(t => !t.isCanonicalBotChat || t.messages.length || t.remoteSessionId);
-  const sidebarReachable = !!visibleThreads.length || hasL1;
   const canUnlockHistoryNav = narrow ? sidebarReachable : sidebarPinned ? !hasL1 : sidebarReachable;
   const jobsAvailable = native || Boolean(connection?.capabilities?.supportsJobsApi);
   const draftKey = draftSlotKeyOf(nav);
@@ -266,7 +285,7 @@ export const App: React.FC = () => {
     activeModelOverride: sessionCompute.activeModelOverride, showToast, notify: inbox.onEvent,
   });
   const { roundtableOpen, setRoundtableOpen, openRoundtable } = roundtable;
-  const { auditKey, audit, target, canRollback, openRollback, restoreCheckpoint } = useCheckpointRollback({
+  const { auditKey, audit, target, initialFilePath, canRollback, openRollback, restoreCheckpoint } = useCheckpointRollback({
     t: i18n.t, stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
   });
 
@@ -389,6 +408,13 @@ export const App: React.FC = () => {
   const artifactScope = useMemo(
     () => botsWorkspace?.isLocalGateway && activeProfileId ? { profileId: activeProfileId, workingDir: activeWorkingDir || undefined } : null,
     [botsWorkspace?.isLocalGateway, activeProfileId, activeWorkingDir]);
+  const sendBlocked = session.switchingProfileRef.current || missingSpace || Boolean(activeThreadId && !currentThread) ||
+    blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) ||
+    checkingCompute || reading || Boolean(readError || currentThread?.readOnly);
+  const canEdit = !round && !activeRequestId && !stream.sendPendingRef.current && !sendBlocked && !!connection?.ok;
+  useEffect(() => {
+    if (!canEdit) setEditingTurnIndex(null);
+  }, [canEdit]);
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
     sessionGrantedTools: currentThread && !denied && !reading && !readError && !round
@@ -399,7 +425,17 @@ export const App: React.FC = () => {
     visible: showChat && !dialogOpen, isGateway: native,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId),
-    sendBlocked: session.switchingProfileRef.current || missingSpace || Boolean(activeThreadId && !currentThread) || blockedByRecovery || Boolean(draft.hold) || denied || (activeBotId !== "default" && !listing?.status) || checkingCompute || reading || Boolean(readError || currentThread?.readOnly),
+    sendBlocked,
+    onEditLastTurn: () => {
+      if (!canEdit || !currentThread || stream.sendPendingRef.current) return false;
+      for (let index = currentThread.messages.length - 1; index >= 0; index--) {
+        if (editableTurn(currentThread, index)) {
+          setEditingTurnIndex(index);
+          return true;
+        }
+      }
+      return false;
+    },
     canSteer: controller.admitted && controller.canSteer && streamingThreadIdRef.current === activeThreadId && !currentThread?.readOnly,
     skills,
     bots,
@@ -438,6 +474,7 @@ export const App: React.FC = () => {
 
   return (
     <I18nContext.Provider value={i18n}>
+    <WarmCodeContext.Provider value={warmCode}>
     <div className="h-screen w-screen flex overflow-hidden bg-transparent text-zinc-900 dark:text-zinc-100">
       {narrow ? !showChat && sidebar("pinned") :
         <SidebarMotion open={sidebarPinned}>{sidebar("pinned")}</SidebarMotion>}
@@ -538,7 +575,7 @@ export const App: React.FC = () => {
               messages={currentMessages}
               variants={currentThread && !round && !denied && !missingSpace ? {
                 thread: currentThread, rows, onOpen: openThread,
-                canEdit: !activeRequestId && !stream.sendPendingRef.current && !composerProps.sendBlocked && !!connection?.ok,
+                canEdit, editingTurnIndex, setEditingTurnIndex,
                 onRewrite: (text, cards, index) => void handleSend(text, cards, skillHintOf(text, skills), false,
                   { source: currentThread, index }),
               } : undefined}
@@ -604,7 +641,7 @@ export const App: React.FC = () => {
       </main>
 
       {/* Stage 2：隐形专家命令面板 (⌘K 或 /) */}
-      {rollbackOpen && target && <RollbackSheet
+      {rollbackOpen && target && <RollbackSheet initialFilePath={initialFilePath}
         key={JSON.stringify([target, activeThreadId, activeWorkingDir, activeRequestId])}
         target={target} streaming={!!activeRequestId} workingDir={activeWorkingDir}
         onClose={() => setRollbackOpen(false)} onRestore={restoreCheckpoint} />}
@@ -700,6 +737,7 @@ export const App: React.FC = () => {
         </div>
       )}
     </div>
+    </WarmCodeContext.Provider>
     </I18nContext.Provider>
   );
 };

@@ -239,7 +239,7 @@ def stored_result(page):
                    release("latest")]:
         app.store({"auto": False, "result": result})
         app.reload()
-        page.keyboard.press("Meta+b")
+        expect(page.locator('[data-sidebar-shell="pinned"]')).to_be_visible()
         expect(app.gear).to_have_count(1)
         expect(app.dot).to_have_count(0)
         expect(app.gear).not_to_have_attribute("aria-label", re.compile("."))
@@ -276,7 +276,7 @@ def dot(page):
     assert not places
     app.store({**app.stored(), "result": release("99.0.0")})
     app.reload()
-    page.keyboard.press("Meta+b")
+    expect(page.locator('[data-sidebar-shell="pinned"]')).to_be_visible()
     expect(app.dot).to_have_count(1)
     with_dot = measure()
     assert with_dot == without, (with_dot, without)

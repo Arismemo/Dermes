@@ -1,11 +1,13 @@
+import { enrichDiffLines, matchDiffFileIndex } from "../lib/wordDiff";
 import { useI18n } from "../lib/i18n";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { History, X } from "lucide-react";
-import { parseUnifiedDiff, type CheckpointList, type Preview, type ReviewScope, type Target } from "../lib/rollback";
+import { parseUnifiedDiff, type DiffLine, type CheckpointList, type Preview, type ReviewScope, type Target } from "../lib/rollback";
 
 type Props = {
   target: Target;
+  initialFilePath?: string | null;
   streaming: boolean;
   workingDir: string | null;
   onClose: () => void;
@@ -29,14 +31,16 @@ const subtle = "text-zinc-500 dark:text-zinc-400";
 const selected = "bg-zinc-200/75 dark:bg-zinc-700";
 const button = "rounded-lg px-3 py-2 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45";
 
-function Changes({ patch, parsed, cut }: {
+function Changes({ patch, parsed, cut, index, setIndex }: {
+  index: number; setIndex: (index: number) => void;
   patch: Preview; parsed: ReturnType<typeof parseUnifiedDiff>; cut: boolean;
 }) {
   const { t } = useI18n();
-  const [index, setIndex] = useState(0);
-  const [page, setPage] = useState(0);
+  const active = useRef<HTMLButtonElement>(null);
   const file = parsed.files[index];
-  const start = page * 300;
+  useLayoutEffect(() => {
+    active.current?.scrollIntoView({ block: "nearest" });
+  }, [index]);
   return <div className="min-w-0 min-h-0 flex flex-col">
     {cut && <p role="alert" className="px-4 py-2 bg-amber-500/15 text-amber-800 dark:text-amber-300">
       {t("rollback.truncated")}
@@ -45,12 +49,13 @@ function Changes({ patch, parsed, cut }: {
       <div className="font-medium mb-2">{t(parsed.files.length === 1 ? "rollback.one" : "rollback.many", { count: parsed.files.length })}
         <span className="ml-3 text-emerald-600 dark:text-emerald-400">+{parsed.totalAdditions}</span>
         <span className="ml-2 text-red-600 dark:text-red-400">−{parsed.totalDeletions}</span>
+        {parsed.files.length > 1 && <span className={"ml-3 font-normal " + subtle}>{t("diff.switch")}</span>}
       </div>
       {(!file || cut) && patch.stat && <pre className="overflow-auto selectable-text mb-2">{patch.stat}</pre>}
       {!file && !patch.stat && <p className={subtle}>{t("rollback.noDiff")}</p>}
       {parsed.files.slice(Math.floor(index / 80) * 80, Math.floor(index / 80) * 80 + 80).map((f, i) => {
         const n = Math.floor(index / 80) * 80 + i;
-        return <button key={n} aria-pressed={index === n} onClick={() => { setIndex(n); setPage(0); }}
+        return <button key={n} ref={index === n ? active : undefined} aria-pressed={index === n} onClick={() => { setIndex(n); }}
           className={`w-full flex items-center text-left gap-3 py-1.5 px-2 rounded ${index === n ? selected : "hover:bg-zinc-500/10"}`}>
           <span className={subtle}>{t(fileStatus[f.status])}</span>
           <bdi className="font-mono flex-1 break-all">{f.from && f.from + " → "}{f.path}</bdi>
@@ -58,24 +63,44 @@ function Changes({ patch, parsed, cut }: {
         </button>;
       })}
       {parsed.files.length > 80 && <div>
-        <button className={button} disabled={index < 80} onClick={() => { setIndex(index - 80); setPage(0); }}>{t("rollback.prevGroup")}</button>
+        <button className={button} disabled={index < 80} onClick={() => { setIndex(index - 80); }}>{t("rollback.prevGroup")}</button>
         <button className={button} disabled={Math.floor(index / 80) * 80 + 80 >= parsed.files.length}
-          onClick={() => { setIndex(Math.floor(index / 80) * 80 + 80); setPage(0); }}>{t("rollback.nextGroup")}</button>
+          onClick={() => { setIndex(Math.floor(index / 80) * 80 + 80); }}>{t("rollback.nextGroup")}</button>
       </div>}
     </div>
-    {file && <pre key={index + ":" + page} className="selectable-text flex-1 overflow-auto text-[12px] leading-5 py-3">
-      <code className="block w-max min-w-full">{file.lines.slice(start, start + 300).map((l, i) =>
-        <span key={i} className={`px-4 block ${lineColor[l.kind]}`}>{l.text || " "}</span>)}</code>
-    </pre>}
-    {file?.lines.length > 300 && <div className="px-3 py-1">
-      <button className={button} disabled={!page} onClick={() => setPage(page - 1)}>{t("rollback.prevPage")}</button>
-      {page + 1} / {Math.ceil(file.lines.length / 300)}
-      <button className={button} disabled={start + 300 >= file.lines.length} onClick={() => setPage(page + 1)}>{t("rollback.nextPage")}</button>
-    </div>}
+    {file && <DiffPreview key={index} source={file.lines}/>}
   </div>;
 }
 
-export function RollbackSheet({ target, streaming, workingDir, onClose, onRestore }: Props) {
+function DiffPreview({ source }: { source: DiffLine[] }) {
+  const { t } = useI18n();
+  const [page, setPage] = useState(0);
+  const start = page * 300;
+  const lines = useMemo(() => enrichDiffLines(source), [source]);
+  return <>
+    <pre key={page} className="selectable-text flex-1 overflow-auto text-[12px] leading-5 py-3">
+      <code className="block w-max min-w-full">{lines.slice(start, start + 300).map((l, i) =>
+        <span key={i} data-diff-line={l.kind} className={`px-3 block ${lineColor[l.kind]}`}>
+          <span aria-hidden="true" title={t("diff.lines")} className="inline-flex gap-2 mr-3 select-none tabular-nums opacity-45 text-right">
+            <span className="w-[6ch] before:content-[attr(data-old)]" data-old={l.oldLine}/>
+            <span className="w-[6ch] before:content-[attr(data-new)]" data-new={l.newLine}/>
+          </span>
+          {l.segments ? <>{l.text[0]}{l.segments.map((segment, k) => segment.changed
+            ? <span key={k} data-word-change className={l.kind === "add"
+              ? "bg-emerald-500/25 dark:bg-emerald-400/25 rounded-[2px]"
+              : "bg-red-500/25 dark:bg-red-400/25 rounded-[2px]"}>{segment.text}</span>
+            : segment.text)}</> : l.text || " "}
+        </span>)}</code>
+    </pre>
+    {lines.length > 300 && <div className="px-3 py-1">
+      <button className={button} disabled={!page} onClick={() => setPage(page - 1)}>{t("rollback.prevPage")}</button>
+      {page + 1} / {Math.ceil(lines.length / 300)}
+      <button className={button} disabled={start + 300 >= lines.length} onClick={() => setPage(page + 1)}>{t("rollback.nextPage")}</button>
+    </div>}
+  </>;
+}
+
+export function RollbackSheet({ target, initialFilePath, streaming, workingDir, onClose, onRestore }: Props) {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [list, setList] = useState<CheckpointList>();
@@ -89,6 +114,8 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
   const disconnected = useRef(false);
   const scope = list?.scope;
   const parsed = useMemo(() => patch && parseUnifiedDiff(patch.diff), [patch]);
+  const [selectedIndex, setIndex] = useState<number | null>(null);
+  const index = selectedIndex ?? matchDiffFileIndex(parsed?.files ?? [], initialFilePath);
   const cut = !!(patch?.truncated || parsed?.truncated);
   const mismatch = !!workingDir && workingDir !== scope?.cwd;
   const allowed = !!(scope && hash && !cut && !mismatch && !streaming && !saving && !error &&
@@ -109,6 +136,7 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
   function load(scope: ReviewScope, id: string) {
     const seq = ++request.current;
     select(id);
+    setIndex(null);
     arm(false);
     setPatch(undefined);
     setError("");
@@ -166,7 +194,14 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
 
   return <dialog tabIndex={-1} ref={dialog} aria-label={t("rollback.title")}
     onCancel={e => { e.preventDefault(); if (!saving) armed ? arm(false) : onClose(); }}
-    onKeyDown={e => { if (e.repeat && ["Enter", " "].includes(e.key)) e.preventDefault(); }}
+    onKeyDown={e => {
+      if (e.repeat && ["Enter", " "].includes(e.key)) e.preventDefault();
+      if (!parsed?.files.length || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.nativeEvent.isComposing) return;
+      if (e.key === "[" || e.key === "]") {
+        e.preventDefault();
+        setIndex(Math.max(0, Math.min(parsed.files.length - 1, index + (e.key === "[" ? -1 : 1))));
+      }
+    }}
     className="m-auto w-[min(94vw,940px)] h-[min(85vh,680px)] bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200
       backdrop:bg-black/30 rounded-2xl shadow-2xl text-xs overflow-hidden">
     <div className="flex flex-col h-full">
@@ -192,7 +227,7 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
           </button>)}
         </aside>
         {error ? <p role="alert" className="p-5">{error}</p> : patch && parsed ?
-          <Changes patch={patch} parsed={parsed} cut={cut}/> : <p className="p-5">{t("rollback.loading")}</p>}
+          <Changes index={index} setIndex={setIndex} patch={patch} parsed={parsed} cut={cut}/> : <p className="p-5">{t("rollback.loading")}</p>}
       </div>
       <footer className="flex flex-wrap items-center gap-3 px-5 py-4">
         {armed && scope && <p role="alert" className="w-full text-amber-800 dark:text-amber-300 break-all leading-5">

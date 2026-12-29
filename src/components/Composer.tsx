@@ -86,6 +86,7 @@ export interface ComposerProps {
   onOpenContext?: () => void;
   onExport?: () => void;
   onRollback: () => void;
+  onEditLastTurn?: () => boolean;
   onForkCurrentThread: () => void;
   onSetWorkingDir: (dir: string | null) => void;
   onOpenCompute: (query: string) => void;
@@ -124,7 +125,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onOpenIdentity,
   onOpenRoundtable,
   onNewChat,
-  onExport, onOpenContext, onRollback, onForkCurrentThread,
+  onExport, onOpenContext, onRollback, onEditLastTurn, onForkCurrentThread,
   onSetWorkingDir,
   onOpenCompute, onChangeEffort, onClearCompute,
 }) => {
@@ -502,6 +503,14 @@ export const Composer: React.FC<ComposerProps> = ({
         setMention(null);
         return;
       }
+    }
+
+    if (e.key === "ArrowUp" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+        visible && input === "" && attachments.length === 0 && !feedback &&
+        !popoverOpen && !slash.items.length && !isStreaming && !readOnly && !sendBlocked &&
+        !document.querySelector("dialog[open]") && onEditLastTurn?.()) {
+      e.preventDefault();
+      return;
     }
 
     if (e.key === "Enter" && enter) {

@@ -79,7 +79,8 @@ function reveal(list: HTMLElement, range: Range) {
     const hit = range.getBoundingClientRect();
     const box = el.getBoundingClientRect();
     if (hit.left < box.left || hit.right > box.right) el.scrollLeft += hit.left - box.left - box.width / 2;
-    if (hit.top < box.top || hit.bottom > box.bottom) el.scrollTop += hit.top - box.top - box.height / 2;
+    const header = el.hasAttribute("data-code-scroll") ? el.firstElementChild?.clientHeight ?? 0 : 0;
+    if (hit.top < box.top + header || hit.bottom > box.bottom) el.scrollTop += hit.top - box.top - box.height / 2;
   }
   const hit = range.getBoundingClientRect();
   const box = list.getBoundingClientRect();

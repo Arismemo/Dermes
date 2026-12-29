@@ -229,8 +229,11 @@
 :root[data-surface="warm"] main {
   background-color: #faf9f5 !important;
 }
-:root[data-surface="warm"] [data-sidebar-shell] {
-  background-color: #f3f1ea !important;
+:root[data-surface="warm"] [data-sidebar-shell="pinned"] {
+  background-color: rgba(243, 241, 234, 0.80) !important;
+}
+:root[data-surface="warm"] [data-sidebar-shell="floating"] {
+  background-color: rgba(248, 246, 240, 0.90) !important;
 }
 :root[data-surface="warm"] [data-composer-card] {
   background-color: #ffffff;
@@ -245,8 +248,11 @@
 :root.dark[data-surface="warm"] main {
   background-color: #191816 !important;
 }
-:root.dark[data-surface="warm"] [data-sidebar-shell] {
-  background-color: #141311 !important;
+:root.dark[data-surface="warm"] [data-sidebar-shell="pinned"] {
+  background-color: rgba(20, 19, 17, 0.85) !important;
+}
+:root.dark[data-surface="warm"] [data-sidebar-shell="floating"] {
+  background-color: rgba(28, 27, 24, 0.92) !important;
 }
 :root.dark[data-surface="warm"] [data-composer-card] {
   background-color: rgba(34, 33, 30, 0.96);
@@ -308,3 +314,20 @@
   .editor-dot { animation: editorial-pulse 1.6s ease-in-out infinite alternate; }
 }
 @keyframes editorial-pulse { from { opacity: .45; } to { opacity: 1; } }
+
+dialog[open] {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition: opacity 130ms ease-out, transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@starting-style {
+  dialog[open] {
+    opacity: 0;
+    transform: scale(0.985) translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog[open] {
+    transition: none !important;
+  }
+}

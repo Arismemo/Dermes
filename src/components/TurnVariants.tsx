@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Pencil } from "lucide-react";
 import { useI18n } from "../lib/i18n";
 import { makeSnippet, validatePaste } from "../lib/pastedSnippets";
@@ -10,6 +10,8 @@ export interface VariantActions {
   thread: ChatThread;
   rows: ChatThread[];
   canEdit: boolean;
+  editingTurnIndex: number | null;
+  setEditingTurnIndex: (index: number | null) => void;
   onOpen: (thread: ChatThread) => void;
   onRewrite: (text: string, attachments: ComposerAttachment[], index: number) => void;
 }
@@ -17,6 +19,12 @@ export interface VariantActions {
 function RewriteDialog({ actions, index, close }: { actions: VariantActions; index: number; close: () => void }) {
   const { t } = useI18n();
   const message = actions.thread.messages[index];
+  const field = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = field.current!;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
   const [text, setText] = useState(message.content);
   const [snippets, setSnippets] = useState(message.pastedSnippets ?? []);
   const error = [text, ...snippets.map(s => s.content)].map(validatePaste).find(Boolean);
@@ -27,7 +35,7 @@ function RewriteDialog({ actions, index, close }: { actions: VariantActions; ind
     close();
   };
   return <EditDialog title={t("variant.edit")} onClose={close} onSubmit={submit}>
-    <textarea className="editor-text h-32" value={text} onChange={e => setText(e.target.value)}/>
+    <textarea ref={field} className="editor-text h-32" value={text} onChange={e => setText(e.target.value)}/>
     {snippets.map((s, i) => <label key={s.id} className="block text-xs">
       PASTED · {s.truncated ? t("paste.short") : s.preview}
       <textarea className="editor-text mt-1 h-24 font-mono" value={s.content}
@@ -44,7 +52,7 @@ function RewriteDialog({ actions, index, close }: { actions: VariantActions; ind
 
 export function TurnVariants({ actions, index }: { actions: VariantActions; index: number }) {
   const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
+  const { editingTurnIndex, setEditingTurnIndex } = actions;
   const { rows, thread, canEdit, onOpen } = actions;
   const editable = canEdit && editableTurn(thread, index);
   const versions = getTurnVariantCarousel(rows, thread, index);
@@ -54,11 +62,11 @@ export function TurnVariants({ actions, index }: { actions: VariantActions; inde
     if (sibling) onOpen(sibling);
   };
   return <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-    {editable && <button data-edit-turn={index} onClick={() => setEditing(true)}
+    {editable && <button data-edit-turn={index} onClick={() => setEditingTurnIndex(index)}
       className="flex gap-1 items-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-zinc-800 dark:hover:text-white">
       <Pencil size={11}/>{t("variant.edit")}
     </button>}
-    {editing && editable && <RewriteDialog actions={actions} index={index} close={() => setEditing(false)}/>}
+    {editingTurnIndex === index && editable && <RewriteDialog actions={actions} index={index} close={() => setEditingTurnIndex(null)}/>}
     {versions && <span data-variants className="flex items-center gap-1 tabular-nums">
       <button aria-label={t("variant.prev")} className="disabled:opacity-30" disabled={!versions.prevThreadId}
         onClick={() => go(versions.prevThreadId)}><ChevronLeft size={14}/></button>
