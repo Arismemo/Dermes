@@ -47,6 +47,7 @@ SUITES = [
     "visual_diff_craft_browser.py",
     "perf_storage_search_browser.py",
     "onboarding_browser.py",
+    "focus_browser.py",
     "agentic_ux_browser.py",
     "showcase_browser.py",
 ]

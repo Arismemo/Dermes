@@ -61,6 +61,7 @@ function Column({ width, label, onResize, children }: {
     {onResize && <div role="separator" aria-orientation="vertical" aria-label={label} aria-valuenow={width} aria-valuemax={420}
       tabIndex={0} className="absolute z-10 -right-1 top-11 bottom-0 w-2 cursor-col-resize touch-none sidebar-resizer"
       onPointerDown={e => {
+        delete e.currentTarget.dataset.keyboardResize;
         if (!e.isPrimary || e.button !== 0) return;
         start.current = e.clientX - width;
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -69,9 +70,12 @@ function Column({ width, label, onResize, children }: {
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
       onLostPointerCapture={endDrag}
+      onBlur={e => { delete e.currentTarget.dataset.keyboardResize; }}
       onPointerMove={e => { if (e.currentTarget.hasPointerCapture(e.pointerId)) onResize(e.clientX - start.current); }}
       onKeyDown={e => {
-        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        const resizing = e.key === "ArrowLeft" || e.key === "ArrowRight";
+        e.currentTarget.toggleAttribute("data-keyboard-resize", resizing);
+        if (!resizing) return;
         e.preventDefault();
         onResize(width + (e.key === "ArrowLeft" ? -10 : 10));
       }}/>}

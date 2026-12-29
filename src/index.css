@@ -20,6 +20,11 @@
     -webkit-font-smoothing: antialiased;
     user-select: none;
   }
+
+  /* Keep each control's own radius where a utility supplies one. */
+  :root[data-keyboard-nav] :is(button, select, summary, a[href], [tabindex="0"]):focus {
+    border-radius: 4px;
+  }
 }
 
 /* Outside Tailwind layers so individual outline utilities cannot hide keyboard focus. */
@@ -32,18 +37,18 @@
 :root.dark {
   --focus-stroke: #a1a1aa;
 }
-:root[data-typography="editorial"] {
+:root[data-surface="warm"] {
   --focus-stroke: #847563;
 }
-:root.dark[data-typography="editorial"] {
+:root.dark[data-surface="warm"] {
   --focus-stroke: #bcae99;
 }
 :root[data-keyboard-nav] :focus:where(:not(dialog, [role="dialog"], .sidebar-resizer)) {
-  outline: 2px solid var(--focus-stroke);
-  outline-offset: -2px;
+  outline: 1px solid var(--focus-stroke);
+  outline-offset: -1px;
 }
 
-/* Text editors have a caret and may already have a focus-within border on their shell. */
+/* Text editors have a caret and may already have a border on their shell. */
 :root :is(textarea, input:not([type]), input[type=""], input[type="text"], input[type="search"],
   input[type="email"], input[type="password"], input[type="number"], input[type="url"],
   input[type="tel"], [contenteditable]:not([contenteditable="false"])):focus {
@@ -117,6 +122,8 @@
 .sidebar-resizer:hover::after {
   opacity: .2;
 }
+/* Arrow-key resizing highlights only the divider, without enabling button outlines. */
+.sidebar-resizer[data-keyboard-resize]:focus::after,
 :root[data-keyboard-nav] .sidebar-resizer:focus::after {
   opacity: .65;
 }

@@ -240,7 +240,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         )}
 
         {(message.content || rollback) && message.status !== "streaming" && (
-          <div className="mt-1 h-5 flex items-center gap-3 opacity-0 group-hover:opacity-100 transition-opacity select-none">
+          <div className="mt-1 h-5 flex items-center gap-3 opacity-0 group-hover:opacity-100 in-[[data-keyboard-nav]]:focus-within:opacity-100 transition-opacity select-none">
             {message.content && <button
               type="button"
               onClick={handleCopy}

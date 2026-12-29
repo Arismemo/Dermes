@@ -540,7 +540,7 @@ export const Composer: React.FC<ComposerProps> = ({
           className={`relative rounded-2xl border bg-white dark:bg-zinc-900/95 px-3.5 py-2.5 shadow-sm transition-colors ${
             dragOver
               ? "border-amber-400 dark:border-amber-500/70"
-              : "border-black/[0.09] dark:border-white/[0.11] focus-within:border-zinc-400 dark:focus-within:border-zinc-600"
+              : "border-black/[0.09] dark:border-white/[0.11] has-[textarea:focus]:border-zinc-400 dark:has-[textarea:focus]:border-zinc-600"
           }`}
         >
           {card && <PastedSnippetModal initial={card.textContent ?? ""} onClose={() => setEditing(undefined)}

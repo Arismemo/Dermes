@@ -5,16 +5,13 @@ import { openThreadStorage } from "./hooks/useThreadStorage";
 import { updates } from "./lib/updateCheck";
 import "./index.css";
 
-// WebKit can match :focus-visible on autofocus and pointer-focused text fields.
-// Track explicit navigation in capture phase, including dialogs rendered via portals.
-const navigationKeys = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
+// Clear the ring before shortcuts, menu navigation or dialog dismissal move focus.
+// WebKit's :focus-visible can also match autofocus and restored focus.
 const root = document.documentElement;
 window.addEventListener("keydown", event => {
-  if (event.isComposing || ["Shift", "Control", "Meta", "Alt"].includes(event.key)) return;
-  const el = event.target;
-  const editing = el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable) ||
-    (el instanceof HTMLInputElement && /^(text|search|email|password|number|url|tel)$/.test(el.type));
-  root.toggleAttribute("data-keyboard-nav", navigationKeys.has(event.key) && (event.key === "Tab" || !editing));
+  if (event.key === "Shift") return;
+  root.toggleAttribute("data-keyboard-nav",
+    event.key === "Tab" && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey);
 }, true);
 window.addEventListener("pointerdown", () => root.removeAttribute("data-keyboard-nav"), true);
 
