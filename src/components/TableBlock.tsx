@@ -10,9 +10,10 @@ function ExpandedTableModal({ rows, onClose }: { rows: string[][]; onClose: () =
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
+    el.focus({ preventScroll: true });
     return () => el.close();
   }, []);
-  return createPortal(<dialog data-expanded-table ref={ref} aria-label={t("table.expand")}
+  return createPortal(<dialog tabIndex={-1} data-expanded-table ref={ref} aria-label={t("table.expand")}
     onCancel={onClose} onKeyDown={e => e.stopPropagation()}
     className="m-auto w-[94vw] max-w-6xl max-h-[90vh] rounded-2xl p-5 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100 shadow-xl backdrop:bg-black/30">
     <header className="flex justify-between mb-3 text-sm font-medium">{t("table.size", { cols: rows[0].length, rows: rows.length - 1 })}

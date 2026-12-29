@@ -108,7 +108,7 @@ function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildSc
         </> : <p>{snapshot === null ? "无法核实当前状态，已暂停读取" : snapshot ? t("agents.empty") : t("agents.waiting")}</p>}
         <div className="flex gap-1.5 items-center">
           <input type="text" aria-label={t("agents.input", { number })} value={edit.text}
-            className="min-w-0 flex-1 rounded-md bg-white dark:bg-zinc-800 px-2 py-1.5 border border-black/10 dark:border-white/10 focus:outline-indigo-500"
+            className="min-w-0 flex-1 rounded-md bg-white dark:bg-zinc-800 px-2 py-1.5 border border-black/10 dark:border-white/10"
             placeholder={child.acceptingSteer && !edit.closed ? t("agents.prompt") : t("agents.closed")}
             readOnly={!canSteer} autoComplete="off" spellCheck={false}
             onCompositionStart={() => { composing.current = true; }}

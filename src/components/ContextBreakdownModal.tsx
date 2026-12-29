@@ -27,6 +27,7 @@ export function ContextBreakdownModal({target, messages, onCompact, onClose}: Pr
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
+    el.focus({ preventScroll: true });
     return () => el.close();
   }, []);
   useEffect(() => {
@@ -52,7 +53,7 @@ export function ContextBreakdownModal({target, messages, onCompact, onClose}: Pr
       setNotice(t("context.failed"));
     } finally { setBusy(false); }
   };
-  return <dialog ref={dialog} aria-label={t("context.title")} onCancel={onClose}
+  return <dialog tabIndex={-1} ref={dialog} aria-label={t("context.title")} onCancel={onClose}
     onClick={e => { if (e.target === dialog.current) onClose(); }}
     className="m-auto p-0 w-[420px] max-w-[94vw] max-h-[90vh] rounded-2xl bg-white text-zinc-800 dark:bg-zinc-900 dark:text-zinc-100 shadow-2xl backdrop:bg-black/30">
     <div className="p-5 text-xs space-y-4">

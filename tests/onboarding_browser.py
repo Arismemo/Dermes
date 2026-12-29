@@ -190,7 +190,26 @@ def keyboard():
         if opened:
             expect(sheet).to_be_visible()
             expect(sheet.locator("section")).to_have_count(3)
+            expect(sheet).to_be_focused()
+            expect(sheet).to_have_css("outline-style", "none")
             shot(page, "onboarding-keys")
+            page.keyboard.press("Tab")
+            close = sheet.get_by_role("button")
+            expect(close).to_be_focused()
+            expect(close).to_have_css("outline-style", "solid")
+            assert close.evaluate("""el => {
+                const probe = document.createElement('span');
+                probe.style.color = 'var(--focus-stroke)';
+                el.append(probe);
+                const matches = getComputedStyle(el).outlineColor === getComputedStyle(probe).color;
+                probe.remove();
+                return matches;
+            }""")
+            close.hover()
+            page.mouse.down()
+            expect(close).to_have_css("outline-style", "none")
+            page.mouse.move(0, 0)
+            page.mouse.up()
         if key == "Escape":
             expect(sheet).to_have_count(0)
     expect(sheet).to_have_count(0)

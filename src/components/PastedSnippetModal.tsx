@@ -12,9 +12,10 @@ export function EditDialog({ title, children, onClose, onSubmit }: {
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
+    el.focus({ preventScroll: true });
     return () => el.close();
   }, []);
-  return createPortal(<dialog ref={ref} aria-label={title} onCancel={onClose}
+  return createPortal(<dialog tabIndex={-1} ref={ref} aria-label={title} onCancel={onClose}
     onKeyDown={e => {
       e.stopPropagation();
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {

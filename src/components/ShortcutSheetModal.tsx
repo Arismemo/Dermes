@@ -18,9 +18,10 @@ export function ShortcutSheetModal({ close }: { close: () => void }) {
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
+    el.focus({ preventScroll: true });
     return () => el.close();
   }, []);
-  return <dialog ref={ref} data-shortcut-sheet aria-label={t("learn.title")}
+  return <dialog tabIndex={-1} ref={ref} data-shortcut-sheet aria-label={t("learn.title")}
     className="m-auto max-w-3xl w-[calc(100%-2rem)] p-5 rounded-2xl bg-white/95 dark:bg-zinc-900/95 text-zinc-800 dark:text-zinc-100 text-xs backdrop-blur-xl shadow-2xl backdrop:bg-black/30"
     onMouseDown={e => { if (e.target === e.currentTarget) close(); }}
     onCancel={e => { e.preventDefault(); close(); }}

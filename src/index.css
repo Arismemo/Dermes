@@ -22,6 +22,27 @@
   }
 }
 
+/* Outside Tailwind layers so individual outline utilities cannot hide keyboard focus. */
+:focus {
+  outline: none;
+}
+:root {
+  --focus-stroke: #71717a;
+}
+:root.dark {
+  --focus-stroke: #a1a1aa;
+}
+:root[data-typography="editorial"] {
+  --focus-stroke: #847563;
+}
+:root.dark[data-typography="editorial"] {
+  --focus-stroke: #bcae99;
+}
+:root[data-keyboard-nav] :focus:not(dialog, [role="dialog"], .sidebar-resizer) {
+  outline: 2px solid var(--focus-stroke);
+  outline-offset: -2px;
+}
+
 .selectable-text {
   user-select: text;
   -webkit-user-select: text;
@@ -88,10 +109,7 @@
 .sidebar-resizer:hover::after {
   opacity: .2;
 }
-.sidebar-resizer:focus-visible {
-  outline: none;
-}
-.sidebar-resizer:focus-visible::after {
+:root[data-keyboard-nav] .sidebar-resizer:focus::after {
   opacity: .65;
 }
 .sidebar-resizer[data-dragging="true"]::after {

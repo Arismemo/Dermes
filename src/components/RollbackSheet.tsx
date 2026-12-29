@@ -97,6 +97,7 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
   useLayoutEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
+    modal.focus({ preventScroll: true });
     return () => modal.close();
   }, []);
   useLayoutEffect(() => {
@@ -163,7 +164,7 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
     }
   }
 
-  return <dialog ref={dialog} aria-label={t("rollback.title")}
+  return <dialog tabIndex={-1} ref={dialog} aria-label={t("rollback.title")}
     onCancel={e => { e.preventDefault(); if (!saving) armed ? arm(false) : onClose(); }}
     onKeyDown={e => { if (e.repeat && ["Enter", " "].includes(e.key)) e.preventDefault(); }}
     className="m-auto w-[min(94vw,940px)] h-[min(85vh,680px)] bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200

@@ -4,6 +4,16 @@ import App from "./App";
 import { updates } from "./lib/updateCheck";
 import "./index.css";
 
+// WebKit can match :focus-visible on autofocus and pointer-focused text fields.
+// Track explicit navigation in capture phase, including dialogs rendered via portals.
+const navigationKeys = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"]);
+const root = document.documentElement;
+window.addEventListener("keydown", event => {
+  if (event.isComposing || ["Shift", "Control", "Meta", "Alt"].includes(event.key)) return;
+  root.toggleAttribute("data-keyboard-nav", navigationKeys.has(event.key));
+}, true);
+window.addEventListener("pointerdown", () => root.removeAttribute("data-keyboard-nav"), true);
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <App />
