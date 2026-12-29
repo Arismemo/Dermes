@@ -1,3 +1,4 @@
+import type { Translator } from "../lib/i18n";
 import { useEffect, useMemo, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { BotSummary, ChatThread, ModelOption, ProfilePublic } from "../types";
@@ -25,12 +26,13 @@ interface Args {
   updateDraft: (change: (current: ComposerDraft) => ComposerDraft) => void;
   activeProfile: ProfilePublic | undefined;
   activeBot: BotSummary | undefined;
+  t: Translator;
   showToast: (text: string, path?: string) => void;
 }
 
 /** 当前对话实际用的模型和思考强度，以及对它们和工作目录的修改 */
 export function useSessionCompute({
-  stream, storage, session, navRef, draft, draftKey, updateDraft, activeProfile, activeBot, showToast,
+  t, stream, storage, session, navRef, draft, draftKey, updateDraft, activeProfile, activeBot, showToast,
 }: Args) {
   const { activeRequestIdRef, sendPendingRef, restoring } = stream;
   const { setThreads } = storage;
@@ -45,13 +47,13 @@ export function useSessionCompute({
   const runtimeModel = sessionModel || catalog?.runtimeModel || (activeBotId === "default" ? connection?.activeModel : null);
   const runtimeProvider = sessionModel ? currentThread?.sessionProvider : catalog?.runtimeProvider;
   const [baseCompute, compute] = useMemo(() => {
-    const params = { activeProfile, activeBot, explicitDefault: botsWorkspace?.isLocalGateway, models, activeModelFromHealth: runtimeModel, runtimeProvider };
+    const params = { t, activeProfile, activeBot, explicitDefault: botsWorkspace?.isLocalGateway, models, activeModelFromHealth: runtimeModel, runtimeProvider };
     const base = resolveEffectiveCompute({ ...params, sessionModelOverride: null, sessionReasoningEffort: null });
     const selected = draft.modelOverride || draft.reasoningEffort ? resolveEffectiveCompute({ ...params,
       sessionModelOverride: activeModelOverride,
       sessionReasoningEffort: draft.reasoningEffort, effortSource: draft.effortSource }) : base;
     return [base, selected];
-  }, [activeProfile, activeBot, botsWorkspace?.isLocalGateway, models, runtimeModel, runtimeProvider, activeModelOverride, draft.reasoningEffort, draft.effortSource]);
+  }, [t, activeProfile, activeBot, botsWorkspace?.isLocalGateway, models, runtimeModel, runtimeProvider, activeModelOverride, draft.reasoningEffort, draft.effortSource]);
   const checkingCompute = !catalog && Boolean(draft.reasoningEffort || ((activeBotId !== "default" || botsWorkspace?.isLocalGateway) && activeBot?.model) || activeBot?.reasoningEffort ||
     activeProfile?.reasoningEffort || activeProfile?.model && activeProfile.model !== "hermes-agent");
   useEffect(() => {
@@ -85,7 +87,7 @@ export function useSessionCompute({
     if (remote && (model || (!effortOnly && activeModelOverride))) {
       if (sendPendingRef.current || activeRequestIdRef.current || restoring.current || reading ||
           readError || currentThread?.readOnly || blockedByRecovery || !connection?.ok) {
-        showToast("当前会话暂时无法切换模型，草稿已保留");
+        showToast(t("session.modelUnavailable"));
         return;
       }
       const pending = Symbol();
@@ -102,7 +104,7 @@ export function useSessionCompute({
         setPreview(prev => prev && accept(prev));
         setThreads(prev => prev.map(accept));
       } catch (error) {
-        if (origin === selection.current) showToast("切换模型失败，草稿已保留 · " + errorText(error));
+        if (origin === selection.current) showToast(t("session.modelFailed", { error: errorText(error) }));
         return;
       } finally {
         if (sendPendingRef.current === pending) sendPendingRef.current = null;

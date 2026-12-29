@@ -1,3 +1,4 @@
+import type { Translator } from "../lib/i18n";
 import { useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -37,13 +38,14 @@ interface Args {
   draft: ComposerDraft;
   activeProfile: ProfilePublic | undefined;
   activeModelOverride: ModelOption | null;
+  t: Translator;
   showToast: (text: string, path?: string) => void;
   notify: NotifyBackground;
 }
 
 /** 多专家圆桌：发起、串行接力、点名、静默跳过和全场中止 */
 export function useRoundtableRunner({
-  stream, storage, session, controller, navRef, navigate, draft, activeProfile, activeModelOverride, showToast, notify,
+  t, stream, storage, session, controller, navRef, navigate, draft, activeProfile, activeModelOverride, showToast, notify,
 }: Args) {
   const { activeRequestIdRef, sendPendingRef, roundtableRef } = stream;
   const { setThreads } = storage;
@@ -54,7 +56,7 @@ export function useRoundtableRunner({
   // 发起一场圆桌：建一段记着与会分身的空对话，把问题发进去讨论就开始
   const handleStartRoundtable = (title: string, participantBotIds: string[]) => {
     if (activeRequestIdRef.current) {
-      showToast("等这一轮回答结束后再发起圆桌");
+      showToast(t("roundtable.wait"));
       return;
     }
     const now = Date.now();
@@ -74,7 +76,7 @@ export function useRoundtableRunner({
 
   const openRoundtable = () => {
     if (activeRequestIdRef.current) {
-      showToast("等这一轮回答结束后再发起圆桌");
+      showToast(t("roundtable.wait"));
       return;
     }
     setRoundtableOpen(true);
@@ -98,7 +100,7 @@ export function useRoundtableRunner({
     });
     // 与会的分身要一位不缺。被删掉的那位不能让别的分身顶替，这场讨论就开不了
     if (present.length < 2 || present.length !== participantIds.length) {
-      showToast("这场圆桌里有分身已经不在了，没法接着讨论");
+      showToast(t("roundtable.missing"));
       return;
     }
     const speakers: BotSummary[] = present;
@@ -288,7 +290,7 @@ export function useRoundtableRunner({
         { profileId: activeProfileId, spaceId: "roundtables", threadId });
     }
     if (reason === "turn_cap") {
-      showToast("这场圆桌到了发言上限，先讨论到这里");
+      showToast(t("roundtable.limit"));
     }
   };
 

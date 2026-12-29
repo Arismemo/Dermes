@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.0.1 - 2026-12-29
+
+### Fixed
+
+- Localized chat actions, activity and approval messages, command search, checkpoint previews, agent settings and notifications in English, Japanese and Simplified Chinese.
+- Kept logs, directory trees and unlabeled Markdown code blocks in plain text. Code blocks retain the selected font size and copy the original content.
+- Limited numbered macOS menu labels to the nine supported spaces and verified translations for all 20 custom menu items.
+
+### Tests and packaging
+
+- Added a check for untranslated UI text and made the test runner recognize terminated children awaiting cleanup.
+- Required both `dermes://` and `hermes://` URL schemes alongside the Apple Events entitlement when verifying macOS release bundles.
+
 ## 1.0.0 - 2026-12-28
 
 ### Getting started and reviewing work

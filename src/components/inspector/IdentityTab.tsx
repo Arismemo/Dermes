@@ -71,11 +71,11 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
       invoke<string>("get_bot_soul", { profileId, botId })
         .then(soul => {
           if (stale) return;
-          if (typeof soul !== "string") throw new Error("未取得 SOUL.md");
+          if (typeof soul !== "string") throw new Error(t("identity.noSoul"));
           setOriginal(soul);
           setSoulInput(soul);
         })
-        .catch(err => { if (!stale) setError(`读取 SOUL.md 失败，${errorText(err)}`); });
+        .catch(err => { if (!stale) setError(t("identity.readError", { error: errorText(err) })); });
     }
     return () => { stale = true; };
   }, [profileId, bot?.id, creating, local, retry]);
@@ -115,7 +115,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
       const result = await invoke<BotSummary>(creating ? "create_bot" : "update_bot", {
         profileId, input, editDefault: !!bot?.isDefault,
       });
-      if (result.id !== id) throw new Error("保存回执与分身不匹配，请刷新后核实");
+      if (result.id !== id) throw new Error(t("identity.wrongAgent"));
       if (creating) {
         onCreated(result);
       } else {
@@ -124,7 +124,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
         setEdited(false);
       }
       await onRefreshBots();
-      onNotify(creating ? `已创建专家分身 @${id}` : `已保存 @${id} 的配置`);
+      onNotify(creating ? t("identity.created", { id }) : t("identity.saved", { id }));
     });
   };
 
@@ -135,35 +135,35 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
       await invoke("delete_bot", { profileId, botId: bot.id });
       onDeleted(bot.id);
       await onRefreshBots();
-      onNotify(`已删除分身 @${bot.id}`);
+      onNotify(t("identity.deleted", { id: bot.id }));
     }));
   };
 
   const enableMultiplex = () => run(async () => {
     const changed = await invoke<boolean>("enable_multiplex_config", { profileId });
     await onRefreshBots();
-    onNotify(changed ? "已启用 gateway.multiplex_profiles，重启一次 hermes gateway 生效"
-      : "配置里已经开启，请确认 hermes gateway 重启过");
+    onNotify(changed ? t("identity.enabled")
+      : t("identity.alreadyEnabled"));
   });
 
   if (!local) return <div className="p-5 space-y-3">
     <h3 className="font-medium">{bot?.name} · @{bot?.id}</h3>
     <p>{bot?.description}</p>
     <p>{[bot?.provider, bot?.model, bot?.reasoningEffort].filter(Boolean).join(" / ") || t("identity.inherit")}</p>
-    <p className="text-zinc-500">远端节点的人设与默认算力请在服务器上管理。</p>
+    <p className="text-zinc-500">{t("identity.remote")}</p>
     <button className="underline" onClick={onOpenMain}>{t("identity.main")}</button>
   </div>;
 
   return <fieldset disabled={saving} className="min-w-0">
     {offerMultiplex && <div className="flex items-center justify-between gap-3 px-4 py-2 bg-amber-500/10 text-amber-700 dark:text-amber-300">
       <AlertTriangle size={15}/>
-      <span className="flex-1">网关尚未路由各分身。启用 multiplex_profiles 后需重启网关。</span>
-      <button className="underline" onClick={enableMultiplex}>写入配置</button>
+      <span className="flex-1">{t("identity.noRouting")}</span>
+      <button className="underline" onClick={enableMultiplex}>{t("identity.writeConfig")}</button>
     </div>}
     {error && <p role="alert" className="px-4 py-2 text-rose-600 dark:text-rose-400">{error}</p>}
     {original === null ? <div className="p-4">{error
-      ? <button onClick={() => { setError(""); setRetry(n => n + 1); }}>重试</button>
-      : "读取 SOUL.md…"}</div> :
+      ? <button onClick={() => { setError(""); setRetry(n => n + 1); }}>{t("sidebar.retry")}</button>
+      : t("identity.reading")}</div> :
       <form onSubmit={handleSave} className="p-4 space-y-3 text-xs">
         <div className="grid grid-cols-2 gap-2.5">
           <div>
@@ -177,7 +177,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
               maxLength={MAX_ID_LENGTH}
               value={idInput}
               onChange={(e) => setIdInput(e.target.value)}
-              placeholder="如 coder、researcher"
+              placeholder={t("identity.idExample")}
               className={`${inputClass} font-mono disabled:opacity-50`}
             />
           </div>
@@ -187,7 +187,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
               type="text"
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
-              placeholder="如 Rust 架构师"
+              placeholder={t("identity.nameExample")}
               className={inputClass}
             />
           </div>
@@ -200,7 +200,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
               type="text"
               value={descInput}
               onChange={(e) => setDescInput(e.target.value)}
-              placeholder="负责并发安全审计与性能优化"
+              placeholder={t("identity.roleExample")}
               className={inputClass}
             />
           </div>
@@ -241,7 +241,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
           </div>
           <div className="flex gap-2">
             {choices.length > 60 && <input className={inputClass} value={query}
-              onChange={e => setQuery(e.target.value)} placeholder="筛选模型"/>}
+              onChange={e => setQuery(e.target.value)} placeholder={t("identity.filter")}/>}
             <button type="button" className="shrink-0 text-xs text-zinc-500 hover:underline"
               onClick={resetBinding}>{t("identity.reset")}</button>
           </div>
@@ -257,7 +257,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
           rows={6} aria-label="SOUL.md"
           value={soulInput}
           onChange={(e) => setSoulInput(e.target.value)}
-          placeholder="定义这位专家的行事准则、代码风格要求与输出偏好..."
+          placeholder={t("identity.soulExample")}
           className="w-full p-2.5 rounded-xl border border-black/[0.1] dark:border-white/[0.12] bg-white dark:bg-zinc-900 font-mono text-[11.5px] leading-relaxed resize-y focus:outline-none selectable-text"
         />
       </div>

@@ -1,3 +1,4 @@
+import { useI18n } from "../../lib/i18n";
 import { createContext, useContext, useLayoutEffect, type MutableRefObject } from "react";
 
 export interface PanelState {
@@ -14,8 +15,9 @@ export const InspectorContext = createContext<{
 } | null>(null);
 
 export function useInspectorGuard(panel: PanelState) {
+  const { t } = useI18n();
   const context = useContext(InspectorContext);
-  if (!context) throw new Error("缺少档案台");
+  if (!context) throw new Error(t("inspector.missing"));
   const { state, request } = context;
   useLayoutEffect(() => {
     state.current = panel;

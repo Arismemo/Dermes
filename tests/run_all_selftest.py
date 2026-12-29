@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import os
+import subprocess
 import time
 
 import run_all
@@ -40,11 +41,21 @@ time.sleep(60)
                         "absent.py": "file is missing"}, failures
     assert "before the hang" in output.getvalue() and "PASS: passing.py" in output.getvalue()
 
+    child_pid = int(child_file.read_text())
     try:
-        os.kill(int(child_file.read_text()), 0)
-        raise AssertionError("the child of a timed out suite is still running")
+        os.kill(child_pid, 0)
     except ProcessLookupError:
         pass
+    else:
+        # A terminated child may still be waiting for its new parent to reap it.
+        state = subprocess.run(["ps", "-o", "state=", "-p", str(child_pid)], capture_output=True, text=True)
+        if not state.stdout.strip().startswith("Z"):
+            try:
+                os.kill(child_pid, 0)  # It may have disappeared between kill and ps.
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError(f"child {child_pid} of timed out suite is still running: {state.stdout!r}")
 
     env = json.loads(env_file.read_text())
     homes = {name: env[name] for name in ISOLATED}

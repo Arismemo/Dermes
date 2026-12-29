@@ -3,6 +3,9 @@ import type { ChatMessage, ChatThread, ModelOption, PendingApproval } from "../t
 /** 会话键的前缀：同一对话的各轮在服务端归到同一个会话名下 */
 const SESSION_KEY_PREFIX = "dermes-";
 
+// Changing the UI language must not change the instruction sent to Hermes.
+export const CONTINUE_PROMPT = "继续完成上一步数没有做完的部分，从中断的地方接着做";
+
 /** 带给服务端的历史里的一轮 */
 export interface HistoryTurn {
   role: "user" | "assistant";

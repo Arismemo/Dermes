@@ -1,4 +1,4 @@
-import type { Translator } from "./i18n.ts";
+import type { TranslationKey, Translator } from "./i18n.ts";
 import type { SubagentItem } from "../types.ts";
 
 export type ChildScope = {
@@ -35,7 +35,7 @@ export type Edit = {
   text: string;
   saved?: string[];
   busy?: boolean;
-  note?: string;
+  note?: TranslationKey;
   stopped?: boolean;
   closed?: boolean;
 };

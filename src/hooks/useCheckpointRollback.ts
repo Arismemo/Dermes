@@ -1,3 +1,4 @@
+import type { Translator } from "../lib/i18n";
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ComposerDraft } from "../lib/drafts";
@@ -20,12 +21,13 @@ interface Args {
   missingSpace: boolean;
   rollbackOpen: boolean;
   setRollbackOpen: (open: boolean) => void;
+  t: Translator;
   showToast: (text: string, path?: string) => void;
 }
 
 /** Native Gateway 会话的文件检查点：入口是否可用、审计记录和还原 */
 export function useCheckpointRollback({
-  stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
+  t, stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
 }: Args) {
   const { activeRequestId, activeRequestIdRef, streamingRef, sendPendingRef, restoring } = stream;
   const { setThreads, threadsRef, rollbackNotes, appendRollbackNote } = storage;
@@ -59,9 +61,9 @@ export function useCheckpointRollback({
 
   const openRollback = () => {
     if (!native) {
-      showToast(botsWorkspace?.isLocalGateway ? "文件检查点回滚需要启用本机 Native Gateway 连接"
-        : "远端 API 通道不支持文件系统回滚，请使用 Native Gateway");
-    } else if (!target) showToast("请先打开有权限的可写 Gateway 会话");
+      showToast(botsWorkspace?.isLocalGateway ? t("rollback.localGateway")
+        : t("rollback.remoteApi"));
+    } else if (!target) showToast(t("rollback.openSession"));
     else setRollbackOpen(true);
   };
   const restoreCheckpoint = async (review: ReviewScope, hash: string, permit: number) => {
@@ -69,7 +71,7 @@ export function useCheckpointRollback({
     if (!target || !thread || !auditKey || target.sessionId !== review.sessionId ||
         navRef.current.activeThreadId !== thread.id || navRef.current.activeProfileId !== target.profileId ||
         activeRequestIdRef.current || streamingRef.current || sendPendingRef.current || restoring.current ||
-        accessDenied(directoryRef.current[scope])) throw "会话正在处理其他操作或已变化，请重新预览";
+        accessDenied(directoryRef.current[scope])) throw t("rollback.changed");
     restoring.current = true;
     try {
       const result = await invoke<RestoreOutcome>("restore_session_checkpoint", { ...target, scope: review, hash, permit });

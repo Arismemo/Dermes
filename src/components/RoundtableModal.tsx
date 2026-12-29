@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import React, { useState, useEffect, useRef } from "react";
 import { Check, Users, X } from "lucide-react";
 import { BotSummary } from "../types";
@@ -23,6 +24,7 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
   bots,
   onStartRoundtable,
 }) => {
+  const { t } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
   const [title, setTitle] = useState("");
 
@@ -42,7 +44,7 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (selected.length < 2) return;
-    const defaultTitle = `圆桌：${selected.map((id) => `@${id}`).join(" · ")}`;
+    const defaultTitle = t("roundtable.defaultTitle", { agents: selected.map((id) => `@${id}`).join(" · ") });
     onStartRoundtable(title.trim() || defaultTitle, selected);
     onClose();
   };
@@ -60,7 +62,7 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
         <div className="flex items-center justify-between px-4 py-3 border-b border-black/[0.06] dark:border-white/[0.08]">
           <div className="flex items-center gap-2 text-sm font-medium text-zinc-800 dark:text-zinc-100">
             <Users className="w-4 h-4 text-zinc-400" />
-            <span>发起多专家圆桌讨论 (2–4 位)</span>
+            <span>{t("roundtable.title")}</span>
           </div>
           <button
             type="button"
@@ -76,7 +78,7 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="讨论议题名称（可选，如：架构评审红蓝对抗）"
+            placeholder={t("roundtable.topic")}
             className="w-full px-3 py-1.5 rounded-lg border border-black/[0.1] dark:border-white/[0.12] bg-white dark:bg-zinc-900 focus:outline-none"
           />
 
@@ -110,14 +112,14 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
 
           <div className="flex items-center justify-between gap-3 pt-1">
             <span className="text-[11px] text-zinc-400">
-              已选 {selected.length} / {MAX_ROUNDTABLE_SEATS} 位 · 最多 2 轮 6 次发言，Esc 叫停
+              {t("roundtable.seats", { count: selected.length, limit: MAX_ROUNDTABLE_SEATS })}
             </span>
             <button
               type="submit"
               disabled={selected.length < 2}
               className="px-3.5 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-medium disabled:opacity-30 shrink-0"
             >
-              进入圆桌
+              {t("roundtable.enter")}
             </button>
           </div>
         </div>

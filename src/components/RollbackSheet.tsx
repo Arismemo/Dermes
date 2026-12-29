@@ -39,7 +39,7 @@ function Changes({ patch, parsed, cut }: {
   const start = page * 300;
   return <div className="min-w-0 min-h-0 flex flex-col">
     {cut && <p role="alert" className="px-4 py-2 bg-amber-500/15 text-amber-800 dark:text-amber-300">
-      预览可能已截断，以下仅统计可见部分。单点差异最多 4000 字符，客户端上限 200 KiB。
+      {t("rollback.truncated")}
     </p>}
     <div className="p-4 overflow-y-auto max-h-[38%] shrink-0 border-b border-zinc-500/15">
       <div className="font-medium mb-2">{t(parsed.files.length === 1 ? "rollback.one" : "rollback.many", { count: parsed.files.length })}
@@ -47,7 +47,7 @@ function Changes({ patch, parsed, cut }: {
         <span className="ml-2 text-red-600 dark:text-red-400">−{parsed.totalDeletions}</span>
       </div>
       {(!file || cut) && patch.stat && <pre className="overflow-auto selectable-text mb-2">{patch.stat}</pre>}
-      {!file && !patch.stat && <p className={subtle}>未返回差异，无法确认有可恢复的文件。</p>}
+      {!file && !patch.stat && <p className={subtle}>{t("rollback.noDiff")}</p>}
       {parsed.files.slice(Math.floor(index / 80) * 80, Math.floor(index / 80) * 80 + 80).map((f, i) => {
         const n = Math.floor(index / 80) * 80 + i;
         return <button key={n} aria-pressed={index === n} onClick={() => { setIndex(n); setPage(0); }}
@@ -58,9 +58,9 @@ function Changes({ patch, parsed, cut }: {
         </button>;
       })}
       {parsed.files.length > 80 && <div>
-        <button className={button} disabled={index < 80} onClick={() => { setIndex(index - 80); setPage(0); }}>上一组</button>
+        <button className={button} disabled={index < 80} onClick={() => { setIndex(index - 80); setPage(0); }}>{t("rollback.prevGroup")}</button>
         <button className={button} disabled={Math.floor(index / 80) * 80 + 80 >= parsed.files.length}
-          onClick={() => { setIndex(Math.floor(index / 80) * 80 + 80); setPage(0); }}>下一组</button>
+          onClick={() => { setIndex(Math.floor(index / 80) * 80 + 80); setPage(0); }}>{t("rollback.nextGroup")}</button>
       </div>}
     </div>
     {file && <pre key={index + ":" + page} className="selectable-text flex-1 overflow-auto text-[12px] leading-5 py-3">
@@ -68,9 +68,9 @@ function Changes({ patch, parsed, cut }: {
         <span key={i} className={`px-4 block ${lineColor[l.kind]}`}>{l.text || " "}</span>)}</code>
     </pre>}
     {file?.lines.length > 300 && <div className="px-3 py-1">
-      <button className={button} disabled={!page} onClick={() => setPage(page - 1)}>上一页</button>
+      <button className={button} disabled={!page} onClick={() => setPage(page - 1)}>{t("rollback.prevPage")}</button>
       {page + 1} / {Math.ceil(file.lines.length / 300)}
-      <button className={button} disabled={start + 300 >= file.lines.length} onClick={() => setPage(page + 1)}>下一页</button>
+      <button className={button} disabled={start + 300 >= file.lines.length} onClick={() => setPage(page + 1)}>{t("rollback.nextPage")}</button>
     </div>}
   </div>;
 }
@@ -133,17 +133,17 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
       arm(false);
       setPatch(undefined);
       setList(undefined);
-      setError("连接已断开，请重新打开检查点");
+      setError(t("rollback.disconnected"));
     };
     invoke<CheckpointList>("list_session_checkpoints", { ...target, onDisconnect }).then(result => {
       opened = result.scope;
       if (request.current !== seq) { release(); return; }
       const current = result.scope;
-      if (!result.enabled) throw "网关未启用检查点";
-      if (!current?.cwd || current.sessionId !== target.sessionId) throw "无法确认会话工作区";
+      if (!result.enabled) throw t("rollback.disabled");
+      if (!current?.cwd || current.sessionId !== target.sessionId) throw t("rollback.unverified");
       setList(result);
       if (result.checkpoints.length) load(current, result.checkpoints[0].hash);
-      else setError("当前工作区还没有检查点");
+      else setError(t("rollback.empty"));
     }).catch(err => { if (request.current === seq) setError(String(err)); });
     return () => { live = false; ++request.current; release(); };
   }, [target]);
@@ -178,7 +178,7 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
       </header>
       {scope && <div className={`px-5 py-2 break-all ${subtle}`}>
         {target.profileId} · @{target.botId} · {target.sessionId}　<bdi className="selectable-text">{scope.cwd}</bdi>
-        <p className="mt-1">{hash === "" ? "只读 · 从目录最早保留的检查点算起，可能跨越多次会话。" :
+        <p className="mt-1">{hash === "" ? t("rollback.range") :
           t("rollback.shared")}</p>
       </div>}
       <div className="grid flex-1 min-h-0 grid-cols-[min(31%,215px)_1fr] border-y border-zinc-500/15">
@@ -198,10 +198,10 @@ export function RollbackSheet({ target, streaming, workingDir, onClose, onRestor
         {armed && scope && <p role="alert" className="w-full text-amber-800 dark:text-amber-300 break-all leading-5">
           {t("rollback.beforePath")}<bdi>{scope.cwd}</bdi>{t("rollback.afterPath", { hash: hash?.slice(0, 8) ?? "" })}
         </p>}
-        <span className={`flex-1 min-w-36 ${subtle}`}>{streaming ? "正在生成，不能恢复" :
-          mismatch && scope ? "当前 /cwd 与会话目录不一致，只能预览" :
-          hash === "" ? "总变更仅供预览" : allowed ? t("rollback.warning") :
-          saving ? "正在核实并恢复，请勿重复操作" : "需完整差异和空闲会话才可恢复"}</span>
+        <span className={`flex-1 min-w-36 ${subtle}`}>{streaming ? t("rollback.streaming") :
+          mismatch && scope ? t("rollback.mismatch") :
+          hash === "" ? t("rollback.previewOnly") : allowed ? t("rollback.warning") :
+          saving ? t("rollback.saving") : t("rollback.requirements")}</span>
         <button className={button} disabled={saving} onClick={() => armed ? arm(false) : onClose()}>{t("rollback.cancel")}</button>
         {hash !== "" && <button disabled={!allowed} onClick={e => { if (e.detail <= 1) void restore(); }}
           className={`px-4 py-2 rounded-lg font-medium disabled:opacity-35 ${armed ?

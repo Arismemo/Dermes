@@ -116,6 +116,7 @@ const commandAliases: Record<string, string> = {
   fork: "fork branch copy conversation 派生",
 };
 
+const effortAliases = ["思考", "思考程度", "思考强度", "reasoning", "reasoning effort", "effort", "思考レベル"];
 const MODEL_LIMIT = 8;
 const THREAD_LIMIT = 12;
 const SEARCH_THREAD_LIMIT = 20;
@@ -211,7 +212,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (computeMode) {
       const items: PaletteAction[] = [];
       if (compute.hasSessionOverride) items.push({
-        id: "reset", label: "恢复默认继承（" + compute.inheritedSummary + "）",
+        id: "reset", label: t("compute.restoreInherited", { summary: compute.inheritedSummary }),
         icon: "↺", run: () => commit(null, null),
       });
       const recent = !q && provider === "all" ? recentModels(scope, models) : [];
@@ -234,25 +235,25 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       return items;
     }
 
-    const effortQuery = ["思考", "思考程度", "思考强度", "reasoning", "reasoning effort", "effort"].includes(q);
+    const effortQuery = effortAliases.includes(q);
     const hits = !q ? [] : effortQuery ? models.filter(m => effortsForModel(m).length).slice(0, MODEL_LIMIT)
       : filterModelsForLens(models, slash?.kind === "compute" ? slash.query : q, "all", MODEL_LIMIT);
     const modelActions = hits.map(m => ({
       id: "model:" + keyOf(m),
-      label: "切换当前会话模型：" + m.label + (m.id !== m.label &&
+      label: t("palette.switchModel", { label: m.label }) + (m.id !== m.label &&
         models.some(other => other.id !== m.id && other.provider === m.provider && other.label === m.label) ? " · " + m.id : ""),
       hint: m.provider || "model",
       icon: <Cpu size={16}/>,
       run: () => commit(m, stagedFor(scope, m, compute)),
     }));
 
-    const threadActions: PaletteAction[] = threads.map((t) => ({
-      id: `thread-${t.id}`,
-      label: `跳转对话：${t.title || "新对话"}`,
-      hint: [t.participantBotIds ? "圆桌" : "@" + (t.botId || "default"), t.source && t.source !== "local" ? t.source : "历史"].join(" · "),
+    const threadActions: PaletteAction[] = threads.map((thread) => ({
+      id: `thread-${thread.id}`,
+      label: t("palette.jumpThread", { title: thread.title || t("sidebar.untitled") }),
+      hint: [thread.participantBotIds ? t("palette.roundtable") : "@" + (thread.botId || "default"), thread.source && thread.source !== "local" ? thread.source : t("palette.history")].join(" · "),
       icon: <MessageSquare className="w-4 h-4" />,
       run: () => {
-        onSelectThread(t.id);
+        onSelectThread(thread.id);
         onClose();
       },
     }));
@@ -321,7 +322,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const botActions: PaletteAction[] = hasRoster
       ? bots.map((bot) => ({
           id: `bot-${bot.id}`,
-          label: `切换至专家：${bot.name} (@${bot.id})`,
+          label: t("palette.switchBot", { name: bot.name, id: bot.id }),
           hint: "Bot Chat",
           icon: (
             <span className="w-4 h-4 flex items-center justify-center">
@@ -340,7 +341,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const forkAction: PaletteAction = {
       id: "fork",
       label: t("palette.fork"),
-      hint: canFork ? "/fork" : "当前对话还没有回答",
+      hint: canFork ? "/fork" : t("palette.noAnswerToFork"),
       icon: <GitBranch className="w-4 h-4" />,
       run: () => {
         onClose();
@@ -382,8 +383,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         cwdAction,
         {
           id: "clear-cwd",
-          label: "恢复默认工作目录",
-          hint: currentWorkingDir || "当前是默认",
+          label: t("palette.resetCwd"),
+          hint: currentWorkingDir || t("palette.cwdIsDefault"),
           icon: <FolderX className="w-4 h-4" />,
           run: () => {
             onSetWorkingDir("");
@@ -400,10 +401,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (effortQuery) {
       const levels = compute?.availableEfforts ?? [];
       return [
-        { ...computeAction, hint: levels.length ? "⌘M" : "未声明可用档位" },
+        { ...computeAction, hint: levels.length ? "⌘M" : t("palette.noEfforts") },
         ...(levels.length ? [null, ...levels].map(level => ({
           id: "effort-" + level,
-          label: "思考强度 · " + (level ?? "跟随默认") + (level === compute.reasoningEffort ? " ✓" : ""),
+          label: t("palette.effortItem", { level: level ?? t("palette.effortFollowDefault") }) + (level === compute.reasoningEffort ? " ✓" : ""),
           icon: <Cpu size={16}/>, run: () => { onChangeEffort(level); onClose(); },
         })) : []),
         ...modelActions,
@@ -630,7 +631,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
               computeMode ? t("lens.search") : mode === "cwd"
-                ? "输入工作目录路径，例如 ~/code/hermes"
+                ? t("palette.cwdPlaceholder")
                 : t("palette.search")
             }
             className="w-full bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
@@ -649,13 +650,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         {mode === "cwd" ? (
           <div className="px-4 py-4 text-xs text-zinc-500 dark:text-zinc-400 space-y-1.5">
             <div className="truncate">
-              当前：
+              {t("palette.currentCwd")}
               <span className="font-mono selectable-text">
-                {currentWorkingDir || "跟随 Hermes 服务端的默认目录"}
+                {currentWorkingDir || t("palette.defaultCwd")}
               </span>
             </div>
             <div>
-              之后这个对话里的终端命令和相对路径操作都会落在该目录下；~/ 指家目录。
+              {t("palette.cwdNote")}
             </div>
           </div>
         ) : (
@@ -743,10 +744,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     ? ` · ${connection.latencyMs}ms`
                     : ""
                 }`
-              : `● 未连接 · ${connection?.error || "请检查 Hermes API Server"}`}
+              : t("palette.offline", { reason: connection?.error || t("palette.checkServer") })}
           </span>
           <span className="font-mono text-[10px] shrink-0">
-            {computeMode ? t("lens.keys") : mode === "cwd" ? "↵ 保存 · Esc 返回" : "↑↓ 选择 · ↵ 执行"}
+            {computeMode ? t("lens.keys") : mode === "cwd" ? t("palette.cwdKeys") : t("palette.keys")}
           </span>
         </div>
       </div>

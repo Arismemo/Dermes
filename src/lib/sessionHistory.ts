@@ -31,11 +31,13 @@ export function scopeKey(profile: string, bot: string, id: string) {
   return JSON.stringify([profile, bot, id]);
 }
 
+export const UNTITLED_SESSION = "新会话";
+
 export function sessionThread(profileId: string, botId: string, row: RemoteSessionSummary, native = false): ChatThread {
   const key = scopeKey(profileId, botId, row.id);
   return {
     id: "remote:" + key, profileId, botId, remoteSessionId: row.id,
-    sessionKey: sessionKeyOf(encodeURIComponent(key)), title: row.title || "新会话",
+    sessionKey: sessionKeyOf(encodeURIComponent(key)), title: row.title || UNTITLED_SESSION,
     source: row.source, sessionModel: row.model, updatedAt: row.updatedAtMs, lastResponseId: null, messages: [],
     // Hermes gateway/session_api_turn.py 在接收输入前检查原会话的来源。
     readOnly: native ? Boolean(row.archived) : knownReadOnly(row.source, row.archived),

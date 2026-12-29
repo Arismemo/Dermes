@@ -145,6 +145,7 @@ export function effortsForModel(model?: ModelOption): string[] {
 }
 
 type ComputeParams = {
+  t?: Translator;
   models: ModelOption[];
   activeProfile?: ProfilePublic | null;
   activeBot?: BotSummary | null;
@@ -167,8 +168,8 @@ export function resolveEffectiveCompute(params: ComputeParams): EffectiveCompute
   const base = findCatalogModel(models, baseProvider, baseId);
   const inheritedLevel = bot?.reasoningEffort || (!bot?.model ? node?.reasoningEffort : null);
   const inherited = inheritedLevel && effortsForModel(base).includes(inheritedLevel) ? inheritedLevel : null;
-  const owner = bot ? "@" + bot.id : node?.name || "节点默认";
-  const inheritedSummary = [owner, base?.label || baseId, inherited && formatEffortLabel(inherited)].filter(Boolean).join(" · ");
+  const owner = bot ? "@" + bot.id : node?.name || params.t?.("compute.nodeDefault") || "节点默认";
+  const inheritedSummary = [owner, base?.label || baseId, inherited && formatEffortLabel(inherited, params.t)].filter(Boolean).join(" · ");
   const modelId = override?.id ?? baseId;
   const route = override ? override.provider : baseProvider;
   const match = findCatalogModel(models, route, modelId);

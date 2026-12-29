@@ -53,12 +53,12 @@ function useLiveTail(target?: ChildTarget) {
 }
 
 const notes = {
-  queued: "插话已排队，尚未确认送达",
-  rejected: "子代理拒绝了插话，文字已保留",
-  missed: "插话未送达，文字已保留",
-  requested: "已请求中止此子代理",
-  not_found: "未找到运行中的子代理，可能已结束",
-};
+  queued: "agents.steerQueued",
+  rejected: "agents.steerRejected",
+  missed: "agents.steerMissed",
+  requested: "agents.stopRequested",
+  not_found: "agents.notFound",
+} as const;
 type Receipt = keyof typeof notes;
 
 function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildScope; number: number }) {
@@ -80,7 +80,7 @@ function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildSc
   const act = async (steer: boolean) => {
     if (!target || !canSend || store.read().busy || composing.current ||
         document.hidden || !document.hasFocus() || (steer && (!canSteer || !edit.text.trim()))) return;
-    store.write({ busy: true, note: steer ? "正在提交插话…" : "正在请求中止…" });
+    store.write({ busy: true, note: steer ? "agents.steering" : "agents.stopping" });
     try {
       const result = steer
         ? await invoke<Receipt>("steer_subagent", { target, text: edit.text })
@@ -93,19 +93,19 @@ function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildSc
         ...(!steer && { stopped: true }),
       });
     } catch {
-      store.write({ note: "操作失败或结果不明，文字已保留。请核实状态，未自动重发", stopped: true });
+      store.write({ note: "agents.unknown", stopped: true });
     } finally { store.write({ busy: false }); }
   };
 
   return (
     <div ref={panel} className="mt-1 ml-4 mb-2 rounded-lg border border-black/[.08] dark:border-white/10 bg-zinc-50/80 dark:bg-black/20 p-2.5 space-y-2 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-      <p className="selectable-text break-words">{child.title || "未提供目标"}{child.model && <span className="text-zinc-400"> · {child.model}</span>}</p>
+      <p className="selectable-text break-words">{child.title || t("agents.noGoal")}{child.model && <span className="text-zinc-400"> · {child.model}</span>}</p>
       {child.summary && <p className="selectable-text whitespace-pre-wrap break-words">{child.summary}</p>}
       {target ? <>
         {snapshot?.available && snapshot.text ? <>
           <div className="text-zinc-500 dark:text-zinc-400">{t("agents.tail")}{snapshot.truncated && t("agents.truncated")}</div>
           <pre ref={log} className="selectable-text font-mono text-[11px] max-h-44 overflow-auto whitespace-pre-wrap break-all">{snapshot.text}</pre>
-        </> : <p>{snapshot === null ? "无法核实当前状态，已暂停读取" : snapshot ? t("agents.empty") : t("agents.waiting")}</p>}
+        </> : <p>{snapshot === null ? t("agents.paused") : snapshot ? t("agents.empty") : t("agents.waiting")}</p>}
         <div className="flex gap-1.5 items-center">
           <input type="text" aria-label={t("agents.input", { number })} value={edit.text}
             className="min-w-0 flex-1 rounded-md bg-white dark:bg-zinc-800 px-2 py-1.5 border border-black/10 dark:border-white/10"
@@ -121,12 +121,12 @@ function Detail({ child, scope, number }: { child: SubagentItem; scope?: ChildSc
           <button type="button" disabled={!canSteer || !edit.text.trim()} className="rounded-md bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 px-2 py-1 disabled:opacity-40" onClick={() => void act(true)}>{t("agents.steer")}</button>
           <button type="button" disabled={!canSend} className="rounded-md hover:bg-rose-500/10 text-rose-700 dark:text-rose-300 px-2 py-1 disabled:opacity-40" onClick={() => void act(false)}>{t("agents.stop")}</button>
         </div>
-      </> : active(child) && !edit.stopped && <p>{!child.subagentId ? "缺少子代理 ID，仅供查看" : "当前无法确认运行状态，仅供查看"}</p>}
-      {edit.note && !(child.missedSteer && edit.note === notes.queued) && <p role="status">{edit.note}</p>}
-      {child.missedSteer && <p className="text-amber-700 dark:text-amber-300">网关报告有插话未送达</p>}
-      {!target && edit.text && <p className="selectable-text break-all">保留的文字 · {edit.text}</p>}
+      </> : active(child) && !edit.stopped && <p>{!child.subagentId ? t("agents.noId") : t("agents.unverified")}</p>}
+      {edit.note && !(child.missedSteer && edit.note === notes.queued) && <p role="status">{t(edit.note)}</p>}
+      {child.missedSteer && <p className="text-amber-700 dark:text-amber-300">{t("agents.missedNotice")}</p>}
+      {!target && edit.text && <p className="selectable-text break-all">{t("agents.kept", { text: edit.text })}</p>}
       {edit.saved && <details>
-        <summary className="cursor-pointer">已排队的文字（{edit.saved.length}）</summary>
+        <summary className="cursor-pointer">{t("agents.saved", { count: edit.saved.length })}</summary>
         {edit.saved.map((text, i) => <p key={i} className="selectable-text break-all">{text}</p>)}
       </details>}
     </div>
@@ -147,8 +147,8 @@ export function SubagentTree({ rows, scope, streaming }: { rows: SubagentItem[];
           className="w-full min-w-0 flex items-center gap-1.5 py-1 text-left text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white">
           <Icon className={`w-3.5 h-3.5 shrink-0 ${running ? "animate-spin text-amber-500" : child.status === "completed" ? "text-emerald-500" : "text-zinc-400"}`} />
           <span className="shrink-0 font-medium">{t("agents.number", { number: i + 1 })}</span>
-          <span className="truncate flex-1">{child.title || "未提供目标"}</span>
-          {child.missedSteer && <span className="text-amber-600">插话未送达</span>}
+          <span className="truncate flex-1">{child.title || t("agents.noGoal")}</span>
+          {child.missedSteer && <span className="text-amber-600">{t("agents.missed")}</span>}
           <span className="shrink-0 text-zinc-500 dark:text-zinc-400">{status}</span>
           {running && child.activeTool && <code className="truncate max-w-[22%] rounded bg-zinc-500/10 px-1 text-[11px]">{child.activeTool}</code>}
           {child.durationMs != null && <span className="tabular-nums text-zinc-400">{(child.durationMs/1000).toFixed(1)}s</span>}

@@ -170,11 +170,11 @@ export const Composer: React.FC<ComposerProps> = ({
     const timer = setTimeout(() => {
       invoke<WorkspacePathCandidate[]>("complete_workspace_path", JSON.parse(lookup)).then(
         paths => { if (!stale) setCompletion({ key: lookup, paths }); },
-        () => { if (!stale) setCompletion({ key: lookup, paths: [], error: workspace?.sshTarget ? "远端补全不可用，请核对会话目录和 SSH 权限" : "当前会话无法补全工作区路径" }); }
+        () => { if (!stale) setCompletion({ key: lookup, paths: [], error: workspace?.sshTarget ? t("composer.remotePaths") : t("composer.localPaths") }); }
       );
     }, 80);
     return () => { stale = true; clearTimeout(timer); };
-  }, [lookup, draftKey]);
+  }, [lookup, draftKey, t]);
   const matchedMentions = useMemo(() => {
     if (query == null) return [];
     const primary = matchMentions(bots, activeBotId, skills, query);
@@ -256,7 +256,7 @@ export const Composer: React.FC<ComposerProps> = ({
         file.type.startsWith("image/") &&
         images >= MAX_IMAGES
       ) {
-        onNotify(`一次最多带 ${MAX_IMAGES} 张图片，多出来的没有带上：${file.name}`);
+        onNotify(t("composer.imageLimit", { limit: MAX_IMAGES, name: file.name }));
         continue;
       }
       const { attachment, skipped } = await fileToAttachment(file);
@@ -361,12 +361,12 @@ export const Composer: React.FC<ComposerProps> = ({
         break;
       case "effort": {
         const parsed = parseEffortAlias(command.rawLevel);
-        if (!compute.supportsReasoning) onNotify("当前模型不支持调节思考强度");
+        if (!compute.supportsReasoning) onNotify(t("composer.noReasoning"));
         else if (!parsed.valid || (parsed.effort && !compute.availableEfforts.includes(parsed.effort))) {
-          onNotify("当前模型无此档位，可用 " + ["default", ...compute.availableEfforts].join(" / "));
+          onNotify(t("composer.invalidEffort", { levels: ["default", ...compute.availableEfforts].join(" / ") }));
         } else {
           onChangeEffort(parsed.effort);
-          onNotify("思考强度 · " + formatEffortLabel(parsed.effort));
+          onNotify(t("palette.effortItem", { level: formatEffortLabel(parsed.effort, t) }));
         }
         break;
       }
@@ -397,7 +397,7 @@ export const Composer: React.FC<ComposerProps> = ({
     const command = trimmed ? parseSlashCommand(trimmed) : null;
     if (readOnly || (sendBlocked && command?.kind !== "theme" && command?.kind !== "settings")) return;
     if (/^\/compact\s/i.test(trimmed)) {
-      onNotify("请单独输入 /compact，未发送消息");
+      onNotify(t("composer.compactOnly"));
       return;
     }
     if (trimmed.toLowerCase() === "/compact") {
@@ -423,12 +423,12 @@ export const Composer: React.FC<ComposerProps> = ({
       return;
     }
     if (isStreaming) {
-      if (attachments.length) { onNotify("插话仅支持文字，附件已留在草稿中"); return; }
+      if (attachments.length) { onNotify(t("composer.textOnly")); return; }
       if (canSteer) {
         void onSteer(input);
         setMention(null);
       } else {
-        onNotify("当前节点不支持运行中插话，等这一轮结束后再发送");
+        onNotify(t("composer.noSteer"));
       }
       return;
     }

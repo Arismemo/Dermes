@@ -22,6 +22,7 @@ ROOT = TESTS.parent
 LIMIT_SECONDS = 90
 
 SUITES = [
+    "test_i18n_coverage.py",
     "run_all_selftest.py",
     "test_docs.py",
     "test_render_homebrew_cask.py",

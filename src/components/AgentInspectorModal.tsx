@@ -10,8 +10,8 @@ import { SkillsTab } from "./inspector/SkillsTab";
 import { MemoryTab } from "./inspector/MemoryTab";
 import { RoutinesTab } from "./inspector/RoutinesTab";
 
-const labels = { identity: "人设与算力", skills: "技能库", memory: "长期记忆", routines: "例行任务" };
-type Tab = keyof typeof labels;
+const tabs = ["identity", "skills", "memory", "routines"] as const;
+type Tab = typeof tabs[number];
 export type InspectorEntry = { tab: Tab; entry?: SkillEntry; creating?: boolean };
 interface Props {
   initial: InspectorEntry;
@@ -113,11 +113,11 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
           <button className={chip} title={t("inspector.close")} onClick={exit}><X size={16}/></button>
         </div>
         <div className="flex gap-4 px-4 border-b border-zinc-500/15" role="tablist">
-          {(Object.keys(labels) as Tab[]).map(key => {
+          {tabs.map(key => {
             const count = key === "skills" ? skillCount : key === "routines" ? routineCount : undefined;
             const disabled = key === "routines" && !jobsAvailable;
             return <button role="tab" key={key} aria-selected={tab === key} disabled={disabled || creating && key !== "identity"}
-              title={disabled ? "当前节点未提供例行任务接口" : undefined}
+              title={disabled ? t("inspector.noRoutines") : undefined}
               className="px-1 py-3 border-b-2 border-transparent text-zinc-500 aria-selected:border-current aria-selected:text-zinc-950 dark:aria-selected:text-white disabled:opacity-40"
               onClick={() => key !== tab && request(() => setTab(key))}>
               {t(`inspector.${key}`)}{count != null && !creating && <span className="ml-1 text-[11px]">({count})</span>}
@@ -131,22 +131,22 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
               onNotify={onNotify} onCancelCreate={() => setCreating(false)} onOpenSkills={() => setTab("skills")}
               onOpenMain={() => onOpenMain(id)} onCreated={b => { onCreated(b); select(b.id); }}
               onDeleted={deleted => { onDeleted(deleted); select("default"); }}/>
-              : <p className="p-5 text-zinc-500">未取得该身份的档案。</p>)}
+              : <p className="p-5 text-zinc-500">{t("inspector.noProfile")}</p>)}
             {tab === "skills" && <SkillsTab scope={skillScope} current={current} entry={current ? initial.entry ?? {} : {}}
               onCount={setSkillCount} onInsert={onInsert} onChanged={onChanged} onNotify={onNotify}/>}
             {tab === "memory" && <MemoryTab profileId={profile.id} baseUrl={profile.baseUrl} botId={id} isLocal={local}/>}
             {tab === "routines" && (jobsAvailable ?
               <RoutinesTab local={local} canEdit={jobsAvailable} profileId={profile.id} botId={id} bots={bots} native={scope.transport === "gateway"} onCount={setRoutineCount}/> :
-              <p className="p-5 text-zinc-500">当前节点未提供例行任务接口。</p>)}
+              <p className="p-5 text-zinc-500">{t("inspector.routinesUnavailable")}</p>)}
           </div>
         </InspectorContext.Provider>
       </div>
       {pending && <div className="absolute inset-0 bg-black/20 grid place-items-center">
-        <div role="alertdialog" aria-label="放弃未保存的修改" className="rounded-xl bg-white dark:bg-zinc-800 shadow-lg p-5">
-          <p className="mb-4 text-sm">还有未保存的修改，要放弃吗？</p>
+        <div role="alertdialog" aria-label={t("inspector.discardTitle")} className="rounded-xl bg-white dark:bg-zinc-800 shadow-lg p-5">
+          <p className="mb-4 text-sm">{t("inspector.discardPrompt")}</p>
           <div className="flex justify-end gap-2">
-            <button className={chip + " text-rose-500"} onClick={() => { setPending(undefined); pending(); }}>放弃修改</button>
-            <button className={chip + " bg-zinc-500/15"} ref={cancel} onClick={() => setPending(undefined)}>继续编辑</button>
+            <button className={chip + " text-rose-500"} onClick={() => { setPending(undefined); pending(); }}>{t("inspector.discard")}</button>
+            <button className={chip + " bg-zinc-500/15"} ref={cancel} onClick={() => setPending(undefined)}>{t("inspector.keepEditing")}</button>
           </div>
         </div>
       </div>}

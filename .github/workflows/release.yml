@@ -104,6 +104,9 @@ jobs:
           entitlements="$RUNNER_TEMP/dermes-entitlements.plist"
           codesign -d --entitlements - --xml "$app" > "$entitlements"
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.automation.apple-events' "$entitlements")" = true
+          schemes=$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes xml1 -o - "$app/Contents/Info.plist")
+          grep -Fq '<string>dermes</string>' <<< "$schemes"
+          grep -Fq '<string>hermes</string>' <<< "$schemes"
           test "$(lipo -archs "$app/Contents/MacOS/dermes")" = "$lipo_arch"
           hdiutil verify "$dmg"
 

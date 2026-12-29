@@ -1,3 +1,4 @@
+import { ZH_CN, type Translator } from "./i18n.ts";
 import type { ChatMessage, ChatThread } from "../types.ts";
 import { sessionKeyOf } from "./threads.ts";
 
@@ -44,13 +45,17 @@ export function classifyApiFailure(status?: number | null, code?: string | null,
   return "other";
 }
 
-export const failureNotice: Partial<Record<ApiFailureKind, string>> = {
-  unknown_execution_409: "上次网关重启导致该轮执行结果未知。请在原入口核实并处理未决状态，勿重复发送。",
-  admission_queued_503: "服务端已受理并排队，请在原入口查看进度，勿重复发送。",
-  admission_conflict_409: "请求幂等键冲突，请先核实原请求的执行状态。",
-  session_busy_409: "会话在另一端忙碌或队列已暂停，请在原入口查看状态。",
-  steer_too_late_409: "当前任务已不接受插话，文字已退回原草稿。",
-};
+export function failureNotices(t: Translator): Partial<Record<ApiFailureKind, string>> {
+  return {
+    unknown_execution_409: t("chat.unknown_execution_409"),
+    admission_queued_503: t("chat.admission_queued_503"),
+    admission_conflict_409: t("chat.admission_conflict_409"),
+    session_busy_409: t("chat.session_busy_409"),
+    steer_too_late_409: t("chat.steer_too_late_409"),
+  };
+}
+
+export const failureNotice = failureNotices(key => ZH_CN[key]);
 
 export function requestId() {
   return `req_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;

@@ -1,3 +1,4 @@
+import type { Translator } from "../lib/i18n";
 import { buildSiblingBaseThread, editableTurn, sameThread } from "../lib/turnVariants";
 import { feedbackForTurn } from "../lib/structuredFeedback";
 import { pastedSnippets } from "../lib/pastedSnippets";
@@ -12,8 +13,8 @@ import { isRoundtableThread } from "../lib/bots";
 import { extractWorkspaceRefTokens, type ExpandedRefsBlock, type WorkspaceScope } from "../lib/contextRefs";
 import { consumeDraft, returnDraft, type ComposerDraft } from "../lib/drafts";
 import { accessDenied } from "../lib/sessionDirectory";
-import { scopeKey } from "../lib/sessionHistory";
-import { historyTurnsOf, needsHistorySeed, sessionKeyOf } from "../lib/threads";
+import { UNTITLED_SESSION, scopeKey } from "../lib/sessionHistory";
+import { CONTINUE_PROMPT, historyTurnsOf, needsHistorySeed, sessionKeyOf } from "../lib/threads";
 import { forgetLegacyEffort } from "../lib/useEffort";
 import {
   botForSpace, draftSlotKeyOf, reduceWorkspaceNav, resolveActualTargetBotId, spaceForBot,
@@ -48,12 +49,13 @@ interface Args {
   viewKey: string;
   latestScope: RefObject<string>;
   ignoredProjects: RefObject<Set<string>>;
+  t: Translator;
   showToast: (text: string, path?: string) => void;
 }
 
 /** 从输入框到一轮回答：校验、绑定或新建会话、展开引用，再交给流式控制器或圆桌 */
 export function useSendMessage({
-  onFirstTurn,
+  t, onFirstTurn,
   stream, storage, session, controller, sessionCompute, runRoundtableTurn, nav, navRef, navigate, draft, draftKey,
   skills, workspace, sshTarget, missingSpace, contextOpen, viewKey, latestScope, ignoredProjects, showToast,
 }: Args) {
@@ -81,7 +83,7 @@ export function useSendMessage({
   ) => {
     // 发送前的准备（给永久 Bot Chat 绑会话）期间也算在生成：连按回车不会发出两条
     if (activeRequestIdRef.current || sendPendingRef.current || restoring.current) {
-      showToast("上一条消息正在处理，草稿已保留");
+      showToast(t("send.pending"));
       return;
     }
     const pending = Symbol();
@@ -97,7 +99,7 @@ export function useSendMessage({
       if (missingSpace || draftSlotKeyOf(navRef.current) !== draftKey || reading || readError ||
           currentThread?.readOnly || blockedByRecovery || draft.hold || checkingCompute || (activeThreadId && !currentThread)) return;
       if (!connection?.ok) {
-        showToast(connection?.error || "节点尚未连接，草稿已保留");
+        showToast(connection?.error || t("send.disconnected"));
         return;
       }
       if (rewrite && (currentThread !== rewrite.source || !editableTurn(rewrite.source, rewrite.index) ||
@@ -136,7 +138,7 @@ export function useSendMessage({
 
       if (text === "/compact") {
         if (!native || !existing?.remoteSessionId || existing.participantBotIds) {
-          showToast("当前会话无法使用原生压缩，未发送消息");
+          showToast(t("send.noCompact"));
           return;
         }
         try {
@@ -164,7 +166,7 @@ export function useSendMessage({
           now,
         }, () => consume(draftKey), restore);
         if (images.length > 0) {
-          showToast("圆桌讨论不带图片：图片留在对话里，文字才会带给各位专家");
+          showToast(t("send.noImages"));
         }
         return;
       }
@@ -191,7 +193,7 @@ export function useSendMessage({
         }
       } catch (err) {
         recordDenial(activeProfileId, botId, err);
-        showToast((existing ? "主对话绑定失败：" : "新建会话失败：") + errorText(err));
+        showToast(t(existing ? "send.bindFailed" : "send.createFailed", { error: errorText(err) }));
         return;
       }
       if (accessDenied(directoryRef.current[destination])) {
@@ -199,7 +201,7 @@ export function useSendMessage({
         return;
       }
       if (selection.current !== origin) {
-        showToast("会话已切换，消息未发送，草稿已保留");
+        showToast(t("send.changed"));
         return;
       }
 
@@ -214,7 +216,7 @@ export function useSendMessage({
       if (fromDraft && (refs.includeGitDiff || refs.filePaths.length)) {
         if (!workspace) {
           if (refs.includeGitDiff || refs.filePaths.some(p => /[./]/.test(p))) {
-            showToast(botsWorkspace?.isLocalGateway || sshTarget ? "请先用 /cwd 绑定工作目录，引用仅按文字发送" : "远端节点不支持安全引用本机文件，引用仅按文字发送");
+            showToast(botsWorkspace?.isLocalGateway || sshTarget ? t("send.needDirectory") : t("send.remoteFiles"));
           }
         } else {
           try {
@@ -230,7 +232,7 @@ export function useSendMessage({
             if (selection.current !== origin || current.key !== workspaceKey ||
                 (current.sessionId && current.sessionId !== remoteSessionId) ||
                 accessDenied(directoryRef.current[destination])) {
-              showToast("会话或工作区已切换，未发送引用，草稿已保留");
+              showToast(t("send.workspaceChanged"));
               return;
             }
             if (block?.skippedNotices.length) showToast(block.skippedNotices[0]);
@@ -269,11 +271,11 @@ export function useSendMessage({
       const base: ChatThread = existing ?? {
         id: targetThreadId, profileId: activeProfileId, sessionKey, workingDir, modelOverride,
         botId,
-        title: "新会话", lastResponseId: null, messages: [], updatedAt: now,
+        title: UNTITLED_SESSION, lastResponseId: null, messages: [], updatedAt: now,
       };
       const updated: ChatThread = {
         ...base, remoteSessionId, workingDir, modelOverride,
-        title: base.title === "新会话" ? text.slice(0, 32) : base.title,
+        title: base.title === UNTITLED_SESSION ? text.slice(0, 32) : base.title,
         messages: [...base.messages, userMessage, assistantMessage], updatedAt: now,
       };
       const appendTurn = () => setThreads(prev => {
@@ -363,7 +365,7 @@ export function useSendMessage({
             }
       )
     );
-    void handleSend("继续完成上一步数没有做完的部分，从中断的地方接着做");
+    void handleSend(CONTINUE_PROMPT);
   };
 
   return { handleSend, handleContinueIncomplete };

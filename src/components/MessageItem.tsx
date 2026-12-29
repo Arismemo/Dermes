@@ -64,7 +64,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     if (message.role === "user") {
       return (
         <div className="group flex flex-col items-end py-2.5 gap-1.5">
-          {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">追加指令</span>}
+          {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">{t("message.steerTag")}</span>}
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
               {message.images.map((src, idx) => (
@@ -122,10 +122,10 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     const renderNote = (note: Addition) => {
       const live = message.status === "streaming";
       const state = {
-        pending: live ? "正在追加…" : "追加指令未确认送达",
-        accepted: live ? "追加指令已接收" : "",
-        failed: "追加指令未确认送达",
-        undelivered: "本轮未处理此插话",
+        pending: live ? t("message.steerPendingLive") : t("message.steerUnconfirmed"),
+        accepted: live ? t("message.steerAcceptedLive") : "",
+        failed: t("message.steerUnconfirmed"),
+        undelivered: t("message.steerUndelivered"),
       }[note.status];
       return (
         <div key={note.id} data-addition={note.id} className="my-2 ml-auto max-w-[85%] w-fit rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3 py-2 selectable-text">
@@ -195,9 +195,9 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         {message.status === "streaming" && Boolean(message.activities?.length) && (
           <p role="status" className="my-1 truncate text-xs text-teal-700 dark:text-teal-300">
             {message.activities?.map(a => {
-              const subject = { memory: "记忆", skill_manage: "技能", compact: "上下文" }[a.name];
+              const subject = a.name === "skill_manage" ? "skill" : a.name;
               return <span key={a.name} className={a.failed ? "mr-3 text-amber-700 dark:text-amber-300" : "mr-3"}>
-                {a.failed ? subject + "处理失败" : a.name === "compact" ? "正在压缩上下文…" : "正在处理" + subject + "…"}
+                {t(`activity.${subject}${a.failed ? "Failed" : ""}`)}
               </span>;
             })}
           </p>
@@ -208,11 +208,11 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </p>
         )}
         {summary.length > 0 && <section className="my-3 border-t border-black/10 dark:border-white/10 pt-2">
-          <p className="text-xs text-right text-zinc-500">本轮插话摘要</p>
+          <p className="text-xs text-right text-zinc-500">{t("message.steerSummary")}</p>
           {summary.map(renderNote)}
         </section>}
 
-        {message.status === "cancelled" && <p className="text-xs text-zinc-600 dark:text-zinc-300">本轮已中断</p>}
+        {message.status === "cancelled" && <p className="text-xs text-zinc-600 dark:text-zinc-300">{t("message.cancelled")}</p>}
         {message.status === "incomplete" && onContinueIncomplete && (
           <div className="mt-2.5">
             <button
@@ -221,7 +221,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/15 transition-colors"
             >
               <FastForward className="w-3.5 h-3.5" />
-              <span>已达单轮最大步数上限 · 点击继续执行</span>
+              <span>{t("message.incompleteContinue")}</span>
             </button>
           </div>
         )}
@@ -261,7 +261,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               <button
                 type="button"
                 onClick={() => onForkFromHere(message.id)}
-                title="从此处派生新对话分支 (/branch)"
+                title={t("message.forkHint")}
                 className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
               >
                 <GitBranch className="w-3 h-3" />
@@ -269,12 +269,12 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
               </button>
             )}
             {message.content && message.status === "done" && onLearnFromMessage && (
-              <button type="button" onClick={onLearnFromMessage} title="填入 /learn 草稿"
+              <button type="button" onClick={onLearnFromMessage} title={t("message.learnHint")}
                 className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200">
                 <Sparkles size={12}/>{t("message.learn")}
               </button>
             )}
-            {rollback && <button type="button" onClick={onRollback} title="查看工作区检查点，不限定为本轮"
+            {rollback && <button type="button" onClick={onRollback} title={t("message.rollbackHint")}
               className="text-[11px] text-zinc-500 hover:text-zinc-700 dark:hover:text-zinc-200">
               {t("message.rollback")}
             </button>}

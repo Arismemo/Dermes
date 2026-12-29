@@ -1,3 +1,4 @@
+import { useI18n } from "../lib/i18n";
 import React from "react";
 import { Sparkles, Folder, GitBranch, FileCode } from "lucide-react";
 import { MentionCandidate } from "../types";
@@ -16,6 +17,7 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
   selectedIndex,
   onSelect,
 }) => {
+  const { t } = useI18n();
   const selected = React.useRef<HTMLButtonElement>(null);
   React.useLayoutEffect(() => {
     selected.current?.scrollIntoView({ block: "nearest" });
@@ -39,7 +41,7 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
           <React.Fragment key={`${item.kind}:${item.name}`}>
             {showBotHeader && (
               <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-zinc-400">
-                专家分身 (Bots)
+                {t("popover.bots")}
               </div>
             )}
             {showSkillHeader && (
@@ -51,11 +53,11 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
                 }`}
               >
                 {/* 没有分身候选时和以前一模一样，不多出一个分组标题 */}
-                {hasBots ? "技能 (Skills)" : "Hermes Skills"}
+                {hasBots ? t("popover.skills") : "Hermes Skills"}
               </div>
             )}
             {(item.kind === "file" || item.kind === "diff") && prev?.kind !== "file" && prev?.kind !== "diff" && (
-              <div className="px-2.5 py-1 text-[10px] text-zinc-400">工作区上下文</div>
+              <div className="px-2.5 py-1 text-[10px] text-zinc-400">{t("popover.workspace")}</div>
             )}
             <button
               ref={active ? selected : undefined}
@@ -116,7 +118,7 @@ export const SkillPopover: React.FC<SkillPopoverProps> = ({
         onMouseDown={e => {e.preventDefault(); onOpenSkills();}}
         onClick={e => {if (!e.detail) onOpenSkills();}}
         className="sticky bottom-0 w-full bg-white dark:bg-zinc-900 border-t border-zinc-500/15 py-1.5 px-2.5 text-left text-[11px] text-zinc-500 hover:underline">
-        ⚙ 管理与安装技能 (/skills)
+        {t("popover.manage")}
       </button>}
     </div>
   );

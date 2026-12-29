@@ -159,7 +159,7 @@ export const App: React.FC = () => {
     setSystemLocale(boot.systemLocale);
   }, []);
   const session = useSessionDirectories({
-    nav, navRef, navigate, snapshot, stream, storage, inspectorRef, showToast, clearToast, setRollbackOpen,
+    t: i18n.t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef, showToast, clearToast, setRollbackOpen,
     onBootstrap: applyBootstrap, onProfileReset: () => setSkillRevision(v => v + 1),
   });
   const {
@@ -252,22 +252,22 @@ export const App: React.FC = () => {
   const activeWorkingDir = draft.workingDir;
   const activeProfile = profiles.find(p => p.id === activeProfileId);
   const sessionCompute = useSessionCompute({
-    stream, storage, session, navRef, draft, draftKey, updateDraft, activeProfile, activeBot, showToast,
+    t: i18n.t, stream, storage, session, navRef, draft, draftKey, updateDraft, activeProfile, activeBot, showToast,
   });
   const { compute, computeScope, checkingCompute, applyCompute, changeEffort } = sessionCompute;
   const inbox = useInbox(session, stream, showChat, notices.notify);
   const controller = useStreamController({
-    stream, storage, session, navRef, draftKey, updateDraft, showToast,
+    t: i18n.t, stream, storage, session, navRef, draftKey, updateDraft, showToast,
     onSkillsChanged: () => setSkillRevision(v => v + 1), notify: inbox.onEvent,
   });
   const { activeRequestId, activeRequestIdRef, streamingThreadIdRef, pendingApprovalRef, handleDecideApproval } = controller;
   const roundtable = useRoundtableRunner({
-    stream, storage, session, controller, navRef, navigate, draft, activeProfile,
+    t: i18n.t, stream, storage, session, controller, navRef, navigate, draft, activeProfile,
     activeModelOverride: sessionCompute.activeModelOverride, showToast, notify: inbox.onEvent,
   });
   const { roundtableOpen, setRoundtableOpen, openRoundtable } = roundtable;
   const { auditKey, audit, target, canRollback, openRollback, restoreCheckpoint } = useCheckpointRollback({
-    stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
+    t: i18n.t, stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
   });
 
   const dialogOpen = shortcutsOpen || settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || roundtableOpen || !!confirmCopy;
@@ -332,7 +332,7 @@ export const App: React.FC = () => {
   };
 
   const { handleSend, handleContinueIncomplete } = useSendMessage({
-    stream, storage, session, controller, sessionCompute, runRoundtableTurn: roundtable.runRoundtableTurn,
+    t: i18n.t, stream, storage, session, controller, sessionCompute, runRoundtableTurn: roundtable.runRoundtableTurn,
     nav, navRef, navigate, draft, draftKey, skills, workspace, sshTarget, missingSpace, contextOpen,
     viewKey, latestScope, ignoredProjects, showToast,
     onFirstTurn: () => {
@@ -343,8 +343,8 @@ export const App: React.FC = () => {
   });
   const {
     canCopy, askToCopy, continueHere, handleArchiveThread, handleDeleteThread, handleForkFromHere, handleForkCurrentThread, exportChat,
-  } = useThreadActions({ locale,
-    stream, storage, session, sessionCompute, nav, navRef, navigate, draft, draftKey, roundtables, activeProfile,
+  } = useThreadActions({
+    t: i18n.t, locale, stream, storage, session, sessionCompute, nav, navRef, navigate, draft, draftKey, roundtables, activeProfile,
     missingSpace, confirmCopy, setConfirmCopy, viewKey, latestScope, showToast,
   });
 

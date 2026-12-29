@@ -1,3 +1,4 @@
+import type { Translator } from "../lib/i18n";
 import { sameThread, sameGroup } from "../lib/turnVariants";
 import { ARCHIVE_KEY, archiveKey, bookmark, type ThreadArchive } from "../lib/threadArchive";
 import { threadLabels } from "../lib/threadLabels";
@@ -40,12 +41,13 @@ interface Args {
   setConfirmCopy: (copy: ReadonlyCopy | null) => void;
   viewKey: string;
   latestScope: RefObject<string>;
+  t: Translator;
   showToast: (text: string, path?: string) => void;
 }
 
 /** 对整段对话的操作：派生分支、只读会话迁移、从列表移除、导出 */
 export function useThreadActions({
-  locale, stream, storage, session, sessionCompute, nav, navRef, navigate, draft, draftKey, roundtables, activeProfile,
+  t, locale, stream, storage, session, sessionCompute, nav, navRef, navigate, draft, draftKey, roundtables, activeProfile,
   missingSpace, confirmCopy, setConfirmCopy, viewKey, latestScope, showToast,
 }: Args) {
   const { streamingThreadIdRef } = stream;
@@ -73,7 +75,7 @@ export function useThreadActions({
       ...prev, [target]: continuationDraft(prev[draftKey] ?? draft, refusedQuestion(currentThread)),
     }));
     setThreads(prev => [{ ...thread, workingDir: activeWorkingDir, modelOverride: activeModelOverride }, ...prev]);
-    showToast("已创建本地会话。确认内容后再发送");
+    showToast(t("thread.created"));
   };
 
   const { threadArchive, setThreadArchive, restoredRows, threads } = storage;
@@ -164,7 +166,7 @@ export function useThreadActions({
     if (thread?.readOnly) { if (canCopy) askToCopy(thread); return; }
     if (!thread || !thread.messages.some((m) => m.id === messageId)) return;
     if (thread.id === streamingThreadIdRef.current) {
-      showToast("等这一轮回答结束后再派生分支");
+      showToast(t("thread.wait"));
       return;
     }
     const origin = selection.current;
@@ -199,21 +201,21 @@ export function useThreadActions({
           forked = bindServerFork(forked, forkedSessionId);
         }
       } catch (err) {
-        showToast(`服务端派生没有成功，改为在本地复制：${errorText(err)}`);
+        showToast(t("thread.localFork", { error: errorText(err) }));
       }
     }
     setThreads((prev) => [forked, ...prev]);
     if (origin !== selection.current || navRef.current.activeThreadId !== thread.id) return;
     refreshSessions();
     navigate({ type: "SELECT_THREAD", thread: forked });
-    showToast("已派生出新的对话分支");
+    showToast(t("thread.forked"));
   };
 
   const handleForkCurrentThread = () => {
     const thread = currentThread;
     const last = thread?.messages[thread.messages.length - 1];
     if (!thread || !last) {
-      showToast("当前对话还没有可以派生的回答");
+      showToast(t("thread.noAnswer"));
       return;
     }
     void handleForkFromHere(last.id);
@@ -223,7 +225,7 @@ export function useThreadActions({
     if (exporting.current) return;
     if (!currentThread || !currentMessages.length || denied || missingSpace || reading || readError ||
         currentThread.profileId !== activeProfileId || (!round && (currentThread.botId ?? "default") !== activeBotId)) {
-      showToast("暂无可导出的会话内容");
+      showToast(t("thread.noExport"));
       return;
     }
     exporting.current = true;

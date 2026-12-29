@@ -144,7 +144,8 @@ function SettingsButton({ onClick, label }: { onClick?: () => void; label: boole
   </button>;
 }
 
-const category = (thread: ChatThread) => /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "") ? "自动任务" : "普通";
+type ThreadGroup = "all" | "auto" | "archived";
+const isAutomatic = (thread: ChatThread) => /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "");
 
 function sourceLabel(source?: string | null) {
   if (!source || /^(api_server|api)$/i.test(source)) return "";
@@ -156,15 +157,16 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
   onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete, archive, onArchive }: Props) {
   const { t, locale } = useI18n();
   const labels = threadLabels[locale];
-  const [group, setGroup] = useState("全部");
+  const [group, setGroup] = useState<ThreadGroup>("all");
   const [target, setTarget] = useState<ActionTarget | null>(null);
   const archived = (thread: ChatThread) => !!thread.archived || !!archive?.has(archiveKey(thread));
   const regular = rows.filter(thread => !archived(thread));
   const saved = rows.filter(archived);
-  const groups = ["全部", ...(regular.some(t => category(t) === "自动任务") ? ["自动任务"] : []),
-    ...(saved.length ? ["归档"] : [])];
-  const selected = groups.includes(group) ? group : "全部";
-  const visible = selected === "归档" ? saved : selected === "全部" ? regular : regular.filter(t => category(t) === selected);
+  const groups: ThreadGroup[] = ["all"];
+  if (regular.some(isAutomatic)) groups.push("auto");
+  if (saved.length) groups.push("archived");
+  const selected = groups.includes(group) ? group : "all";
+  const visible = selected === "archived" ? saved : selected === "all" ? regular : regular.filter(isAutomatic);
   const activeTarget = target && visible.find(t => archiveKey(t) === target.key);
   useEffect(() => {
     if (target && !activeTarget) setTarget(null);
@@ -172,7 +174,7 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
   }, [target, activeTarget, group, selected]);
   const toggleArchive = (thread: ChatThread) => {
     if (!onArchive(thread)) return;
-    if (selected === "归档" && saved.length === 1) setGroup("全部");
+    if (selected === "archived" && saved.length === 1) setGroup("all");
   };
   const denied = accessDenied(entry);
   const round = nav.activeSpaceId === "roundtables";
@@ -228,7 +230,7 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
     {main && <div className="pb-1 mb-1 border-b border-black/[.05] dark:border-white/10">{row(main, true)}</div>}
     {groups.length > 1 && <div className="flex flex-wrap gap-1 py-1 text-xs">{groups.map(g =>
       <button key={g} aria-pressed={selected === g} className="p-1.5 rounded-md aria-pressed:bg-black/10 dark:aria-pressed:bg-white/15"
-        onClick={() => setGroup(g)}>{g === "归档" ? labels.archived : t(g === "全部" ? "sidebar.filter.all" : "sidebar.filter.auto")}</button>)}</div>}
+        onClick={() => setGroup(g)}>{g === "archived" ? labels.archived : t(g === "all" ? "sidebar.filter.all" : "sidebar.filter.auto")}</button>)}</div>}
     <ThreadScroll>
       {denied && <div className="rounded-lg bg-amber-500/10">
         <SessionFooter entry={entry} onLoad={onLoad}/>

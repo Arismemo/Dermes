@@ -32,13 +32,13 @@ export function MemoryTab({ profileId, baseUrl, botId, isLocal }: Props) {
     invoke<MemoryState>("fetch_agent_memory", { profileId, baseUrl, botId, kind, isLocal })
       .then(state => {
         if (!current) return;
-        if (state.botId !== botId) throw new Error("分身已变化，请重新打开档案台");
+        if (state.botId !== botId) throw new Error(t("memory.changed"));
         if (!state.canEdit) {
-          setUnavailable(state.unavailable || "该节点暂不提供完整记忆快照。");
+          setUnavailable(state.unavailable || t("memory.unavailable"));
           return;
         }
         const f = state.file;
-        if (!isLocal || !f?.revision || typeof f.content !== "string") throw new Error("未取得有效的本机记忆快照");
+        if (!isLocal || !f?.revision || typeof f.content !== "string") throw new Error(t("memory.invalid"));
         setEditors(prev => ({ ...prev, [kind]: { ...f, text: f.content } }));
       })
       .catch(err => { if (current) setError(String(err)); });
@@ -96,7 +96,7 @@ export function MemoryTab({ profileId, baseUrl, botId, isLocal }: Props) {
           setEditors({ ...editors, [kind]: { ...editor, text: t(kind === "user" ? "learn.user" : "learn.agent") } });
         }}>{t("learn.template")}</button>}
       <textarea value={text} aria-label={files[kind]} readOnly={saving}
-        placeholder={editor.exists ? "此文件为空" : "文件尚不存在，保存时创建"}
+        placeholder={editor.exists ? t("memory.empty") : t("memory.missing")}
         spellCheck={false} autoComplete="off" autoCorrect="off" autoCapitalize="off"
         className="min-h-24 flex-1 p-3 resize-none rounded-xl border border-black/10 dark:border-white/10 bg-white dark:bg-zinc-950 font-mono leading-relaxed selectable-text"
         onChange={e => {

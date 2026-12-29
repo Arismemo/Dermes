@@ -11,6 +11,7 @@ import remarkGfm from "remark-gfm";
 import { Highlight, themes } from "prism-react-renderer";
 import { Check, Copy, Image as ImageIcon } from "lucide-react";
 import { useI18n } from "../lib/i18n";
+import { classifyCodeFenceLanguage } from "../lib/codeFence";
 import { classifyMarkdownImage, isInlineImage } from "../lib/markdownImages";
 
 interface CodeBlockProps {
@@ -19,7 +20,10 @@ interface CodeBlockProps {
 }
 
 const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  const { displayLabel, highlightLanguage } = classifyCodeFenceLanguage(language);
+  const trimmedCode = code.replace(/\n$/, "");
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(code);
@@ -28,9 +32,9 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
   };
 
   return (
-    <div className="my-3 rounded-xl overflow-hidden border border-black/[0.08] dark:border-white/[0.09] bg-[#1c1c1e]">
+    <div data-code-block data-code-lang={displayLabel} className="my-3 rounded-xl overflow-hidden border border-black/[0.08] dark:border-white/[0.09] bg-[#1c1c1e]">
       <div className="flex items-center justify-between px-3.5 py-1.5 bg-white/[0.04] border-b border-white/[0.06] text-[11px] text-zinc-400 select-none">
-        <span className="font-mono">{language || "text"}</span>
+        <span className="font-mono">{displayLabel}</span>
         <button
           type="button"
           onClick={handleCopy}
@@ -39,36 +43,38 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
           {copied ? (
             <>
               <Check className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="text-emerald-400">已复制</span>
+              <span className="text-emerald-400">{t("message.copied")}</span>
             </>
           ) : (
             <>
               <Copy className="w-3.5 h-3.5" />
-              <span>复制</span>
+              <span>{t("message.copy")}</span>
             </>
           )}
         </button>
       </div>
-      <Highlight
-        theme={themes.vsDark}
-        code={code.replace(/\n$/, "")}
-        language={language || "tsx"}
-      >
-        {({ style, tokens, getLineProps, getTokenProps }) => (
-          <pre
-            style={{ ...style, backgroundColor: "transparent" }}
-            className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0"
-          >
-            {tokens.map((line, i) => (
-              <div key={i} {...getLineProps({ line })}>
-                {line.map((token, key) => (
-                  <span key={key} {...getTokenProps({ token })} />
-                ))}
-              </div>
-            ))}
-          </pre>
-        )}
-      </Highlight>
+      {highlightLanguage === null ? (
+        <pre data-plain-code="true" className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0 text-zinc-200 whitespace-pre">
+          <code>{trimmedCode}</code>
+        </pre>
+      ) : (
+        <Highlight theme={themes.vsDark} code={trimmedCode} language={highlightLanguage}>
+          {({ style, tokens, getLineProps, getTokenProps }) => (
+            <pre
+              style={{ ...style, backgroundColor: "transparent" }}
+              className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0"
+            >
+              {tokens.map((line, i) => (
+                <div key={i} {...getLineProps({ line })}>
+                  {line.map((token, key) => (
+                    <span key={key} {...getTokenProps({ token })} />
+                  ))}
+                </div>
+              ))}
+            </pre>
+          )}
+        </Highlight>
+      )}
     </div>
   );
 };
@@ -205,22 +211,19 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               {children}
             </td>
           ),
-          code: ({ className, children, ...props }) => {
-            const match = /language-(\w+)/.exec(className || "");
-            const raw = String(children ?? "");
-            const isBlock = Boolean(match) || raw.includes("\n");
-            if (isBlock) {
-              return <CodeBlock language={match?.[1] || ""} code={raw} />;
-            }
-            return (
-              <code
-                className="px-1.5 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.1] font-mono chat-code-scale text-zinc-800 dark:text-zinc-200"
-                {...props}
-              >
-                {children}
-              </code>
-            );
+          // Markdown wraps block code in a pre, including empty fences. Keep inline code separate.
+          pre: ({ node, children }) => {
+            const code = node?.children[0];
+            if (code?.type !== "element" || code.tagName !== "code") return <pre>{children}</pre>;
+            const language = /language-([^\s,]+)/.exec(String(code.properties.className ?? ""))?.[1];
+            const raw = code.children.map(child => child.type === "text" ? child.value : "").join("");
+            return <CodeBlock language={language ?? ""} code={raw} />;
           },
+          code: ({ children }) => (
+            <code className="px-1.5 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.1] font-mono chat-code-scale text-zinc-800 dark:text-zinc-200">
+              {children}
+            </code>
+          ),
         }}
       >
         {content}

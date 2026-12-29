@@ -63,7 +63,8 @@ test("English effort labels leave model identifiers and unknown levels intact", 
   assert.equal(formatEffortLabel("high", en), "High");
   assert.equal(formatEffortLabel("provider-level", en), "provider-level");
   assert.equal(formatEffortLabel("high"), "高");
-  assert.equal(translate("ja", "approval.once"), "允许一次");
+  assert.equal(translate("zh-CN", "approval.once"), "允许一次");
+  assert.equal(translate("ja", "approval.once"), "1回のみ許可");
   assert.equal(translate("en", "skills.count", { enabled: 3, total: 5 }), "Enabled 3 / 5");
 });
 
@@ -81,5 +82,14 @@ test("chat notices, continuation details and Finder actions follow the selected 
         assert.notEqual(translate(locale, key), ZH_CN[key], key);
       }
     }
+  }
+});
+
+test("core UI preserves literal names and arguments during interpolation", () => {
+  const name = "$& {arg}";
+  const arg = "$' file.ts";
+  for (const [locale, prefix] of [["zh-CN", "正在执行 "], ["en", "Running "], ["ja", ""]]) {
+    const suffix = locale === "ja" ? " を実行中" : "";
+    assert.equal(translate(locale, "trace.toolRunningArg", { name, arg }), prefix + name + suffix + " · " + arg);
   }
 });

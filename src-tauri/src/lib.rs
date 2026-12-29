@@ -668,8 +668,13 @@ async fn reveal_hermes_home_in_finder(state: State<'_, Arc<AppState>>) -> Result
 }
 
 #[cfg(target_os = "macos")]
-fn native_menu_labels(id: &str) -> Option<[&'static str; 3]> {
-    Some(match id {
+pub(crate) fn localized_menu_label(id: &str, locale: &str) -> Option<String> {
+    let index = match locale {
+        "ja" => 2,
+        "en" => 1,
+        _ => 0,
+    };
+    let labels = match id {
         "dermes-settings" => ["偏好设置…", "Settings…", "環境設定…"],
         "dermes-config" => ["编辑 config.toml…", "Edit config.toml…", "config.toml を編集…"],
         "dermes-compute" => ["算力透镜", "Model & Reasoning", "モデルと推論"],
@@ -681,8 +686,13 @@ fn native_menu_labels(id: &str) -> Option<[&'static str; 3]> {
         "dermes-key-N" => ["新建对话", "New Chat", "新規チャット"],
         "dermes-key-Shift+N" => ["新建默认 Hermes 对话", "New Hermes Chat", "新規 Hermes チャット"],
         "dermes-key-Shift+E" => ["导出当前对话为 Markdown", "Export Markdown", "Markdown で書き出す"],
-        _ => return None,
-    })
+        _ => {
+            let n = id.strip_prefix("dermes-key-")?;
+            return matches!(n.as_bytes(), [b'1'..=b'9'])
+                .then(|| format!("{} {n}", ["身份空间", "Space", "スペース"][index]));
+        }
+    };
+    Some(labels[index].to_owned())
 }
 
 #[tauri::command]
@@ -696,15 +706,12 @@ fn sync_native_preferences(app: tauri::AppHandle, theme: Option<String>, locale:
     }
     #[cfg(target_os = "macos")]
     if let Some(menu) = app.menu() {
-        let index = match locale.as_str() { "ja" => 2, "en" => 1, _ => 0 };
         for parent in menu.items()? {
             let Some(sub) = parent.as_submenu() else { continue };
             for child in sub.items()? {
                 let Some(item) = child.as_menuitem() else { continue };
-                if let Some(labels) = native_menu_labels(item.id().as_ref()) {
-                    item.set_text(labels[index])?;
-                } else if let Some(n) = item.id().as_ref().strip_prefix("dermes-key-") {
-                    item.set_text(format!("{} {n}", ["身份空间", "Space", "スペース"][index]))?;
+                if let Some(label) = localized_menu_label(item.id().as_ref(), &locale) {
+                    item.set_text(label)?;
                 }
             }
         }
@@ -1417,14 +1424,41 @@ fn menu_action(id: &str) -> Option<MenuAction> {
 
 #[cfg(all(test, target_os = "macos"))]
 mod menu_action_tests {
-    use super::{menu_action, native_menu_labels};
+    use super::{localized_menu_label, menu_action};
     use serde_json::{json, to_value};
 
     #[test]
-    fn shortcut_menu_labels_follow_locale_order() {
-        assert_eq!(native_menu_labels("dermes-shortcuts"),
-            Some(["快捷键速查", "Keyboard Shortcuts", "ショートカット一覧"]));
-        assert_eq!(native_menu_labels("dermes-key-1"), None);
+    fn all_custom_menu_items_have_localized_labels() {
+        let ids = [
+            "dermes-settings", "dermes-config", "dermes-compute", "dermes-shortcuts",
+            "dermes-minimize", "dermes-key-B", "dermes-key-I", "dermes-key-F",
+            "dermes-key-N", "dermes-key-Shift+N", "dermes-key-Shift+E",
+            "dermes-key-1", "dermes-key-2", "dermes-key-3", "dermes-key-4", "dermes-key-5",
+            "dermes-key-6", "dermes-key-7", "dermes-key-8", "dermes-key-9",
+        ];
+        assert_eq!(ids.len(), 20);
+        for (locale, shortcuts, space) in [
+            ("zh-CN", "快捷键速查", "身份空间"),
+            ("en", "Keyboard Shortcuts", "Space"),
+            ("ja", "ショートカット一覧", "スペース"),
+        ] {
+            for id in ids {
+                let label = localized_menu_label(id, locale)
+                    .unwrap_or_else(|| panic!("missing {locale} label for {id}"));
+                assert!(!label.trim().is_empty(), "{locale} {id}");
+                if locale == "en" {
+                    assert!(!label.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')),
+                        "{id}: {label}");
+                }
+            }
+            assert_eq!(localized_menu_label("dermes-shortcuts", locale).as_deref(), Some(shortcuts));
+            for n in 1..=9 {
+                assert_eq!(localized_menu_label(&format!("dermes-key-{n}"), locale), Some(format!("{space} {n}")));
+            }
+        }
+        for id in ["dermes-key-0", "dermes-key-10", "dermes-key-X", "dermes-key-", "other"] {
+            assert_eq!(localized_menu_label(id, "en"), None, "{id}");
+        }
     }
 
     #[test]

@@ -618,3 +618,23 @@ test("English approval and subagent controls preserve tool names, payloads and a
   assert.match(trace, /Check routes/);
   assert.match(trace, /Generating…/);
 });
+
+test("Markdown fences distinguish plain output, code and inline text in each locale", () => {
+  const { I18nContext, translate } = require("./i18n.ts");
+  const { MarkdownRenderer } = components("MarkdownRenderer.tsx");
+  const markdown = (locale, content) => render(React.createElement(I18nContext.Provider, {
+    value: { locale, t: (key, vars) => translate(locale, key, vars) },
+  }, React.createElement(MarkdownRenderer, { content })));
+  for (const [locale, label, language] of [["zh-CN", "复制", ""], ["en", "Copy", "LOG"], ["ja", "コピー", "tree"]]) {
+    const html = markdown(locale, "```" + language + "\n  42 in <root>\n    child\n```");
+    assert.ok(html.includes(">" + label + "<"), html);
+    assert.ok(html.includes('data-code-lang="' + (language.toLowerCase() || "text") + '"'));
+    assert.equal(html.match(/<pre\b/g)?.length, 1);
+    assert.match(html, /<pre data-plain-code="true" class="[^"]*chat-code-scale[^"]*"><code>  42 in &lt;root&gt;\n    child<\/code>/);
+  }
+  assert.match(markdown("en", "```\n```"), /data-plain-code="true"/);
+  const js = markdown("en", "```js\nconst n = 42;\n```");
+  assert.match(js, /token keyword/);
+  assert.doesNotMatch(js, /data-plain-code/);
+  assert.doesNotMatch(markdown("en", "`inline`"), /<pre|data-code-block/);
+});

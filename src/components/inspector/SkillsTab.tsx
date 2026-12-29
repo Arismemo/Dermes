@@ -1,4 +1,4 @@
-import { useI18n } from "../../lib/i18n";
+import { useI18n, type Translator } from "../../lib/i18n";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
@@ -28,20 +28,21 @@ const action =
   "rounded-lg px-2.5 py-1.5 bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 disabled:opacity-40";
 const subtle = "rounded-lg px-2 py-1.5 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-500/10 disabled:opacity-40";
 const line = "flex items-center gap-2 border-b border-zinc-500/15 px-4 py-2";
-async function fetchWorkspace(scope: SkillScope) {
+async function fetchWorkspace(scope: SkillScope, t: Translator) {
   const result = await invoke<SkillsWorkspaceState>("fetch_skills_workspace", { scope });
-  if (result.botId !== scope.botId) throw Error("技能目录与分身不匹配");
+  if (result.botId !== scope.botId) throw Error(t("skills.mismatch"));
   return result;
 }
 
 // 管理与补全共用同一来源。旧节点、旧工作目录和旧一轮读取都不能回填当前槽。
 export function useSkillCatalog(scope: SkillScope, connected: boolean, revision: number) {
+  const { t } = useI18n();
   const [catalog, setCatalog] = useState<{ key: string; items: ManagedSkillItem[] }>();
   const key = JSON.stringify([scope, revision]);
   useEffect(() => {
     if (!connected) return;
     let live = true;
-    fetchWorkspace(scope)
+    fetchWorkspace(scope, t)
       .then((result) => {
         if (live) setCatalog({ key, items: result.skills });
       })
@@ -89,7 +90,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
   const request = useRef(0);
   const targetInfo = normalizeSkillInstallTarget(target);
   const { t } = useI18n();
-  const writing = !!busy && busy !== "读取";
+  const writing = !!busy && busy !== "loading";
   const back = () => {
     if (edit) setEdit(undefined);
     else setTab(null);
@@ -107,19 +108,19 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
     const id = ++request.current;
     if (!afterWrite) setWarning("");
     setError("");
-    setBusy("读取");
+    setBusy("loading");
     setWorkspace(undefined);
     try {
-      const result = await fetchWorkspace(scope);
+      const result = await fetchWorkspace(scope, t);
       if (id !== request.current) return;
       setWorkspace(result);
       onCount(result.skills.length);
       if (tab === "install" && !result.canCliInstall) {
         setTab(null);
-        setError("当前连接无法安装外部技能，可使用 AI 提炼");
+        setError(t("skills.noInstall"));
       }
     } catch (e) {
-      if (id === request.current) setError((afterWrite ? "操作已成功，目录刷新失败 · " : "") + String(e));
+      if (id === request.current) setError(afterWrite ? t("skills.refreshFailed", { error: String(e) }) : String(e));
     } finally {
       if (id === request.current) setBusy("");
     }
@@ -159,7 +160,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
     const id = ++request.current;
     setWarning("");
     setError("");
-    setBusy("读取");
+    setBusy("loading");
     try {
       const content = await invoke<string>(reveal ? "reveal_skill_in_finder" : "read_skill_markdown", {
         scope,
@@ -182,7 +183,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
         <div className={line}>
           <Sparkles size={16} className="text-zinc-400" />
           <h2 className="text-sm font-medium flex-1 truncate">
-            {edit ? (edit.path ? "编辑技能" : "新建技能") : t("skills.title")}
+            {edit ? (edit.path ? t("skills.edit") : t("skills.create")) : t("skills.title")}
           </h2>
           <span className="text-zinc-500 truncate max-w-32">
             @{scope.botId}
@@ -217,7 +218,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                   onChanged(scope);
                 }}
               >
-                <RefreshCw className={busy === "读取" ? "animate-spin" : ""} size={14} />
+                <RefreshCw className={busy === "loading" ? "animate-spin" : ""} size={14} />
               </button>
             </>
           )}
@@ -235,7 +236,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                     void operate(
                       "set_bot_bundled_opt_out",
                       { optOut: !workspace.bundledOptedOut },
-                      workspace.bundledOptedOut ? "已恢复内置同步" : "已拒收新内置",
+                      workspace.bundledOptedOut ? t("skills.syncOn") : t("skills.syncOff"),
                     )
                   }
                 >
@@ -252,7 +253,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                       className={tab === "install" ? action : subtle}
                       onClick={() => setTab("install")}
                     >
-                      Hub / GitHub 安装
+                      {t("skills.hubInstall")}
                     </button>
                   )}
                   {current && (
@@ -261,7 +262,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                       className={tab === "learn" ? action : subtle}
                       onClick={() => setTab("learn")}
                     >
-                      AI 提炼 (/learn)
+                      {t("skills.learnCommand")}
                     </button>
                   )}
                   {workspace.canEditFiles && (
@@ -275,20 +276,20 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                         setEdit({ content: buildDefaultSkillMarkdown() });
                       }}
                     >
-                      手写新建 SKILL.md
+                      {t("skills.write")}
                     </button>
                   )}
                 </div>
                 {tab === "install" && workspace.canCliInstall && (
                   <>
                     <div className="text-[11px] break-all">
-                      安装目标 @{scope.botId} {target && (targetInfo.ok ? " · " + targetInfo.identifier : "")}
+                      {t("skills.target", { id: scope.botId })} {target && (targetInfo.ok ? " · " + targetInfo.identifier : "")}
                     </div>
                     <div className="flex gap-2">
                       <input
                         className={field}
-                        aria-label="安装标识"
-                        placeholder="official/分类/名、owner/repo/skill 或安装链接"
+                        aria-label={t("skills.identifier")}
+                        placeholder={t("skills.identifierExample")}
                         disabled={!!busy}
                         value={target}
                         onChange={(e) => {
@@ -304,12 +305,12 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                             ? void operate(
                                 "install_external_skill",
                                 { identifier: targetInfo.identifier, confirmed: true },
-                                "安装完成",
+                                t("skills.installed"),
                               )
                             : setError(targetInfo.error)
                         }
                       >
-                        {busy === "install_external_skill" ? "安全扫描安装中…" : "确认扫描并安装"}
+                        {busy === "install_external_skill" ? t("skills.scanning") : t("skills.confirmInstall")}
                       </button>
                     </div>
                   </>
@@ -324,12 +325,12 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                   >
                     <input
                       className={field}
-                      aria-label="提炼材料"
-                      placeholder="文档 URL、路径或流程，留空提炼本轮对话"
+                      aria-label={t("skills.material")}
+                      placeholder={t("skills.materialHint")}
                       value={material}
                       onChange={(e) => setMaterial(e.target.value)}
                     />
-                    <button className={action}>填入对话提炼</button>
+                    <button className={action}>{t("skills.insertLearn")}</button>
                   </form>
                 )}
               </div>
@@ -359,7 +360,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                   disabled={!!busy}
                   onClick={() => void openFile(edit.path!, true)}
                 >
-                  <FolderOpen size={14} />在 Finder 中显示
+                  <FolderOpen size={14} />{t("artifact.reveal")}
                 </button>
               )}
             </div>
@@ -376,18 +377,18 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
               <div className="flex-1 text-zinc-500">
                 {header.error ?? (
                   <>
-                    简介{" "}
+                    {t("skills.description")}{" "}
                     <strong
                       className={count > SKILL_DESC_RECOMMENDED_LIMIT ? "text-amber-500" : "text-emerald-500"}
                     >
                       {count}
                     </strong>{" "}
-                    / 60（建议，可超出）
+                    {t("skills.recommended")}
                   </>
                 )}
               </div>
               <button className={subtle} disabled={writing} onClick={() => guard(back)}>
-                返回列表
+                {t("skills.back")}
               </button>
               <button
                 className={action}
@@ -404,11 +405,11 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                         original: edit.original,
                       },
                     },
-                    "已保存技能",
+                    t("skills.saved"),
                   )
                 }
               >
-                保存 SKILL.md
+                {t("skills.save")}
               </button>
             </div>
           </div>
@@ -464,7 +465,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                   {workspace?.canToggle && !s.toggleBlock ? (
                     <button
                       disabled={!!busy}
-                      title={(s.enabled ? "停用 " : "启用 ") + s.name}
+                      title={t(s.enabled ? "skills.disableNamed" : "skills.enableNamed", { name: s.name })}
                       className={subtle}
                       onClick={() =>
                         void operate(
@@ -481,14 +482,14 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                       />
                     </button>
                   ) : (
-                    <span className="text-zinc-400 px-1" title={s.toggleBlock ?? "只读目录"}>
+                    <span className="text-zinc-400 px-1" title={s.toggleBlock ?? t("skills.readOnly")}>
                       {s.enabled ? "●" : "○"}
                     </span>
                   )}
                   <button
                     className="flex-1 min-w-0 text-left"
                     disabled={!!busy || !s.enabled || !current}
-                    title={current ? s.description : "请先切换到该分身对话"}
+                    title={current ? s.description : t("skills.switchFirst")}
                     onClick={() => guard(() => onInsert("@" + s.name + " "))}
                   >
                     <span className="flex gap-2 items-center">
@@ -506,7 +507,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                       <button
                         disabled={!!busy}
                         className={subtle}
-                        title="查看 / 编辑 SKILL.md"
+                        title={t("skills.view")}
                         onClick={() => void openFile(s.relativePath!)}
                       >
                         <Pencil size={14} />
@@ -514,7 +515,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                       {(s.sourceKind === "hub" || s.sourceKind === "custom") && (
                         <button
                           disabled={!!busy}
-                          title="删除技能目录"
+                          title={t("skills.delete")}
                           className={subtle + " flex gap-1 items-center"}
                           onClick={() =>
                             deleting === s.relativePath
@@ -526,13 +527,13 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                                     revision: s.revision,
                                     confirmed: true,
                                   },
-                                  "已删除技能",
+                                  t("skills.deleted"),
                                 )
                               : (setTab(null), setDeleting(s.relativePath!))
                           }
                         >
                           <Trash2 size={14} />
-                          {deleting === s.relativePath && <span className="text-rose-500">确认删除整个目录</span>}
+                          {deleting === s.relativePath && <span className="text-rose-500">{t("skills.confirmDelete")}</span>}
                         </button>
                       )}
                     </>
@@ -543,7 +544,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
             <div className="text-[11px] text-zinc-500 border-t border-zinc-500/15 px-4 py-2">
               {current
                 ? (workspace?.canToggle ? t("skills.toggle") : "") + t("skills.insert")
-                : "仅管理此分身，切换到该分身对话后可插入或提炼"}
+                : t("skills.manageOnly")}
             </div>
           </>
         )}
@@ -562,6 +563,7 @@ export function ProjectSkillsTrustBar({
   ignored: React.MutableRefObject<Set<string>>;
   onChanged: Props["onChanged"];
 }) {
+  const { t } = useI18n();
   const [probe, setProbe] = useState<ProjectSkillsProbe>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -598,9 +600,9 @@ export function ProjectSkillsTrustBar({
   }
   return (
     <div className="text-[11px] px-3 py-1 text-center text-zinc-500 break-all">
-      @{scope.botId} · {probe.root} 有 {probe.skillNames.length} 项项目技能（.hermes 和 .agents，默认未加载）
+      {t("skills.project", { id: scope.botId, root: probe.root, count: probe.skillNames.length })}
       <button className={subtle + " underline"} disabled={busy} onClick={() => void trust()}>
-        信任并加载
+        {t("skills.trust")}
       </button>
       <button
         className={subtle}
@@ -611,7 +613,7 @@ export function ProjectSkillsTrustBar({
           setError("");
         }}
       >
-        忽略
+        {t("skills.ignore")}
       </button>
       {error && <span className="text-rose-500">{error}</span>}
     </div>

@@ -1,9 +1,10 @@
+import type { Translator } from "../lib/i18n";
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { extractLatestThinkingHeadline, thinkingWindow } from "../lib/agenticDigest";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ChatMessage, ChatThread, ModelOption, PendingApproval, StreamEvent } from "../types";
 import { makeAnchor, markUndelivered, updateAddition } from "../lib/additions";
-import { apiFailure, failureNotice, type ApiFailureKind } from "../lib/apiErrors";
+import { apiFailure, failureNotices, type ApiFailureKind } from "../lib/apiErrors";
 import type { ComposerDraft } from "../lib/drafts";
 import { mergeChild, type ChildScope } from "../lib/subagents";
 import { settleTurn, withRequestedApproval, type ApprovalChoice, type HistoryTurn } from "../lib/threads";
@@ -92,6 +93,7 @@ interface Args {
   navRef: RefObject<WorkspaceNavState>;
   draftKey: string;
   updateDraft: (change: (current: ComposerDraft) => ComposerDraft) => void;
+  t: Translator;
   showToast: (text: string, path?: string) => void;
   onSkillsChanged: () => void;
   notify: NotifyBackground;
@@ -99,7 +101,7 @@ interface Args {
 
 /** 单轮流式回答：发起、逐帧合并增量、停止、插话、审批，以及结果未知时的解锁 */
 export function useStreamController({
-  stream, storage, session, navRef, draftKey, updateDraft, showToast, onSkillsChanged, notify,
+  t, stream, storage, session, navRef, draftKey, updateDraft, showToast, onSkillsChanged, notify,
 }: Args) {
   const {
     setActiveRequestId, setStreamingBotId, setAdmitted, streamingRef, streamJustEndedRef,
@@ -175,9 +177,9 @@ export function useStreamController({
     try {
       await invoke("cancel_stream", { requestId });
     } catch (err) {
-      showToast(`停止请求没有送达：${errorText(err)}`);
+      showToast(t("stream.stopFailed", { error: errorText(err) }));
     }
-  }, [releaseStream, showToast]);
+  }, [releaseStream, showToast, t]);
 
   const handleSteer = async (input: string) => {
     const requestId = activeRequestIdRef.current;
@@ -185,7 +187,7 @@ export function useStreamController({
     const message = threadsRef.current.find(t => t.id === threadId)?.messages.find(m => m.status === "streaming");
     if (!requestId || !message || streamBody.current?.id !== message.id || threadId !== navRef.current.activeThreadId ||
         draftSlotKeyOf(navRef.current) !== draftKey) {
-      showToast("运行状态已变化，内容已保留");
+      showToast(t("stream.changed"));
       return;
     }
     const anchor = makeAnchor(streamBody.current.snapshot());
@@ -215,7 +217,7 @@ export function useStreamController({
       record("failed");
       updateDraft(d => ({ ...d, text: d.text ? input + "\n" + d.text : input, textVersion: (d.textVersion ?? 0) + 1 }));
       const kind = recordDenial(activeProfileId, message.authorBotId ?? activeBotId, err);
-      showToast(failureNotice[kind] ?? "插话未确认，文字已退回原草稿。" + errorText(err));
+      showToast(failureNotices(t)[kind] ?? t("stream.unconfirmed", { error: errorText(err) }));
     }
   };
 
@@ -249,10 +251,10 @@ export function useStreamController({
         markResolved(choice);
       } catch (err) {
         markResolved(undefined);
-        showToast(`审批没有送达：${errorText(err)}`);
+        showToast(t("stream.approvalFailed", { error: errorText(err) }));
       }
     },
-    [showToast, activeProfileId]
+    [showToast, activeProfileId, t]
   );
 
   // 发起一轮流式回答并等它结束。用户消息由调用方先追加进对话，
@@ -360,8 +362,8 @@ export function useStreamController({
       const readonly = !options.speaker && Boolean(request.sessionId || request.previousResponseId)
         && ((kind === "readonly_session_409" && (!accepted || !apiFailure(error).code))
           || apiFailure(error).code === "session_read_only");
-      const errorMessage = failureNotice[kind] ??
-        (readonly && !native ? "服务端拒绝在此会话续聊（409 permission_denied）" : errorText(error));
+      const errorMessage = failureNotices(t)[kind] ??
+        (readonly && !native ? t("stream.denied") : errorText(error));
       failure = errorMessage;
       setThreads((prev) =>
         patchMessage(prev.map(t => t.id === threadId && readonly

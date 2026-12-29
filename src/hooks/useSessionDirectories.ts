@@ -1,3 +1,4 @@
+import type { Translator } from "../lib/i18n";
 import { sameThread } from "../lib/turnVariants";
 import { archiveFallbacks } from "../lib/threadArchive";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type RefObject } from "react";
@@ -51,6 +52,7 @@ interface Args {
   storage: ThreadStorage;
   /** 档案台开着的时候不重读配置，也不同步历史 */
   inspectorRef: RefObject<unknown>;
+  t: Translator;
   showToast: (text: string, path?: string) => void;
   clearToast: () => void;
   setRollbackOpen: (open: boolean) => void;
@@ -60,7 +62,7 @@ interface Args {
 
 /** 按 (profileId, botId) 分区的远端会话目录，以及节点连接、分身表和模型目录 */
 export function useSessionDirectories({
-  nav, navRef, navigate, snapshot, stream, storage, inspectorRef, showToast, clearToast, setRollbackOpen,
+  t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef, showToast, clearToast, setRollbackOpen,
   onBootstrap, onProfileReset,
 }: Args) {
   const { activeProfileId, activeThreadId, activeSpaceId } = nav;
@@ -90,6 +92,7 @@ export function useSessionDirectories({
   const botsSeqRef = useRef(0);
   // 正在进行的"绑定永久 Bot Chat"请求，按节点和分身各留一份
   const botChatBindsRef = useRef(new Map<string, Promise<string | null>>());
+  const translator = useLatest(t);
   const botsRef = useLatest(botsWorkspace);
   const connectionRef = useLatest(connection);
 
@@ -328,7 +331,7 @@ export function useSessionDirectories({
       // 保存节点期间，焦点事件读到的旧配置不能抢回导航。
       if (switchingProfileRef.current) return;
       if (profileId && (streamingRef.current || sendPendingRef.current || activeRequestIdRef.current || roundtableRef.current)) {
-        showToast("请等待当前对话结束后再切换节点");
+        showToast(translator.current("session.wait"));
         return;
       }
       switchingProfileRef.current = !!profileId;
