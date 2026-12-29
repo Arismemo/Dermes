@@ -54,7 +54,7 @@ import { useSessionCompute } from "./hooks/useSessionCompute";
 import { useSessionDirectories, useSessionSnapshot } from "./hooks/useSessionDirectories";
 import { useStreamController, useStreamState } from "./hooks/useStreamController";
 import { useThreadActions, type ReadonlyCopy } from "./hooks/useThreadActions";
-import { useThreadStorage } from "./hooks/useThreadStorage";
+import { useThreadStorage, type ThreadStore } from "./hooks/useThreadStorage";
 
 const TOAST_MS = 2400;
 function storedWidths() {
@@ -65,7 +65,7 @@ function storedWidths() {
   return defaultWidths;
 }
 
-export const App: React.FC = () => {
+export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [onboarded, setOnboarded] = useState(() => {
     try { return localStorage.getItem("dermes_onboarded_v1") === "1"; } catch { return false; }
@@ -139,7 +139,7 @@ export const App: React.FC = () => {
   // 先建好各领域都要读的状态，再依次装配：存储 → 目录 → 算力 → 流式 → 圆桌 → 发送
   const stream = useStreamState();
   const snapshot = useSessionSnapshot();
-  const storage = useThreadStorage(stream);
+  const storage = useThreadStorage(stream, threadStore);
   const { threads, draftsBySlot, setDraftsBySlot, liveThread, liveMessage } = storage;
   const { selection, restoreLanding, clearSnapshot } = snapshot;
   const navigate = useCallback((action: WorkspaceNavAction) => {
@@ -303,6 +303,20 @@ export const App: React.FC = () => {
   const showStageZero = !audit.length && !currentMessages.length && !reading && !readError && !currentThread?.readOnly;
   const messageListRef = useRef<HTMLDivElement>(null);
   const findRef = useRef<FindHandle>(null);
+  const pendingFindQueryRef = useRef<{ threadId: string; query: string } | null>(null);
+  React.useLayoutEffect(() => {
+    const pending = pendingFindQueryRef.current;
+    if (!pending) return;
+    if (activeThreadId !== pending.threadId || denied || readError || !showChat) {
+      pendingFindQueryRef.current = null;
+      return;
+    }
+    if (reading) return;
+    if (currentMessages.length && messageListRef.current) {
+      findRef.current?.openWithQuery(pending.query, { stealFocus: false });
+    }
+    pendingFindQueryRef.current = null;
+  });
   const viewKey = JSON.stringify([activeProfileId, activeBotId, activeThreadId, sessionId, native, denied, missingSpace, connection?.ok]);
   const latestScope = useRef(viewKey);
   React.useLayoutEffect(() => {
@@ -693,9 +707,11 @@ export const App: React.FC = () => {
         onToggleSidebarPin={toggleSidebar}
         onSelectProfile={handleSelectProfile}
         onApplyComputeOverride={applyCompute}
-        onSelectThread={id => {
+        onSelectThread={(id, query) => {
           const thread = paletteThreads.find(t => t.id === id);
-          if (thread) openThread(thread);
+          if (!thread) return;
+          pendingFindQueryRef.current = query ? { threadId: id, query } : null;
+          openThread(thread);
         }}
         onForkCurrentThread={handleForkCurrentThread}
         onSetWorkingDir={sessionCompute.handleSetWorkingDir}

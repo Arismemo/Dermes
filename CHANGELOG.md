@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.2.0 - 2026-12-29
+
+### Added
+
+- Search message text and pasted snippets with ⌘K. Choose a result to open the chat and highlight the first match in Find.
+- Migrate local history to private per-chat files. Branches share a deduplicated image cache, and deleting a chat removes its file and unreferenced images.
+
+### Changed
+
+- Reuse completed Markdown blocks while long answers stream. Inline notes, reference links and finished answers retain a single document.
+- Keep a text-only recovery copy in WebKit. The image cache limits each image to 4 MiB and evicts older images above 256 MiB without removing messages.
+
 ## 1.1.0 - 2026-12-29
 
 ### Added

@@ -21,6 +21,7 @@ import { botAccentHex } from "../lib/bots";
 import { WalkthroughCard } from "./WalkthroughCard";
 import { extractWalkthroughDigest } from "../lib/agenticDigest";
 import { ExecutionTrace } from "./ExecutionTrace";
+import { splitStreamingMarkdownBlocks } from "../lib/streamingBlocks";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
 import { ArtifactBar, type ArtifactScope } from "./ArtifactBar";
@@ -286,6 +287,8 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
   }
 );
 
+const FrozenMarkdownChunk = React.memo(({ text }: { text: string }) => <MarkdownRenderer content={text}/>);
+
 // Keep completed Markdown nodes stable during unrelated deltas. Replacing the
 // DOM while the user is dragging a selection destroys the browser Range.
 function AnswerBody({ message, review, inline, renderNote }: {
@@ -295,8 +298,16 @@ function AnswerBody({ message, review, inline, renderNote }: {
   const plan = React.useMemo(() => !!review && message.role === "assistant" &&
     isAnnotatablePlanMessage(message.content, message.status), [!!review, message.role, message.content, message.status]);
   const annotations = review?.annotations;
-  const body = React.useMemo(() => (
-    <MarkdownRenderer content={message.content} notes={inline} renderNote={renderNote}
+  const body = React.useMemo(() => {
+    if (message.status === "streaming" && !inline.length) {
+      const { frozenBlocks, activeTail } = splitStreamingMarkdownBlocks(message.content);
+      if (frozenBlocks.length) return <>
+        {frozenBlocks.map((text, i) => <FrozenMarkdownChunk key={i} text={text}/>)}
+        <MarkdownRenderer key="tail" content={activeTail}/>
+      </>;
+    }
+    return (
+      <MarkdownRenderer content={message.content} notes={inline} renderNote={renderNote}
         annotatable={plan} annotations={annotations?.filter(a => a.messageId === message.id)}
         onRequestAnnotate={(blockKey, excerpt, anchor) => {
           const existing = annotations?.find(a => a.messageId === message.id && a.blockKey === blockKey);
@@ -305,7 +316,8 @@ function AnswerBody({ message, review, inline, renderNote }: {
           };
           setEditing({ item, anchor });
         }}/>
-  ), [message, plan, annotations]);
+    );
+  }, [message, plan, annotations]);
   return <>
     {editing && review && plan && <PlanAnnotationPopover anchor={editing.anchor} item={editing.item}
       onClose={() => setEditing(undefined)}

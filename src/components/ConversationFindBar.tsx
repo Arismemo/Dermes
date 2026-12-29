@@ -72,7 +72,9 @@ function highlight(ranges: Range[], index: number) {
 }
 
 /** 把命中移到看得见的地方：先动里层可滚动的代码块、工具输出，再动消息区 */
-function reveal(list: HTMLElement, range: Range) {
+function reveal(list: HTMLElement, range: Range, center = false) {
+  const card = range.startContainer.parentElement?.closest<HTMLDetailsElement>("details[data-pasted]");
+  if (card) card.open = true;
   for (let el = range.startContainer.parentElement; el && el !== list; el = el.parentElement) {
     const { overflowX, overflowY } = getComputedStyle(el);
     if (!/auto|scroll/.test(overflowX + overflowY)) continue;
@@ -84,7 +86,7 @@ function reveal(list: HTMLElement, range: Range) {
   }
   const hit = range.getBoundingClientRect();
   const box = list.getBoundingClientRect();
-  if (!hit.height || (hit.top >= box.top + MARGIN && hit.bottom <= box.bottom - MARGIN)) return;
+  if (!hit.height || (!center && hit.top >= box.top + MARGIN && hit.bottom <= box.bottom - MARGIN)) return;
   // 直接跳过去，不用平滑滚动：WebKit 在页面随后有更新时会丢掉动画，
   // 消息区也会在滚动经过底部附近时自动贴底，两者都让命中停在视野外
   list.scrollTo({ top: list.scrollTop + hit.top - box.top - (box.height - hit.height) / 2, behavior: "auto" });
@@ -98,6 +100,7 @@ export interface FindHandle {
   isOpen: () => boolean;
   /** 已经打开时重新聚焦输入框并全选 */
   open: () => void;
+  openWithQuery: (initialQuery: string, options?: { stealFocus?: boolean }) => void;
   close: () => void;
   step: (delta: 1 | -1) => void;
 }
@@ -117,26 +120,37 @@ interface Props {
 export const ConversationFindBar: React.FC<Props> = ({ handleRef, listRef, available }) => {
   // 0 是关着，每按一次 ⌘F 加一
   const [focusSeq, setFocusSeq] = useState(0);
+  const [preset, setPreset] = useState<{ query: string; stealFocus: boolean }>();
   const stepRef = useRef<FindHandle["step"] | null>(null);
   const open = available && focusSeq > 0;
-  const close = () => setFocusSeq(0);
+  const close = () => { setPreset(undefined); setFocusSeq(0); };
   useLayoutEffect(() => {
     handleRef.current = {
       isOpen: () => open,
-      open: () => { if (available) setFocusSeq((n) => n + 1); },
+      open: () => {
+        if (!available) return;
+        setPreset(undefined);
+        setFocusSeq(n => n + 1);
+      },
+      openWithQuery: (query, options) => {
+        if (!available) return;
+        setPreset({ query, stealFocus: options?.stealFocus !== false });
+        setFocusSeq(n => n + 1);
+      },
       close,
       step: (delta) => stepRef.current?.(delta),
     };
     return () => { handleRef.current = null; };
   });
-  useEffect(() => { if (!available) setFocusSeq(0); }, [available]);
-  return open ? <FindBar listRef={listRef} stepRef={stepRef} focusSeq={focusSeq} onClose={close} /> : null;
+  useEffect(() => { if (!available) close(); }, [available]);
+  return open ? <FindBar preset={preset} listRef={listRef} stepRef={stepRef} focusSeq={focusSeq} onClose={close} /> : null;
 };
 
 interface BarProps {
   listRef: React.RefObject<HTMLElement | null>;
   stepRef: React.RefObject<FindHandle["step"] | null>;
   focusSeq: number;
+  preset?: { query: string; stealFocus: boolean };
   onClose: () => void;
 }
 
@@ -144,7 +158,7 @@ interface BarProps {
  * 页内查找条。只在 Range 上着色，从不改动消息的 DOM，否则 React 更新时会找不到自己的节点。
  * Esc 由 useGlobalShortcuts 统一处理，焦点不在查找条里也能先关掉它。
  */
-const FindBar: React.FC<BarProps> = ({ listRef, stepRef, focusSeq, onClose }) => {
+const FindBar: React.FC<BarProps> = ({ listRef, stepRef, focusSeq, preset, onClose }) => {
   const { t } = useI18n();
   const barRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -175,6 +189,12 @@ const FindBar: React.FC<BarProps> = ({ listRef, stepRef, focusSeq, onClose }) =>
     };
   }, []);
   useLayoutEffect(() => {
+    if (preset) {
+      setText(preset.query);
+      setQuery(preset.query);
+      revealedQuery.current = "";
+      if (!preset.stealFocus) return;
+    }
     inputRef.current?.focus({ preventScroll: true });
     inputRef.current?.select();
   }, [focusSeq]);
@@ -201,22 +221,22 @@ const FindBar: React.FC<BarProps> = ({ listRef, stepRef, focusSeq, onClose }) =>
     setTotal(ranges.length);
     setIndex(next);
   };
-  const goTo = (next: number) => {
+  const goTo = (next: number, center = false) => {
     const { ranges } = found.current;
     show(ranges, next);
     selectInstead(ranges[next]);
-    if (list) reveal(list, ranges[next]);
+    if (list) reveal(list, ranges[next], center);
   };
 
   useLayoutEffect(() => {
-    if (!list || !query) {
+    if (!list || list !== listRef.current || !query) {
       revealedQuery.current = "";
       show([], 0);
       return;
     }
     show(findRanges(list, query), 0);
     // 只有换了关键词才跳过去；换会话或内容更新不动用户的阅读位置
-    if (revealedQuery.current !== query && found.current.ranges.length) goTo(0);
+    if (revealedQuery.current !== query && found.current.ranges.length) goTo(0, preset?.query === query);
     revealedQuery.current = query;
 
     // React 改写文本节点时，落在上面的 Range 会塌掉。观察器的回调在绘制之前执行，在这里补上才不会闪。
@@ -234,7 +254,7 @@ const FindBar: React.FC<BarProps> = ({ listRef, stepRef, focusSeq, onClose }) =>
       observer.disconnect();
       clearHighlights();
     };
-  }, [list, query]);
+  }, [list, query, preset]);
 
   const step = (delta: 1 | -1) => {
     const { ranges, index: at } = found.current;

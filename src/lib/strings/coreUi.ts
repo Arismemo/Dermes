@@ -42,6 +42,7 @@ export const CORE_UI = {
     "compute.restoreInherited": "恢复默认继承（{summary}）",
 
     "palette.switchBot": "切换至专家：{name} (@{id})",
+    "palette.bodyHit": "正文匹配：{title}",
     "palette.jumpThread": "跳转对话：{title}",
     "palette.switchModel": "切换当前会话模型：{label}",
     "palette.noAnswerToFork": "当前对话还没有回答",
@@ -282,6 +283,7 @@ export const CORE_UI = {
     "compute.restoreInherited": "Reset to inherited ({summary})",
 
     "palette.switchBot": "Switch to Agent: {name} (@{id})",
+    "palette.bodyHit": "In chat: {title}",
     "palette.jumpThread": "Go to Chat: {title}",
     "palette.switchModel": "Switch Session Model: {label}",
     "palette.noAnswerToFork": "No reply to branch yet",
@@ -522,6 +524,7 @@ export const CORE_UI = {
     "compute.restoreInherited": "標準設定に戻す（{summary}）",
 
     "palette.switchBot": "エージェント切替：{name} (@{id})",
+    "palette.bodyHit": "本文に一致：{title}",
     "palette.jumpThread": "チャットへ移動：{title}",
     "palette.switchModel": "現在のモデルを切替：{label}",
     "palette.noAnswerToFork": "まだ分岐できる応答がありません",

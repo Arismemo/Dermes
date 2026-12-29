@@ -1,3 +1,4 @@
+import { searchThreadBodies } from "../lib/fullTextSearch";
 import { useI18n } from "../lib/i18n";
 import type { ThemePreference } from "../lib/preferences";
 import {
@@ -70,7 +71,7 @@ interface CommandPaletteProps {
   onToggleSidebarPin: () => void;
   onSelectProfile: (id: string) => void;
   onApplyComputeOverride: (model: ModelOption | null, effort: string | null) => void;
-  onSelectThread: (id: string) => void;
+  onSelectThread: (id: string, highlightQuery?: string) => void;
   onOpenContext?: () => void;
   onTogglePlan?: (off?: boolean) => void;
   onExport?: () => void;
@@ -477,11 +478,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ...botActions,
     ];
 
+    const matches = q ? threadActions.filter(keywordHits) : threadActions;
+    const bodyHits = q.length < 2 ? [] : searchThreadBodies({
+      threads, rawQuery: query, excludeThreadIds: new Set(matches.map(item => item.id.slice("thread-".length))),
+    });
     return [
       ...keep(baseList, Infinity).sort((a, b) =>
         Number(!!commandAliases[b.id]?.includes(q) && !!q) - Number(!!commandAliases[a.id]?.includes(q) && !!q)),
-      ...keep(threadActions, q ? SEARCH_THREAD_LIMIT : THREAD_LIMIT),
       ...modelActions,
+      ...matches.slice(0, q ? SEARCH_THREAD_LIMIT : THREAD_LIMIT),
+      ...bodyHits.map(({ thread, snippet, matchedQuery }) => ({
+        id: "body-hit-" + thread.id,
+        label: t("palette.bodyHit", { title: thread.title || t("sidebar.untitled") }),
+        hint: snippet,
+        icon: <Search size={16}/>,
+        run: () => { onClose(); onSelectThread(thread.id, matchedQuery); },
+      })),
     ];
   }, [
     open, compute, scope, currentKey, provider, onOpenCompute, onChangeEffort,
@@ -699,6 +711,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 return (
                   <button
                     key={item.id}
+                    data-result={item.id}
                     type="button"
                     aria-current={active}
                     onMouseMove={e => {

@@ -10,7 +10,7 @@ import { scopeKey } from "../lib/sessionHistory";
 import type { WorkspaceNavState } from "../lib/workspaceNav";
 import type { SessionDirectories } from "./useSessionDirectories";
 import type { StreamState } from "./useStreamController";
-import { persistThreads, type ThreadStorage } from "./useThreadStorage";
+import type { ThreadStorage } from "./useThreadStorage";
 
 interface Args {
   stream: StreamState;
@@ -94,7 +94,7 @@ export function useCheckpointRollback({
           return t.remoteSessionId === target.sessionId ? invalidateHistory(t) : t;
         });
         threadsRef.current = cleared;
-        persistThreads(cleared);
+        storage.persistThreads(cleared);
         setThreads(cleared);
       }
       setRollbackOpen(false);

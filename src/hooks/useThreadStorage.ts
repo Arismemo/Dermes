@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { storedSnippet } from "../lib/pastedSnippets";
 import { ARCHIVE_KEY, parseArchive, type ThreadArchive } from "../lib/threadArchive";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -36,7 +37,7 @@ function loadStoredThreads(): ChatThread[] {
       if (!raw) continue;
       const threads = sanitizeStoredThreads(JSON.parse(raw));
       // 顺手搬到新键下，旧键原样留着
-      persistThreads(threads);
+      writeMirror(storable(threads));
       return threads;
     } catch {
       // 这一份也读不出来就试下一个
@@ -67,14 +68,17 @@ function withoutImages(list: ChatThread[]): ChatThread[] {
   }));
 }
 
-export function persistThreads(list: ChatThread[]) {
+function storable(list: ChatThread[]) {
   // 恢复审批只信任本次挂载的快照，审批内容不随本地历史落盘。
-  list = list.map(({ recoveredApprovals: _, ...thread }) => ({
+  return list.map(({ recoveredApprovals: _, ...thread }) => ({
     ...thread,
     messages: thread.messages.map(m => m.pastedSnippets ? {
       ...m, pastedSnippets: m.pastedSnippets.map(storedSnippet),
     } : m),
   }));
+}
+
+function writeMirror(list: ChatThread[]) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
   } catch {
@@ -86,8 +90,75 @@ export function persistThreads(list: ChatThread[]) {
   }
 }
 
-/** 本地对话、草稿、隐藏的远端会话和回滚审计记录。读写 localStorage 都在这里 */
-export function useThreadStorage(stream: StreamState) {
+// Resolve the authoritative snapshot once before mounting, including in StrictMode.
+// A slow hydrate must never race a send or an empty initial persistence effect.
+export async function openThreadStorage() {
+  let initial = loadStoredThreads();
+  let native = false;
+  let lastMirror: ChatThread[] | undefined;
+  const saved = new Map<string, ChatThread>();
+  try {
+    const raw = await invoke<ChatThread[]>("load_thread_store");
+    if (Array.isArray(raw)) {
+      if (raw.length) {
+        const mirror = initial;
+        initial = sanitizeStoredThreads(raw);
+        // Startup repairs a crashed stream, pending approvals and interrupted tools.
+        const originals = new Map(raw.map(t => [t.id, t]));
+        for (const t of initial) {
+          const old = originals.get(t.id)!;
+          const [before, after] = withoutImages([old, t]);
+          saved.set(t.id, JSON.stringify(before) === JSON.stringify(after) ? t : old);
+        }
+        // Keep a matching recovery copy byte-for-byte intact. Rust may return
+        // object keys and equal-time threads in a different order.
+        const canonical = (list: ChatThread[]) => JSON.stringify(
+          [...list].sort((a, b) => a.id.localeCompare(b.id)),
+          (_, value) => value && typeof value === "object" && !Array.isArray(value)
+            ? Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]])) : value,
+        );
+        if (canonical(mirror) === canonical(storable(withoutImages(initial)))) lastMirror = initial;
+      } else if (initial.length) {
+        await invoke("import_legacy_threads", { threads: storable(initial) });
+        for (const t of initial) saved.set(t.id, t);
+      }
+      native = true;
+    }
+  } catch { /* Browser mocks and unavailable private storage use the legacy writer. */ }
+
+  let pending = Promise.resolve();
+  const persistThreads = (list: ChatThread[]) => {
+    if (lastMirror !== list) {
+      writeMirror(storable(native ? withoutImages(list) : list));
+      lastMirror = list;
+    }
+    if (!native) return;
+    // Keep save and delete in order, including a delete while a save is in flight.
+    pending = pending.then(async () => {
+      const ids = new Set(list.map(t => t.id));
+      const removed = [...saved.keys()].filter(id => !ids.has(id));
+      const dirty = list.filter(t => {
+        const old = saved.get(t.id);
+        // Stream completion, rollback and branchViewedAt can share the same timestamp.
+        return old?.updatedAt !== t.updatedAt || old !== t;
+      });
+      if (dirty.length) {
+        await invoke("save_thread_shards", { threads: storable(dirty) });
+        for (const t of dirty) saved.set(t.id, t);
+      }
+      if (removed.length) {
+        await invoke("delete_thread_shards", { ids: removed });
+        for (const id of removed) saved.delete(id);
+      }
+    }).catch(() => { /* Uncommitted changes remain dirty for the next flush. */ });
+  };
+  return { initial, persistThreads };
+}
+
+export type ThreadStore = Awaited<ReturnType<typeof openThreadStorage>>;
+
+/** 本地对话、草稿、隐藏的远端会话和回滚审计记录。 */
+export function useThreadStorage(stream: StreamState, { initial, persistThreads }: ThreadStore) {
   const {
     activeRequestId, streamingRef, streamJustEndedRef, streamingThreadIdRef, pendingApprovalRef,
   } = stream;
@@ -108,7 +179,7 @@ export function useThreadStorage(stream: StreamState) {
       window.removeEventListener("pagehide", persist);
     };
   }, [draftsBySlot]);
-  const [threads, setThreads] = useState<ChatThread[]>(loadStoredThreads);
+  const [threads, setThreads] = useState<ChatThread[]>(initial);
   // 在本地移除过的服务端会话，不再混进列表
   const [hiddenRemoteIds, setHiddenRemoteIds] = useState<string[]>(
     loadHiddenSessions
@@ -120,8 +191,11 @@ export function useThreadStorage(stream: StreamState) {
   const restoredRows = useRef<ThreadArchive>(new Map());
   const threadsRef = useRef(threads);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const prev = threadsRef.current;
     threadsRef.current = threads;
+    // Sidebar group removal and bot deletion bypass the normal idle debounce.
+    if (threads.length < prev.length) persistThreads(threads);
     pendingApprovalRef.current =
       pendingApprovalOf(threads, streamingThreadIdRef.current) || null;
   }, [threads]);
@@ -172,7 +246,7 @@ export function useThreadStorage(stream: StreamState) {
   };
 
   return {
-    threadArchive, setThreadArchive, restoredRows, threads, setThreads, threadsRef, draftsBySlot, setDraftsBySlot, hiddenRemoteIds, hideRemoteSession,
+    persistThreads, threadArchive, setThreadArchive, restoredRows, threads, setThreads, threadsRef, draftsBySlot, setDraftsBySlot, hiddenRemoteIds, hideRemoteSession,
     rollbackNotes, appendRollbackNote, liveThread, liveMessage,
   };
 }

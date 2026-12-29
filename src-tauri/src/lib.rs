@@ -17,6 +17,7 @@ mod memories;
 mod transport;
 mod updater;
 mod window_state;
+mod thread_store;
 mod workspace_refs;
 pub mod tunnel;
 use transport::{BackendTransport, ConnectionStatus, NodeRoute, TransportRouter};
@@ -1558,6 +1559,10 @@ pub fn run() {
         }))
         .manage(keychain)
         .invoke_handler(tauri::generate_handler![
+            thread_store::load_thread_store,
+            thread_store::save_thread_shards,
+            thread_store::import_legacy_threads,
+            thread_store::delete_thread_shards,
             rollback::list_session_checkpoints,
             rollback::fetch_checkpoint_diff,
             rollback::fetch_session_total_diff,
