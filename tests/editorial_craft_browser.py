@@ -116,11 +116,13 @@ def check(page, url):
       return !box.getAnimations().length && getComputedStyle(box).transform==='none';
     }""")
     assert page.evaluate("""rises.length===1 && rises[0].options.duration===210 &&
-      rises[0].frames[0].transform.startsWith('translate3d') && rises[0].frames[1].opacity===1""")
+      rises[0].frames[0].transform.startsWith('translate3d') && rises[0].frames[0].pointerEvents==='none' &&
+      rises[0].frames[1].opacity===1""")
     page.wait_for_function("""() => {
       const row=document.querySelector('[data-user-message]');
       const css=getComputedStyle(row);
-      return !row.getAnimations().length && css.transform==='none' && css.opacity==='1' && css.willChange==='auto';
+      return !row.getAnimations().length && css.transform==='none' && css.opacity==='1' &&
+        css.pointerEvents==='auto' && css.willChange==='auto';
     }""")
     detail = main.locator("details[data-pasted]")
     detail.locator("summary").click()

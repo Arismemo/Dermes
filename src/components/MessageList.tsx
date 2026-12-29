@@ -117,9 +117,10 @@ export const MessageList: React.FC<MessageListProps> = ({
     const row = containerRef.current?.querySelector<HTMLElement>(`[data-user-message="${CSS.escape(origin.id)}"]`);
     if (!row || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const dy = Math.min(160, Math.max(24, origin.top - row.getBoundingClientRect().top));
+    // 升起动画期间不拦截指针事件，防止全宽用户消息行掠过下方执行轨迹按钮时吞掉点击。
     row.animate([
-      { transform: `translate3d(0, ${dy}px, 0) scale(0.985)`, opacity: 0.35 },
-      { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+      { transform: `translate3d(0, ${dy}px, 0) scale(0.985)`, opacity: 0.35, pointerEvents: "none" },
+      { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1, pointerEvents: "none" },
     ], { duration: 210, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
   }, [messages, sendOrigin]);
   React.useLayoutEffect(() => {
