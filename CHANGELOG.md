@@ -6,28 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.0.0 - 2026-12-29
+
+### Getting started and reviewing work
+
 - Added a first-run connection card, a four-step read-only connection test, explicit foreground Gateway launch on macOS and SSH alias suggestions.
 - Added a leading slash menu, first-turn hints, a shortcut map and local draft templates for empty memories and routines.
 - Reorganized the English, Chinese and Japanese guides around installation, common workflows and a collapsible technical reference.
-- Integrated the Doc 23 milestones into the 1.0.0 candidate. The design's 0.9.0 target predates this baseline, so the package version stays at 1.0.0.
 - Added per-agent and per-conversation indicators for pending decisions, active work and unread results. Session approval history is visible beside the composer.
 - Added a plan-first instruction with bare `/plan`, `⌘⇧P` or the command palette. Use `/fast` to leave it. It changes no permissions and `/plan <task>` still goes to Hermes.
 - Added live reasoning headings, a summary of recorded edits and verification results, TSV and Markdown table copy, and a wide table view.
 - Added selection quotes and inline comments on completed plans. A single follow-up can include four excerpts and twelve comments without expanding file references inside them.
 
-## 1.0.0 - 2026-12-28
+### Conversations and reading
 
 - Added editable paste cards, context warnings, warm paper and serif options, streaming scroll controls, timed traces and isolated question variants.
-- Added device-only conversation archiving and grouped deletion, an English screenshot tour and a fading session scrollbar.
-- Stopped exports when redaction cannot be verified, retained node-key redaction for agent requests and signed local macOS app bundles before packaging.
+- Added device-only conversation archiving and right-click deletion by group, an English screenshot tour and a fading session scrollbar.
+- Replaced WebKit’s blue focus rings with theme-aware keyboard outlines. Informational dialogs initially focus the dialog itself.
 
+### macOS, privacy and maintenance
+
+- Stopped exports when redaction cannot be verified, retained node-key redaction for agent requests and signed local macOS app bundles before packaging.
 - Added optional storage of node and agent keys in the macOS Keychain, so that `config.toml` can be kept in a dotfiles repository. The default stays the `0600` file, and Dermes never touches the Keychain unless a node uses it. Keys can be moved back at any time.
 - Saving now follows a symlinked `config.toml` instead of replacing the link.
 - Added an update check in the preferences. It contacts GitHub only when you click it or switch on the check every 7 days, and shows a small blue dot beside the settings gear when a newer version exists.
 - Added Homebrew cask generation to the release workflow. Publishing a tap is a separate step.
 - Added a Japanese README and brought all three README files to the same content.
 
-## 0.8.0 - 2026-12-28
+### Search and native integrations (0.8 development milestone)
 
 - Added find in the open conversation with `⌘F`, including matches inside highlighted code. `Esc` closes the find bar before it stops a reply.
 - Added a read-only diagnosis for a node that cannot be reached. The disconnected pill now opens the node settings with the cause and the next step.
@@ -35,7 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added macOS notifications for waiting approvals and for tasks of 15 seconds or more, sent only while the window is in the background. They never contain commands or message text, and can be limited or turned off in the settings.
 - Added `dermes://` and `hermes://` links that open the settings, prefill a draft or prepare a skill installation. A link never sends a message or installs anything by itself.
 
-## 0.7.0 - 2026-12-28
+### Architecture and testing (0.7 development milestone)
 
 - Enabled a strict content security policy for the web view. Scripts load only from the app itself, and the native menu now sends typed events instead of evaluating scripts.
 - Stopped remote images in Markdown from loading on their own. They appear as a button with the image host that opens the browser. Pasted and embedded images still display.

@@ -22,7 +22,7 @@ English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 ## 15 seconds to understand Dermes
 
-Dermes is the conversation window. [Hermes Agent](https://hermes-agent.nousresearch.com/) runs the model and tools on your Mac or a server. Bring a running Hermes service or set one up below. This guide covers the **1.0.0 candidate**. Check the version on the release page before looking for these features.
+Dermes is the conversation window. [Hermes Agent](https://hermes-agent.nousresearch.com/) runs the model and tools on your Mac or a server. Bring a running Hermes service or set one up below. This guide covers the **1.0.0**. Check the version on the release page before looking for these features.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">

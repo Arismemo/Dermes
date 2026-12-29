@@ -28,7 +28,7 @@ npm run tauri dev
 | `src-tauri/src/` | Rust backend. `lib.rs` registers the Tauri commands and tracks active streams; `config.rs` reads and writes profiles; `keychain.rs` optionally keeps their keys in the macOS Keychain; `artifacts.rs`, `native_events.rs`, `diagnostics.rs` and `updater.rs` cover local file previews, notifications and links, connection diagnosis and the update check; `tunnel.rs` manages SSH port forwards; `hermes/` covers health checks, capability discovery, and the `/v1/runs` and `/v1/responses` stream state machines; `management.rs` talks to the session, skill, model, and cron job endpoints; `bots/` finds the expert bots of a node and reads and writes their files. |
 | `src-tauri/tauri.conf.json`, `src-tauri/capabilities/` | Tauri configuration and the permissions granted to the web view. |
 | `docs/` | Design and implementation notes, written in Chinese. Files `01` to `03` belong to v0.2, files `04` to `06` to v0.3, files `07` and `08` to v0.4. |
-| `.github/workflows/` | `ci.yml` runs the checks, `release.yml` builds and publishes tagged releases. |
+| `.github/workflows/` | `ci.yml` runs the checks, `release.yml` builds and drafts tagged releases. |
 
 ## Checks
 
@@ -74,7 +74,7 @@ python3 tests/run_all.py
 
 ## Releases
 
-`release.yml` builds and publishes a release when a `v*` tag is pushed. The tag has to match the version in `package.json` and `src-tauri/tauri.conf.json`.
+`release.yml` builds and drafts a release when a `v*` tag is pushed. The tag has to match the version in `package.json` and `src-tauri/tauri.conf.json`.
 
 1. Set the new version in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`, then run `npm install` and `cargo check` in `src-tauri` so that both lockfiles record it.
 2. Move the `Unreleased` entries in `CHANGELOG.md` under the new version and date.
@@ -86,7 +86,10 @@ python3 tests/run_all.py
    git push origin vX.Y.Z
    ```
 
-The workflow builds the Apple Silicon and Intel bundles, ad-hoc signs them, writes `SHA256SUMS.txt`, and publishes the release with generated notes. It also attaches a Homebrew cask, `dermes.rb`. With a `HOMEBREW_TAP_TOKEN` secret that can write to `Arismemo/homebrew-tap`, the workflow updates the tap; without it, the log explains how to do so by hand.
+The workflow builds and ad-hoc signs the Apple Silicon and Intel apps. It stages both DMGs, both app archives and `SHA256SUMS.txt` in a draft. The Homebrew cask preview is a separate workflow artifact. The tap is currently unavailable.
+
+5. Download all five assets from the draft and run `shasum -a 256 -c SHA256SUMS.txt`. Verify the disk images, signatures, versions and architectures. Compare each mounted app with its archive.
+6. Add Chinese and English release notes, download links, verification instructions and the comparison with the previous release. Publish a verified stable release as Latest.
 
 To build a signed bundle on your own machine the way the workflow does:
 
