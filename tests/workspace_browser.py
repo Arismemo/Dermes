@@ -77,6 +77,7 @@ def landing(page):
     page.keyboard.press("Meta+b")
     expect(page.locator("nav")).to_have_count(1)
     expect(page.locator("nav")).to_have_css("width", "224px")
+    page.locator("[data-sidebar-shell]").evaluate("el => Promise.all(el.getAnimations().map(a => a.finished))")
     assert page.locator("nav").bounding_box()["width"] == 224
     expect(page.locator("nav")).not_to_contain_text("历史对话")
     expect(page.locator("nav [data-space]")).to_have_count(0)

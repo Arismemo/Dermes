@@ -930,3 +930,48 @@ test("三个高频模态框统一使用原生 <dialog>、模糊标题匹配、�
   const appLines = fs.readFileSync(path.join(here, "..", "App.tsx"), "utf8").split("\n").length;
   assert.ok(appLines < 750, `Expected src/App.tsx < 750 lines, got ${appLines}`);
 });
+
+test("命令面板滚动定位使用未缩放布局坐标，不受 dialog 入场缩放影响", () => {
+  const { CommandPalette, nextPaletteScrollTop } = components("CommandPalette.tsx");
+  const noop = () => {};
+  const html = render(React.createElement(CommandPalette, {
+    open: true,
+    onClose: noop,
+    effectiveCompute: { provider: null, modelId: "m", label: "M", supportsReasoning: false, availableEfforts: [], reasoningEffort: null, hasSessionOverride: false, hasEffortOverride: false, inheritedSummary: "M" },
+    scope: "s",
+    onOpenCompute: noop,
+    onChangeEffort: noop,
+    profiles: [],
+    activeProfileId: "local",
+    connection: null,
+    models: [],
+    threads: [],
+    sidebarPinned: false,
+    canFork: false,
+    jobsAvailable: false,
+    currentWorkingDir: null,
+    bots: [bots[0]],
+    onNewChat: noop,
+    onDefaultChat: noop,
+    onOpenSkills: noop,
+    onOpenRoutines: noop,
+    onOpenMemory: noop,
+    onOpenIdentity: noop,
+    onOpenRoundtable: noop,
+    onSelectBot: noop,
+    onToggleSidebarPin: noop,
+    onSelectProfile: noop,
+    onApplyComputeOverride: noop,
+    onSelectThread: noop,
+    onForkCurrentThread: noop,
+    onSetWorkingDir: noop,
+    onRefreshHealth: noop,
+    onOpenConfig: noop,
+    onOpenSettings: noop,
+    onCycleTheme: noop,
+  }));
+  assert.match(html, /class="relative max-h-72 overflow-y-auto overscroll-contain/);
+  assert.equal(nextPaletteScrollTop({ scrollTop: 0, clientHeight: 288 }, { offsetTop: 722, offsetHeight: 38 }), 472);
+  assert.equal(nextPaletteScrollTop({ scrollTop: 472, clientHeight: 288 }, { offsetTop: 6, offsetHeight: 38 }), 6);
+  assert.equal(nextPaletteScrollTop({ scrollTop: 100, clientHeight: 288 }, { offsetTop: 150, offsetHeight: 38 }), 100);
+});

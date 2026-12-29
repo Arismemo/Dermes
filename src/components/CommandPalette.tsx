@@ -180,6 +180,16 @@ export function fuzzyTitleMatchScore(rawTitle: string, rawQuery: string): number
   return 100 + consecutive * 12 - (span - needleChars.length) * 3;
 }
 
+export function nextPaletteScrollTop(
+  list: { scrollTop: number; clientHeight: number },
+  row: { offsetTop: number; offsetHeight: number },
+) {
+  if (row.offsetTop < list.scrollTop) return row.offsetTop;
+  const bottom = row.offsetTop + row.offsetHeight;
+  if (bottom > list.scrollTop + list.clientHeight) return bottom - list.clientHeight;
+  return list.scrollTop;
+}
+
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   initialQuery = "",
@@ -632,15 +642,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     ? Math.min(selectedIndex, actions.length - 1)
     : 0;
 
-  // 仅滚动结果容器。鼠标停在原处时，滚动引起的 enter 事件不应抢走高亮。
+  // 仅滚动结果容器（基于未缩放布局坐标，不受原生 dialog 入场缩放过渡影响）。鼠标停在原处时，滚动引起的 enter 事件不应抢走高亮。
   usePaletteLayoutEffect(() => {
     const list = results.current;
-    const row = list?.children[activeIndex];
+    const row = list?.children[activeIndex] as HTMLElement | undefined;
     if (!keyboard.current || !list || !row || !actions.length) return;
-    const box = list.getBoundingClientRect();
-    const item = row.getBoundingClientRect();
-    if (item.top < box.top) list.scrollTop -= Math.ceil(box.top - item.top);
-    else if (item.bottom > box.bottom) list.scrollTop += Math.ceil(item.bottom - box.bottom);
+    list.scrollTop = nextPaletteScrollTop(list, row);
   }, [activeIndex, actions.length, open, mode]);
 
   if (!open) return null;
@@ -778,7 +785,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             </div>
           </div>
         ) : (
-          <div ref={results} className="max-h-72 overflow-y-auto overscroll-contain p-1.5 space-y-0.5">
+          <div ref={results} className="relative max-h-72 overflow-y-auto overscroll-contain p-1.5 space-y-0.5">
             {actions.length === 0 ? (
               <div className="py-6 text-center text-xs text-zinc-400">
                 {t("lens.empty")}
