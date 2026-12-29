@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatThread } from "../types.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 
 export type Target = { profileId: string; botId: string; sessionId: string };
 export type ReviewScope = { sessionId: string; cwd: string; generation: number; revision: number; reviewId: number };
@@ -41,7 +42,7 @@ function gitPath(raw: string, prefix = false) {
   return prefix ? name.replace(/^[ab]\//, "") : name;
 }
 
-export function parseUnifiedDiff(raw: string) {
+export function parseUnifiedDiff(raw: string, t: Translator = defaultTranslator) {
   const buffer = new Uint8Array(MAX_DIFF_BYTES);
   const { read } = new TextEncoder().encodeInto(raw.slice(0, MAX_DIFF_BYTES + 1), buffer);
   const lines = raw.slice(0, read).split(/\r?\n/);
@@ -69,7 +70,7 @@ export function parseUnifiedDiff(raw: string) {
       incomplete ||= old > 0 || next > 0;
       old = Number(hunk[1] ?? 1);
       next = Number(hunk[2] ?? 1);
-      file ??= start("工作区");
+      file ??= start(t("rollback.workspaceFallback"));
       file.lines.push({ kind: "hunk", text: line });
     } else if (file && (old > 0 || next > 0) && !line.startsWith("\\")) {
       const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "context";
@@ -109,15 +110,24 @@ export function fileTurn(message: ChatMessage) {
     !!message.toolCalls?.some(call => call?.status === "done" && tools.has(call.name));
 }
 
-export function describeRestore(result: RestoreOutcome, hash: string) {
-  const title = { success: "已将工作区文件恢复至检查点", partial: "部分恢复", failed: "恢复失败", unknown: "恢复结果未知" };
+export function describeRestore(
+  result: RestoreOutcome,
+  hash: string,
+  t: Translator = defaultTranslator,
+) {
+  const title = {
+    success: t("rollback.restoreSuccess"),
+    partial: t("rollback.restorePartial"),
+    failed: t("rollback.restoreFailed"),
+    unknown: t("rollback.restoreUnknown"),
+  };
   return [
     (title[result.status] ?? title.unknown) + " " + hash.slice(0, 8),
-    result.restoredFiles != null && `恢复 ${result.restoredFiles} 个文件`,
-    result.skippedUserEdits > 0 && `保留手改 ${result.skippedUserEdits} 个`,
-    result.skippedOversize > 0 && `跳过大文件 ${result.skippedOversize} 个`,
-    result.failedDeletes > 0 && `删除失败 ${result.failedDeletes} 个`,
-    result.historyRemoved != null ? `移除聊天记录 ${result.historyRemoved} 条` : "聊天历史待核实",
+    result.restoredFiles != null && t("rollback.restoredFiles", { n: result.restoredFiles }),
+    result.skippedUserEdits > 0 && t("rollback.skippedUserEdits", { n: result.skippedUserEdits }),
+    result.skippedOversize > 0 && t("rollback.skippedOversize", { n: result.skippedOversize }),
+    result.failedDeletes > 0 && t("rollback.failedDeletes", { n: result.failedDeletes }),
+    result.historyRemoved != null ? t("rollback.historyRemoved", { n: result.historyRemoved }) : t("rollback.historyPending"),
     result.detail,
   ].filter(Boolean).join(" · ");
 }

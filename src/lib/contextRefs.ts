@@ -1,6 +1,7 @@
 import { splitFeedback } from "./structuredFeedback.ts";
 import { makeSnippet, toStoredPastedSnippets, validatePaste } from "./pastedSnippets.ts";
 import { isSecretFile } from "./attachments.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 import type { MentionCandidate, WorkspacePathCandidate } from "../types.ts";
 
 export interface WorkspaceScope {
@@ -52,10 +53,16 @@ export function extractWorkspaceRefTokens(text: string, bots: Set<string>, skill
   return { includeGitDiff, filePaths: [...files] };
 }
 
-export function mergeMentions(primary: MentionCandidate[], query: string, paths: WorkspacePathCandidate[], known: Set<string>) {
+export function mergeMentions(
+  primary: MentionCandidate[],
+  query: string,
+  paths: WorkspacePathCandidate[],
+  known: Set<string>,
+  t: Translator = defaultTranslator,
+) {
   const workspace: MentionCandidate[] = [];
   if ("diff".startsWith(query.toLowerCase()) && !known.has("diff")) {
-    workspace.push({ kind: "diff", name: "diff", label: "Git", description: "当前 Git 未提交变更" });
+    workspace.push({ kind: "diff", name: "diff", label: "Git", description: t("mention.gitDiff") });
   }
   for (const { relativePath: name, isDir } of paths) {
     if (!isSecretRelativePath(name) && !known.has(name.toLowerCase()) && !/^(git-)?diff$/i.test(name)) {

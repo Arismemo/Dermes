@@ -1,4 +1,5 @@
 import { useI18n } from "../lib/i18n";
+import { formatNumberForLocale } from "../lib/preferences";
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { X } from "lucide-react";
@@ -8,7 +9,6 @@ import { estimate, type Breakdown } from "../lib/context";
 
 const labels = ["context.system", "context.memory", "context.skills", "context.history", "context.tools"] as const;
 const colors = ["bg-indigo-500", "bg-rose-400", "bg-amber-400", "bg-teal-500", "bg-sky-500"];
-const fmt = (n: number) => n.toLocaleString("zh-CN");
 
 interface Props {
   target: Target | null;
@@ -18,7 +18,8 @@ interface Props {
 }
 
 export function ContextBreakdownModal({target, messages, onCompact, onClose}: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const fmt = (n: number) => formatNumberForLocale(n, locale);
   const dialog = useRef<HTMLDialogElement>(null);
   const [remote, setRemote] = useState<Breakdown | null>();
   const [notice, setNotice] = useState("");

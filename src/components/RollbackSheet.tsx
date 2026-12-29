@@ -3,6 +3,7 @@ import { useI18n } from "../lib/i18n";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { History, X } from "lucide-react";
+import { errorText } from "../hooks/shared";
 import { parseUnifiedDiff, type DiffLine, type CheckpointList, type Preview, type ReviewScope, type Target } from "../lib/rollback";
 
 type Props = {
@@ -134,7 +135,7 @@ function DiffPreview({ source }: { source: DiffLine[] }) {
 }
 
 export function RollbackSheet({ target, initialFilePath, streaming, workingDir, onClose, onRestore }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [list, setList] = useState<CheckpointList>();
   const [hash, select] = useState<string>();
@@ -146,7 +147,7 @@ export function RollbackSheet({ target, initialFilePath, streaming, workingDir, 
   const inFlight = useRef(false);
   const disconnected = useRef(false);
   const scope = list?.scope;
-  const parsed = useMemo(() => patch && parseUnifiedDiff(patch.diff), [patch]);
+  const parsed = useMemo(() => patch && parseUnifiedDiff(patch.diff, t), [patch, t]);
   const [selectedIndex, setIndex] = useState<number | null>(null);
   const fileMatch = useMemo(() => resolveDiffFileMatch(parsed?.files ?? [], initialFilePath), [parsed, initialFilePath]);
   const index = selectedIndex ?? fileMatch.index;
@@ -177,7 +178,7 @@ export function RollbackSheet({ target, initialFilePath, streaming, workingDir, 
     invoke<Preview>(id ? "fetch_checkpoint_diff" : "fetch_session_total_diff",
       { ...target, scope, ...(id && { hash: id }) }).then(result => {
         if (request.current === seq) setPatch(result);
-      }).catch(err => { if (request.current === seq) setError(String(err)); });
+      }).catch(err => { if (request.current === seq) setError(errorText(err, locale)); });
   }
 
   useEffect(() => {
@@ -220,7 +221,7 @@ export function RollbackSheet({ target, initialFilePath, streaming, workingDir, 
       await onRestore(scope, hash, patch.permit);
     } catch (err) {
       setPatch(undefined);
-      setError(String(err));
+      setError(errorText(err, locale));
       inFlight.current = false;
       save(false);
     }

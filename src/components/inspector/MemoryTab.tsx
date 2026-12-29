@@ -1,4 +1,6 @@
 import { useI18n } from "../../lib/i18n";
+import { localizeErrorMessage } from "../../lib/apiErrors";
+import { errorText } from "../../hooks/shared";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw } from "lucide-react";
@@ -13,7 +15,7 @@ type Props = { profileId: string; baseUrl: string; botId: string; isLocal: boole
 // Mounted only while inspecting memory. The parent keys the panel by endpoint and identity.
 // Both drafts live only here. Switching files never sends the other file's contents to Rust.
 export function MemoryTab({ profileId, baseUrl, botId, isLocal, sshTarget }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const files = { agent: t("memory.agent"), user: t("memory.user") };
   const [kind, setKind] = useState<Kind>("agent");
   const [editors, setEditors] = useState<Partial<Record<Kind, Editor>>>({});
@@ -35,13 +37,13 @@ export function MemoryTab({ profileId, baseUrl, botId, isLocal, sshTarget }: Pro
         if (state.botId !== botId) throw new Error(t("memory.changed"));
         const f = state.file;
         if (!f) {
-          setUnavailable(state.unavailable || t("memory.unavailable"));
+          setUnavailable(state.unavailable ? localizeErrorMessage(state.unavailable, locale) : t("memory.unavailable"));
           return;
         }
         if (!f.revision || typeof f.content !== "string") throw new Error(t("memory.invalid"));
         setEditors(prev => ({ ...prev, [kind]: { ...f, text: f.content, canEdit: Boolean(state.canEdit) } }));
       })
-      .catch(err => { if (current) setError(String(err)); });
+      .catch(err => { if (current) setError(errorText(err, locale)); });
     return () => { current = false; };
   }, [profileId, baseUrl, isLocal, sshTarget, botId, kind, reload, editor]);
 
@@ -63,7 +65,7 @@ export function MemoryTab({ profileId, baseUrl, botId, isLocal, sshTarget }: Pro
       setEditors(prev => ({ ...prev, [kind]: { ...file, text: file.content, canEdit: true } }));
       setSaved(true);
     } catch (err) {
-      setError(String(err));
+      setError(errorText(err, locale));
     } finally {
       setSaving(false);
     }

@@ -1,3 +1,18 @@
+export type ImplicitPromptKind = "paste" | "quote" | "note";
+
+// Language-neutral implicit instructions sent to the model when the user submits
+// attachments, selection quotes, or inline plan comments without typing text.
+// Separating these from localized UI labels keeps model prompts invariant across UI locales.
+export const IMPLICIT_MODEL_PROMPTS: Record<ImplicitPromptKind, string> = {
+  paste: "Review the provided attachments and respond in the language of the conversation or content.",
+  quote: "Explain the quoted excerpts in the language of the conversation or excerpts.",
+  note: "Revise the plan according to the inline comments in the language of the plan and comments.",
+};
+
+export function resolveImplicitTurnPrompt(kind: ImplicitPromptKind): string {
+  return IMPLICIT_MODEL_PROMPTS[kind];
+}
+
 export const PLAN_MODE_SYSTEM_CONSTRAINT = [
   "<planning_mode_constraint>",
   "Use only read-only search and inspection. Do not create, modify, overwrite or delete files or run commands with side effects.",

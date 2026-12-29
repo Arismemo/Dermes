@@ -79,7 +79,7 @@ export function useCheckpointRollback({
     restoring.current = true;
     try {
       const result = await invoke<RestoreOutcome>("restore_session_checkpoint", { ...target, scope: review, hash, permit });
-      const message = describeRestore(result, hash);
+      const message = describeRestore(result, hash, t);
       const note = { key: auditKey, at: Date.now(), note: new Date().toLocaleString() + " · " + message };
       appendRollbackNote(note);
 

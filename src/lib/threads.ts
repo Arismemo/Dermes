@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatThread, ModelOption, PendingApproval, PendingClarify } from "../types.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 
 /** 会话键的前缀：同一对话的各轮在服务端归到同一个会话名下 */
 const SESSION_KEY_PREFIX = "dermes-";
@@ -63,7 +64,7 @@ export function lastCommittedResponseId(messages: ChatMessage[]): string | null 
  * 没等到答复的审批卡片收起，再把 lastResponseId 修到最后一条真正完成的回答上。
  * 结构不对的条目直接丢掉。
  */
-export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
+export function sanitizeStoredThreads(raw: unknown, t: Translator = defaultTranslator): ChatThread[] {
   if (!Array.isArray(raw)) return [];
   const result: ChatThread[] = [];
   for (const item of raw as unknown[]) {
@@ -95,7 +96,7 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
           steeredNotes: undefined,
         }),
         ...(Array.isArray(closed.additions) && { additions: closed.additions.map(a =>
-          a.status === "pending" ? { ...a, status: "failed" as const, error: "上次关闭时未确认送达" } : a) }),
+          a.status === "pending" ? { ...a, status: "failed" as const, error: t("message.steerClosedUnconfirmed") } : a) }),
         toolCalls: Array.isArray(closed.toolCalls)
           ? closed.toolCalls.map((call) =>
               call && typeof call === "object"
@@ -180,7 +181,8 @@ export function forkThreadAt(
   thread: ChatThread,
   messageId: string,
   newId: string,
-  now: number
+  now: number,
+  t: Translator = defaultTranslator,
 ): ChatThread {
   const index = thread.messages.findIndex((message) => message.id === messageId);
   const cut = index >= 0 ? index + 1 : thread.messages.length;
@@ -196,7 +198,7 @@ export function forkThreadAt(
   // 只有当 App.tsx 调用服务端 fork_session 成功拿到全新的 forkedSessionId 后，才填入 remoteSessionId 并关掉 seedHistoryOnce。
   return {
     id: newId,
-    title: `${thread.title || "新对话"}（分支）`,
+    title: t("thread.branchTitle", { title: thread.title || t("sidebar.untitled") }),
     ...(thread.noTools && { noTools: true }),
     profileId: thread.profileId,
     // 分支还是同一位专家分身的对话：在分支里说的话照样发给它。

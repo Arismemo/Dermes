@@ -1,13 +1,15 @@
 import type { ChatMessage, ChatThread, LoadedSessionDetail, RemoteMessageItem, RemoteSessionSummary } from "../types.ts";
 import { visibleUserMessage } from "./contextRefs.ts";
 import { validAnchor } from "./additions.ts";
+import { defaultTranslator, EN_US, JA_JP, ZH_CN, type Translator } from "./i18n.ts";
 import { knownReadOnly, sessionKeyOf } from "./threads.ts";
 
 export type SessionPage = { sessions: RemoteSessionSummary[]; nextOffset: number | null };
 
 export async function collectSessions(
   fetchPage: (offset: number) => Promise<SessionPage>,
-  cancelled: () => boolean
+  cancelled: () => boolean,
+  t: Translator = defaultTranslator,
 ): Promise<RemoteSessionSummary[]> {
   const sessions = new Map<string, RemoteSessionSummary>();
   let offset = 0;
@@ -20,7 +22,7 @@ export async function collectSessions(
     }
     if (page.nextOffset === null) break;
     if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset) {
-      throw new Error("服务端会话分页没有前进");
+      throw new Error(t("directory.paginationStalled"));
     }
     offset = page.nextOffset;
   }
@@ -31,13 +33,29 @@ export function scopeKey(profile: string, bot: string, id: string) {
   return JSON.stringify([profile, bot, id]);
 }
 
-export const UNTITLED_SESSION = "新会话";
+export const UNTITLED_SESSION = ZH_CN["session.untitled"];
 
-export function sessionThread(profileId: string, botId: string, row: RemoteSessionSummary, native = false): ChatThread {
+const UNTITLED_SESSION_TITLES = new Set([
+  ZH_CN["session.untitled"],
+  EN_US["session.untitled"],
+  JA_JP["session.untitled"],
+]);
+
+export function isUntitledSessionTitle(title?: string | null): boolean {
+  return !title || UNTITLED_SESSION_TITLES.has(title);
+}
+
+export function sessionThread(
+  profileId: string,
+  botId: string,
+  row: RemoteSessionSummary,
+  native = false,
+  t: Translator = defaultTranslator,
+): ChatThread {
   const key = scopeKey(profileId, botId, row.id);
   return {
     id: "remote:" + key, profileId, botId, remoteSessionId: row.id,
-    sessionKey: sessionKeyOf(encodeURIComponent(key)), title: row.title || UNTITLED_SESSION,
+    sessionKey: sessionKeyOf(encodeURIComponent(key)), title: row.title || t("session.untitled"),
     source: row.source, sessionModel: row.model, updatedAt: row.updatedAtMs, lastResponseId: null, messages: [],
     // Hermes gateway/session_api_turn.py 在接收输入前检查原会话的来源。
     readOnly: native ? Boolean(row.archived) : knownReadOnly(row.source, row.archived),
@@ -47,7 +65,8 @@ export function sessionThread(profileId: string, botId: string, row: RemoteSessi
 
 export function historyRows(
   profileId: string, botId: string, rows: RemoteSessionSummary[],
-  threads: ChatThread[], hidden: string[], native = false
+  threads: ChatThread[], hidden: string[], native = false,
+  t: Translator = defaultTranslator,
 ) {
   const removed = new Set(hidden);
   const visible = (id: string) => !removed.has(id) && !removed.has(scopeKey(profileId, botId, id));
@@ -57,10 +76,10 @@ export function historyRows(
   for (const row of rows) {
     if (!visible(row.id)) continue;
     const thread = byId.get(row.id);
-    const stub = sessionThread(profileId, botId, row, native);
+    const stub = sessionThread(profileId, botId, row, native, t);
     result.push(thread ? {
       ...thread, sessionModel: row.model ?? thread.sessionModel, source: stub.source, archived: stub.archived, readOnly: stub.readOnly || (!native && thread.readOnly),
-      title: row.title === "新对话" ? thread.title : row.title,
+      title: row.title === ZH_CN["sidebar.untitled"] ? thread.title : row.title,
       updatedAt: Math.max(thread.updatedAt, row.updatedAtMs),
     } : stub);
   }

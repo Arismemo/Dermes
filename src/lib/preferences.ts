@@ -125,12 +125,33 @@ export function resolveUiLocale(
   return "en";
 }
 
+let activeUiLocale: ResolvedLocale = "zh-CN";
+
+export function getActiveUiLocale(): ResolvedLocale {
+  return activeUiLocale;
+}
+
+export function setActiveUiLocale(locale: ResolvedLocale): void {
+  activeUiLocale = locale;
+}
+
+const NUMBER_LOCALE_MAP: Record<ResolvedLocale, string> = {
+  "zh-CN": "zh-CN",
+  en: "en-US",
+  ja: "ja-JP",
+};
+
+export function formatNumberForLocale(n: number, locale: ResolvedLocale = activeUiLocale): string {
+  return n.toLocaleString(NUMBER_LOCALE_MAP[locale] ?? locale);
+}
+
 /** 同步将外观、语言与阅读字号应用到 DOM 根节点 */
 export function applyPreferencesToDom(
   prefs: UiPreferences,
   locale: ResolvedLocale,
   systemPrefersDark: boolean
 ): void {
+  activeUiLocale = locale;
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   const dark = resolveIsDark(prefs.theme, systemPrefersDark);

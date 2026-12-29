@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, ExternalLink, FolderOpen, Monitor, Moon, Pencil, Plus, RefreshCw, Sun, Trash2, X } from "lucide-react";
 import type { BootstrapState, ConnectionStatus, ProfilePublic } from "../types";
 import { useI18n, type TranslationKey } from "../lib/i18n";
+import { errorText } from "../hooks/shared";
 import { NodeDiagnosisCard } from "./NodeDiagnosisCard";
 import { NodeBadges, NodeForm } from "./settings/NodeForm";
 import { NotificationOptions } from "./settings/NotificationOptions";
@@ -44,7 +45,7 @@ const shortcuts: [string, TranslationKey][] = [
 export function SettingsModal({ initialTab = "appearance", onClose, preferences: prefs, systemLocale, onUpdatePreferences: update,
   profiles, activeProfileId, connection, checkingHealth, isStreaming, isLocalGateway, onSelectProfile,
   onRefreshHealth, onProfilesChanged, onOpenConfigInEditor }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   // undefined shows the list, null opens a blank form, otherwise freeze the public edit snapshot.
@@ -87,7 +88,7 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
         onProfilesChanged(next, id);
         reset();
       }
-      setError(String(err));
+      setError(errorText(err, locale));
     } finally {
       setSaving(false);
     }

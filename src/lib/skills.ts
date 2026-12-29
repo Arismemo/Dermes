@@ -1,5 +1,6 @@
 import { parse } from "yaml";
 import type { ManagedSkillItem, SkillSummary } from "../types.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 
 /** Hermes 模型技能索引的默认单条简介长度建议上限 */
 export const SKILL_DESC_RECOMMENDED_LIMIT = 60;
@@ -35,6 +36,7 @@ export interface SkillEntry {
 
 export function normalizeSkillInstallTarget(
   raw: string,
+  t: Translator = defaultTranslator,
 ): { ok: true; identifier: string } | { ok: false; error: string } {
   let id = raw.trim();
   if (/^hermes:/i.test(id)) {
@@ -51,10 +53,10 @@ export function normalizeSkillInstallTarget(
         throw Error();
       id = link.searchParams.get("identifier")!.trim();
     } catch {
-      return { ok: false, error: "无法解析安装链接，请检查 identifier" };
+      return { ok: false, error: t("skills.err.invalidInstallLink") };
     }
   }
-  if (/^clawhub\//i.test(id)) return { ok: false, error: "ClawHub 来源已停用，请改用 GitHub owner/repo/skill" };
+  if (/^clawhub\//i.test(id)) return { ok: false, error: t("skills.err.clawhubDeprecated") };
   const url = id.startsWith("https://");
   const parts = (url ? id.slice(8) : id).split("/");
   if (
@@ -65,7 +67,7 @@ export function normalizeSkillInstallTarget(
   ) {
     return {
       ok: false,
-      error: "请输入 official/分类/名、GitHub owner/repo/skill 或不带凭据的 https://…/SKILL.md",
+      error: t("skills.err.invalidIdentifier"),
     };
   }
   return { ok: true, identifier: id };
@@ -75,8 +77,10 @@ export function normalizeSkillInstallTarget(
 export function buildDefaultSkillMarkdown(
   rawName = "my-workflow",
   category = "general",
-  description = "简述这项技能解决什么任务（建议 60 字以内）",
+  description?: string,
+  t: Translator = defaultTranslator,
 ): string {
+  const resolvedDesc = description ?? t("skills.tpl.description");
   const slug =
     rawName
       .trim()
@@ -92,7 +96,7 @@ export function buildDefaultSkillMarkdown(
   return [
     "---",
     `name: ${slug}`,
-    `description: "${description.replace(/"/g, "'")}"`,
+    `description: "${resolvedDesc.replace(/"/g, "'")}"`,
     "version: 1.0.0",
     "metadata:",
     "  hermes:",
@@ -103,22 +107,22 @@ export function buildDefaultSkillMarkdown(
     `# ${slug}`,
     "",
     "## When to Use",
-    "说明触发并加载该技能的具体任务场景或前置信号。",
+    t("skills.tpl.whenToUse"),
     "",
     "## Procedure",
-    "1. 第一步检查与收集上下文",
-    "2. 第二步执行核心命令或工具调用",
+    t("skills.tpl.step1"),
+    t("skills.tpl.step2"),
     "",
     "## Pitfalls",
-    "- 记录已知的易错点与规避办法",
+    t("skills.tpl.pitfalls"),
     "",
     "## Verification",
-    "说明如何验证执行结果已达成预期。",
+    t("skills.tpl.verification"),
     "",
   ].join("\n");
 }
 
-export function inspectSkillFrontmatter(markdown: string) {
+export function inspectSkillFrontmatter(markdown: string, t: Translator = defaultTranslator) {
   const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
   let data;
   try {
@@ -130,13 +134,13 @@ export function inspectSkillFrontmatter(markdown: string) {
   const description = typeof data?.description === "string" ? data.description.trim() : "";
   const category = data?.metadata?.hermes?.category ?? data?.category ?? "general";
   const error = !data
-    ? "请用两行 --- 包裹有效的 YAML Frontmatter"
+    ? t("skills.err.frontmatterMissing")
     : !VALID_SKILL_SLUG.test(name)
-      ? "name 需为 1–64 位小写字母、数字、连字符或下划线，以字母或数字开头"
+      ? t("skills.err.invalidName")
       : !description
-        ? "description 不能为空"
+        ? t("skills.err.emptyDescription")
         : typeof category !== "string" || !VALID_SKILL_SLUG.test(category)
-          ? "分类格式有误"
+          ? t("skills.err.invalidCategory")
           : undefined;
   return { valid: !error, name, description, category, error };
 }
@@ -190,10 +194,10 @@ export function filterManagedSkills(
 }
 
 /** 组装交给当前会话输入框的 `/learn` 提炼草稿文本 */
-export function composeLearnDraft(sourceInput?: string): string {
+export function composeLearnDraft(sourceInput?: string, t: Translator = defaultTranslator): string {
   const clean = (sourceInput || "").trim();
   if (!clean) {
-    return "/learn 请将我们刚才在本次对话中验证通过的操作流程、关键命令与避坑要点，按标准规范提炼保存为一个可复用的 Skill：";
+    return t("skills.learnDraftPrompt");
   }
   return `/learn ${clean}`;
 }

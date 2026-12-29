@@ -1,4 +1,6 @@
 import { useI18n, type Translator } from "../../lib/i18n";
+import { localizeErrorMessage } from "../../lib/apiErrors";
+import { errorText } from "../../hooks/shared";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
@@ -82,14 +84,14 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
   );
   const [target, setTarget] = useState(current ? (entry.installTarget ?? "") : "");
   const [material, setMaterial] = useState("");
+  const { t, locale } = useI18n();
   const [edit, setEdit] = useState<{ path?: string; original?: string; content: string }>();
-  const header = useMemo(() => inspectSkillFrontmatter(edit?.content ?? ""), [edit]);
+  const header = useMemo(() => inspectSkillFrontmatter(edit?.content ?? "", t), [edit, t]);
   const count = Array.from(header.description).length;
   const skills = workspace?.skills ?? [];
   const matches = useMemo(() => filterManagedSkills(skills, query, filter), [skills, query, filter]);
   const request = useRef(0);
-  const targetInfo = normalizeSkillInstallTarget(target);
-  const { t } = useI18n();
+  const targetInfo = normalizeSkillInstallTarget(target, t);
   const writing = !!busy && busy !== "loading";
   const back = () => {
     if (edit) setEdit(undefined);
@@ -98,7 +100,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
   };
   const guard = useInspectorGuard({
     busy: writing,
-    dirty: !!edit && edit.content !== (edit.original ?? buildDefaultSkillMarkdown())
+    dirty: !!edit && edit.content !== (edit.original ?? buildDefaultSkillMarkdown(undefined, undefined, undefined, t))
       || !!material.trim() || !!target.trim() && target !== entry.installTarget,
     back: edit ? back : undefined,
     cancelConfirmation: deleting ? () => setDeleting("") : !edit && tab ? back : undefined,
@@ -120,7 +122,10 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
         setError(t("skills.noInstall"));
       }
     } catch (e) {
-      if (id === request.current) setError(afterWrite ? t("skills.refreshFailed", { error: String(e) }) : String(e));
+      if (id === request.current) {
+        const errMsg = errorText(e, locale);
+        setError(afterWrite ? t("skills.refreshFailed", { error: errMsg }) : errMsg);
+      }
     } finally {
       if (id === request.current) setBusy("");
     }
@@ -150,7 +155,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
       await load(true);
     } catch (e) {
       if (id === request.current) {
-        setError(String(e));
+        setError(errorText(e, locale));
         setBusy("");
         setDeleting("");
       }
@@ -172,7 +177,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
         setDeleting("");
       }
     } catch (e) {
-      if (id === request.current) setError(String(e));
+      if (id === request.current) setError(errorText(e, locale));
     } finally {
       if (id === request.current) setBusy("");
     }
@@ -273,7 +278,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                         setTab(null);
                         setWarning("");
                         setError("");
-                        setEdit({ content: buildDefaultSkillMarkdown() });
+                        setEdit({ content: buildDefaultSkillMarkdown(undefined, undefined, undefined, t) });
                       }}
                     >
                       {t("skills.write")}
@@ -320,7 +325,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                     className="flex gap-2"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      onInsert(composeLearnDraft(material));
+                      onInsert(composeLearnDraft(material, t));
                     }}
                   >
                     <input
@@ -338,7 +343,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
           </>
         )}
         {(warning || workspace?.warning) && (
-          <p className="px-4 py-2 text-amber-600">{warning || workspace?.warning}</p>
+          <p className="px-4 py-2 text-amber-600">{localizeErrorMessage(warning || workspace?.warning || "", locale)}</p>
         )}
         {error && (
           <p
@@ -563,7 +568,7 @@ export function ProjectSkillsTrustBar({
   ignored: React.MutableRefObject<Set<string>>;
   onChanged: Props["onChanged"];
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [probe, setProbe] = useState<ProjectSkillsProbe>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -590,10 +595,10 @@ export function ProjectSkillsTrustBar({
         confirmed: true,
       });
       setProbe(undefined);
-      setError(result?.warning ?? "");
+      setError(result?.warning ? localizeErrorMessage(result.warning, locale) : "");
       onChanged(scope);
     } catch (e) {
-      setError(String(e));
+      setError(errorText(e, locale));
     } finally {
       setBusy(false);
     }

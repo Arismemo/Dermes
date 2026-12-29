@@ -146,11 +146,12 @@ def appearance(page):
     theme("dark", "light", "dark")
     shot(page, "settings-dark-ja")
     page.wait_for_function("syncs.at(-1).theme==='dark'")
-    # With the module blocked, only the synchronous head script can set the first paint.
+    # With the module blocked, only the synchronous head script can set the first paint and html[lang].
     page.route("**/assets/*.js", lambda route: route.abort())
     page.reload()
     expect(page.locator("#root")).to_be_empty()
     expect(page.locator("html")).to_have_css("color-scheme", "dark")
+    expect(page.locator("html")).to_have_attribute("lang", "ja")
 
 
 def commands(page):
@@ -228,6 +229,26 @@ def interaction(page):
     editor.fill("ctrl")
     editor.press("Control+Enter")
     page.wait_for_function("calls.some(r=>r.cmd==='send_message' && r.payload.prompt==='ctrl')")
+    # Empty-text attachment submission keeps model payload invariant across UI languages while localizing the bubble.
+    snippet = "\n".join(f"line {i}" for i in range(22))
+    for lang, expected_bubble in [("en", "Review these attachments"), ("zh-CN", "看一下这些内容")]:
+        press("Meta+,")
+        dialog.locator("select").select_option(lang)
+        press("Escape")
+        editor.evaluate(
+            """(el, text) => {
+              const dt = new DataTransfer();
+              dt.setData('text/plain', text);
+              el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+            }""",
+            snippet,
+        )
+        expect(page.locator("button[data-pasted]")).to_have_count(1)
+        editor.press("Meta+Enter")
+        expect(page.locator("main [data-user-bubble]").last).to_have_text(expected_bubble)
+    implicit_prompts = page.evaluate("calls.filter(r=>r.cmd==='send_message').slice(-2).map(r=>r.payload.prompt)")
+    assert len(implicit_prompts) == 2 and implicit_prompts[0] == implicit_prompts[1], implicit_prompts
+    assert "看一下这些内容" not in implicit_prompts[0]
 
 
 def nodes(page):

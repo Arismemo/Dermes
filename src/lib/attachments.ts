@@ -1,4 +1,5 @@
 import type { ComposerAttachment } from "../types.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 
 /** 超过这个大小的图片不收 */
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -80,7 +81,7 @@ function readAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error ?? new Error("读取文件失败"));
+    reader.onerror = () => reject(reader.error ?? new Error("file_read_failed"));
     reader.readAsDataURL(file);
   });
 }
@@ -102,7 +103,7 @@ async function decodeImage(file: File): Promise<ImageBitmap | HTMLImageElement> 
     };
     image.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error("图片解码失败"));
+      reject(new Error("image_decode_failed"));
     };
     image.src = url;
   });
@@ -119,7 +120,7 @@ function drawToJpeg(
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
   const context = canvas.getContext("2d");
-  if (!context) throw new Error("画布不可用");
+  if (!context) throw new Error("canvas_unavailable");
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(source, 0, 0, canvas.width, canvas.height);
@@ -132,7 +133,7 @@ async function shrinkImage(file: File): Promise<string> {
     const { width, height } = decoded;
     // 尺寸为 0 或不是有限数时缩不出图：0×0 会画出一块空白的 1×1，NaN 会把画布尺寸弄坏
     if (!width || !height || !Number.isFinite(width) || !Number.isFinite(height)) {
-      throw new Error("无效的图片尺寸");
+      throw new Error("invalid_image_dimensions");
     }
     const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(width, height));
     const lossless = file.type === "image/png" || file.type === "image/gif";
@@ -159,34 +160,37 @@ async function shrinkImage(file: File): Promise<string> {
  * 把贴进来或拖进来的文件变成输入框里的一条附件。
  * 图片压成缩略图；代码和文本（SVG 也算）读成文字；其余的说明为什么不收。
  */
-export async function fileToAttachment(file: File): Promise<IngestOutcome> {
+export async function fileToAttachment(
+  file: File,
+  t: Translator = defaultTranslator,
+): Promise<IngestOutcome> {
   if (!isSvgFile(file) && file.type.startsWith("image/")) {
     if (file.size > MAX_IMAGE_BYTES) {
-      return { skipped: `图片超过 8MB，没有带上：${file.name}` };
+      return { skipped: t("attachment.imageTooLarge", { name: file.name }) };
     }
     try {
       return {
         attachment: {
           id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           kind: "image",
-          name: file.name || "截图",
+          name: file.name || t("attachment.defaultImageName"),
           dataUrl: await shrinkImage(file),
         },
       };
     } catch {
-      return { skipped: `这个图片读不出来，先转成 PNG 或 JPG 再试：${file.name}` };
+      return { skipped: t("attachment.imageDecodeFailed", { name: file.name }) };
     }
   }
   if (isSecretFile(file)) {
-    return { skipped: `看起来是密钥或环境变量文件，就不带进对话了：${file.name}` };
+    return { skipped: t("attachment.secretSkipped", { name: file.name }) };
   }
   if (isTextFile(file)) {
     if (file.size > MAX_TEXT_BYTES) {
-      return { skipped: `文件超过 200KB，没有带上：${file.name}` };
+      return { skipped: t("attachment.textTooLarge", { name: file.name }) };
     }
     const textContent = await file.text();
     if (textContent.includes("\0")) {
-      return { skipped: `看起来是二进制文件，没有带上：${file.name}` };
+      return { skipped: t("attachment.binarySkipped", { name: file.name }) };
     }
     return {
       attachment: {
@@ -198,7 +202,7 @@ export async function fileToAttachment(file: File): Promise<IngestOutcome> {
     };
   }
   return {
-    skipped: `暂不支持这个文件类型（可以贴图，也可以拖入代码和文本文件）：${file.name}`,
+    skipped: t("attachment.unsupportedType", { name: file.name }),
   };
 }
 

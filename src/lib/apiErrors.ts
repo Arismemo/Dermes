@@ -1,4 +1,6 @@
-import { ZH_CN, type Translator } from "./i18n.ts";
+import { defaultTranslator, ZH_CN, type Translator } from "./i18n.ts";
+import { getActiveUiLocale, type ResolvedLocale } from "./preferences.ts";
+import { localizeBackendError } from "./strings/backendErrors.ts";
 import type { ChatMessage, ChatThread } from "../types.ts";
 import { sessionKeyOf } from "./threads.ts";
 
@@ -88,7 +90,28 @@ export function completedPairs(messages: ChatMessage[]) {
   return pairs;
 }
 
-export function prepareReadonlyContinuation(source: ChatThread, newThreadId: string, now = Date.now()) {
+export function localizeErrorMessage(
+  rawMessage: string,
+  locale: ResolvedLocale = getActiveUiLocale(),
+  code?: string | null,
+): string {
+  return localizeBackendError(rawMessage, locale, code);
+}
+
+export function localizedErrorText(
+  error: unknown,
+  locale: ResolvedLocale = getActiveUiLocale(),
+): string {
+  const parsed = apiFailure(error);
+  return localizeBackendError(parsed.message, locale, parsed.code);
+}
+
+export function prepareReadonlyContinuation(
+  source: ChatThread,
+  newThreadId: string,
+  now = Date.now(),
+  t: Translator = defaultTranslator,
+) {
   const all = completedPairs(source.messages);
   const kept = all.slice(-MAX_SEED_TURNS);
   let truncatedChars = false;
@@ -105,7 +128,8 @@ export function prepareReadonlyContinuation(source: ChatThread, newThreadId: str
   });
   const targetBotId = source.botId || "default";
   const newThread: ChatThread = {
-    id: newThreadId, profileId: source.profileId, botId: targetBotId, title: source.title + " · 继续",
+    id: newThreadId, profileId: source.profileId, botId: targetBotId,
+    title: t("thread.continueTitle", { title: source.title }),
     sessionKey: sessionKeyOf(newThreadId), lastResponseId: null, seedHistoryOnce: true,
     workingDir: source.workingDir ?? null, modelOverride: source.modelOverride ?? null,
     messages, updatedAt: now,

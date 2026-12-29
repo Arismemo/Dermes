@@ -1,11 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_UI_PREFERENCES, UI_PREFS_STORAGE_KEY, cycleThemePreference, loadUiPreferences,
+  DEFAULT_UI_PREFERENCES, UI_PREFS_STORAGE_KEY, cycleThemePreference, formatNumberForLocale, loadUiPreferences,
   resolveIsDark, resolveUiLocale, sanitizePreferences, saveUiPreferences,
 } from "./preferences.ts";
 import { translate, ZH_CN, EN_US, JA_JP } from "./i18n.ts";
-import { parseSlashCommand } from "./composerInput.ts";
+import { matchMentions, parseSlashCommand } from "./composerInput.ts";
+import { fileToAttachment, MAX_IMAGE_BYTES } from "./attachments.ts";
+import { mergeMentions } from "./contextRefs.ts";
+import { forkThreadAt, sanitizeStoredThreads } from "./threads.ts";
+import { describeRestore } from "./rollback.ts";
+import { directoryFailure, emptyDirectory } from "./sessionDirectory.ts";
+import { buildDefaultSkillMarkdown, inspectSkillFrontmatter, normalizeSkillInstallTarget } from "./skills.ts";
+import { resolveImplicitTurnPrompt } from "./structuredFeedback.ts";
 
 test("only typed UI fields survive storage, including strict boolean defaults", () => {
   assert.deepEqual(sanitizePreferences({ language: "fr", sendKeyMode: "other", autoExpandTrace: "false",
@@ -91,5 +98,58 @@ test("core UI preserves literal names and arguments during interpolation", () =>
   for (const [locale, prefix] of [["zh-CN", "正在执行 "], ["en", "Running "], ["ja", ""]]) {
     const suffix = locale === "ja" ? " を実行中" : "";
     assert.equal(translate(locale, "trace.toolRunningArg", { name, arg }), prefix + name + suffix + " · " + arg);
+  }
+});
+
+test("src/lib helpers localize UI copy across zh-CN, en and ja while implicit model prompts stay locale-invariant", async () => {
+  const tEn = (k, v) => translate("en", k, v);
+  const tJa = (k, v) => translate("ja", k, v);
+
+  // Token number formatting follows the resolved UI locale
+  assert.equal(formatNumberForLocale(128450, "zh-CN"), (128450).toLocaleString("zh-CN"));
+  assert.equal(formatNumberForLocale(128450, "en"), (128450).toLocaleString("en-US"));
+  assert.equal(formatNumberForLocale(128450, "ja"), (128450).toLocaleString("ja-JP"));
+
+  // Attachment rejections
+  const hugeImg = { name: "photo.png", type: "image/png", size: MAX_IMAGE_BYTES + 1 };
+  assert.match((await fileToAttachment(hugeImg, tEn)).skipped, /Image exceeds 8 MB.*photo\.png/);
+  assert.match((await fileToAttachment(hugeImg, tJa)).skipped, /画像が 8MB を超えている.*photo\.png/);
+
+  // @ mention descriptions
+  const bots = [
+    { id: "default", name: "Hermes", description: "", isDefault: true },
+    { id: "coder", name: "Coder", description: "", isDefault: false },
+  ];
+  assert.equal(matchMentions(bots, "coder", [], "", 9, tEn)[0].description, "Default primary agent");
+  assert.equal(matchMentions(bots, "default", [], "", 9, tJa)[0].description, "専門エージェント");
+  assert.equal(mergeMentions([], "di", [], new Set(), tEn)[0].description, "Current uncommitted Git changes");
+
+  // Thread branch titles & startup unconfirmed steer note
+  const baseThread = { id: "t1", title: "", profileId: "p", sessionKey: "s", lastResponseId: null, messages: [], updatedAt: 1 };
+  assert.equal(forkThreadAt(baseThread, "m", "t2", 2, tEn).title, "New Chat (Branch)");
+  assert.equal(forkThreadAt(baseThread, "m", "t3", 2, tJa).title, "新規チャット（分岐）");
+  const [cleanedEn] = sanitizeStoredThreads([{
+    id: "t", messages: [{ id: "a", role: "assistant", content: "ok", status: "done", additions: [{ id: "n", text: "hi", status: "pending" }] }],
+  }], tEn);
+  assert.equal(cleanedEn.messages[0].additions[0].error, "Delivery unconfirmed before previous close");
+
+  // Rollback summary, directory errors & skill validation/templates
+  assert.match(
+    describeRestore({ status: "success", detail: "", restoredFiles: 2, skippedUserEdits: 0, skippedOversize: 0, failedDeletes: 0, historyRemoved: 1 }, "1234567890", tEn),
+    /Restored workspace files to checkpoint 12345678 · Restored 2 files · Removed 1 chat messages/,
+  );
+  assert.match(directoryFailure(emptyDirectory, "unrouted", 0, "coder", null, tEn).error, /multiplex_profiles/);
+  assert.equal(normalizeSkillInstallTarget("clawhub/a/b", tJa).ok, false);
+  const enTemplate = buildDefaultSkillMarkdown("demo", "general", undefined, tEn);
+  assert.equal(inspectSkillFrontmatter(enTemplate, tEn).valid, true);
+  assert.match(enTemplate, /Describe the specific task scenarios/);
+
+  // Empty-text implicit model instructions do not vary across UI locales
+  for (const kind of ["paste", "quote", "note"]) {
+    const prompt = resolveImplicitTurnPrompt(kind);
+    assert.ok(prompt.length > 10);
+    assert.doesNotMatch(prompt, /[\u4e00-\u9fff\u3040-\u30ff]/);
+    assert.notEqual(translate("zh-CN", `${kind}.prompt`), translate("en", `${kind}.prompt`));
+    assert.notEqual(translate("en", `${kind}.prompt`), translate("ja", `${kind}.prompt`));
   }
 });

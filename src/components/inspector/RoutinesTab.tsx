@@ -1,4 +1,5 @@
 import { useI18n } from "../../lib/i18n";
+import { errorText } from "../../hooks/shared";
 import React, { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Play, Pause, RotateCcw, Trash2, Plus, RefreshCw } from "lucide-react";
@@ -14,7 +15,7 @@ export function RoutinesTab({ local, hasSsh = false, canEdit, profileId, botId, 
   local: boolean; hasSsh?: boolean; canEdit: boolean;
   profileId: string; botId: string; bots: BotSummary[]; native: boolean; onCount: (count: number) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const canRun = !native || local || hasSsh;
   const [all, setAll] = useState(false);
   const [jobs, setJobs] = useState<CronJobItem[]>([]);
@@ -50,7 +51,7 @@ export function RoutinesTab({ local, hasSsh = false, canEdit, profileId, botId, 
       const list = results.flatMap((result, index) => {
         const owner = ids[index];
         if (result.status === "rejected") {
-          errors.push(`@${owner} · ${String(result.reason)}`);
+          errors.push(`@${owner} · ${errorText(result.reason, locale)}`);
           return [];
         }
         if (owner === botId) onCount(result.value.length);
@@ -72,7 +73,7 @@ export function RoutinesTab({ local, hasSsh = false, canEdit, profileId, botId, 
     try {
       await operation();
       refresh();
-    } catch (err) { setError(String(err)); }
+    } catch (err) { setError(errorText(err, locale)); }
     finally { inFlight.current = false; setBusy(false); }
   };
   const handleAction = (job: CronJobItem, action: JobAction) => mutate(() =>
@@ -139,7 +140,7 @@ export const JobRow: React.FC<JobRowProps> = ({
   onAction,
   onDelete,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   // 名字前面带着 [bot:<id>] 的，标题只显示后面的正事，前缀换成一个小标记
   const taggedFor = parseJobBotTag(job.name).botId;
   const { cleanName } = parseJobBotTag(job.name);

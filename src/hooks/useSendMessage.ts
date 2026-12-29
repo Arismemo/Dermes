@@ -1,6 +1,6 @@
 import type { Translator } from "../lib/i18n";
 import { buildSiblingBaseThread, editableTurn, sameThread } from "../lib/turnVariants";
-import { feedbackForTurn } from "../lib/structuredFeedback";
+import { feedbackForTurn, resolveImplicitTurnPrompt, type ImplicitPromptKind } from "../lib/structuredFeedback";
 import { pastedSnippets } from "../lib/pastedSnippets";
 import { useRef, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -13,7 +13,7 @@ import { isRoundtableThread } from "../lib/bots";
 import { extractWorkspaceRefTokens, type ExpandedRefsBlock, type WorkspaceScope } from "../lib/contextRefs";
 import { consumeDraft, returnDraft, type ComposerDraft } from "../lib/drafts";
 import { accessDenied } from "../lib/sessionDirectory";
-import { UNTITLED_SESSION, scopeKey } from "../lib/sessionHistory";
+import { isUntitledSessionTitle, scopeKey } from "../lib/sessionHistory";
 import { CONTINUE_PROMPT, historyTurnsOf, needsHistorySeed, sessionKeyOf } from "../lib/threads";
 import { forgetLegacyEffort } from "../lib/useEffort";
 import {
@@ -81,7 +81,8 @@ export function useSendMessage({
     attachments: ComposerAttachment[] = [],
     skillHint: string | null = null,
     fromDraft = false,
-    rewrite?: { source: ChatThread; index: number }
+    rewrite?: { source: ChatThread; index: number },
+    implicitKind?: ImplicitPromptKind,
   ) => {
     // 发送前的准备（给永久 Bot Chat 绑会话）期间也算在生成：连按回车不会发出两条
     if (activeRequestIdRef.current || sendPendingRef.current || restoring.current) {
@@ -98,9 +99,11 @@ export function useSendMessage({
     };
     const isPrepAborted = () => prepCancelled || sendPendingRef.current !== pending;
     try {
-      // 文本附件的正文跟在消息后面，图片单独走结构化字段
-      const feedback = fromDraft ? feedbackForTurn(text, draft) : undefined;
-      const prompt = buildPrompt(text, attachments) + (feedback?.suffix ?? "");
+      // 文本附件的正文跟在消息后面，图片单独走结构化字段。
+      // 空文字提交附件/引用/批注时，发给模型的默认指令使用语言无关的固定指令，避免切换 UI 语言污染模型 Prompt。
+      const modelText = implicitKind ? resolveImplicitTurnPrompt(implicitKind) : text;
+      const feedback = fromDraft ? feedbackForTurn(modelText, draft) : undefined;
+      const prompt = buildPrompt(modelText, attachments) + (feedback?.suffix ?? "");
       const images = imagesOf(attachments);
       const textFiles = attachments.filter((item) => item.kind === "text");
       const now = Date.now();
@@ -228,7 +231,7 @@ export function useSendMessage({
       let workspaceContext: string | undefined;
       let sshRefs: TurnRequest["sshRefs"];
       let submitDir = workingDir;
-      const refs = extractWorkspaceRefTokens(text, new Set(bots.map(b => b.id.toLowerCase())),
+      const refs = extractWorkspaceRefTokens(implicitKind ? "" : text, new Set(bots.map(b => b.id.toLowerCase())),
         new Set(skills.map(s => s.name.toLowerCase())));
       if (fromDraft && (refs.includeGitDiff || refs.filePaths.length)) {
         if (!workspace) {
@@ -269,6 +272,7 @@ export function useSendMessage({
 
       const userMessage: ChatMessage = {
         feedback: feedback?.counts, contextRefs, pastedSnippets: pastedSnippets(attachments),
+        ...(implicitKind && { implicitPrompt: implicitKind }),
         id: `u_${now}`,
         role: "user",
         content: text,
@@ -288,14 +292,15 @@ export function useSendMessage({
         createdAt: now + 1,
       };
 
+      const untitledTitle = t("session.untitled");
       const base: ChatThread = existing ?? {
         id: targetThreadId, profileId: activeProfileId, sessionKey, workingDir, modelOverride,
         botId,
-        title: UNTITLED_SESSION, lastResponseId: null, messages: [], updatedAt: now,
+        title: untitledTitle, lastResponseId: null, messages: [], updatedAt: now,
       };
       const updated: ChatThread = {
         ...base, remoteSessionId, workingDir, modelOverride,
-        title: base.title === UNTITLED_SESSION ? text.slice(0, 32) : base.title,
+        title: isUntitledSessionTitle(base.title) ? text.slice(0, 32) : base.title,
         messages: [...base.messages, userMessage, assistantMessage], updatedAt: now,
       };
       const appendTurn = () => {

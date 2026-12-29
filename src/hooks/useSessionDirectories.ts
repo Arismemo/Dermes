@@ -136,9 +136,9 @@ export function useSessionDirectories({
       const page = await invoke<SessionsPageResult>("fetch_sessions_page", {
         profileId, botId, limit: PAGE_SIZE, offset, cursor: offset ? previous.nextCursor : undefined,
       });
-      if (!stale()) cacheDirectory(key, mergePage(previous, page, offset, botId));
+      if (!stale()) cacheDirectory(key, mergePage(previous, page, offset, botId, translator.current));
     } catch (err) {
-      if (!stale()) cacheDirectory(key, directoryFailure(previous, "error", offset, botId, errorText(err)));
+      if (!stale()) cacheDirectory(key, directoryFailure(previous, "error", offset, botId, errorText(err), translator.current));
     }
   }, [cacheDirectory]);
 
@@ -153,7 +153,7 @@ export function useSessionDirectories({
     if (denial) {
       const key = scopeKey(profileId, botId, "");
       beginDirectoryRequest(botSessionsReqSeqRef.current, key);
-      cacheDirectory(key, directoryFailure(emptyDirectory, denial, 0, botId));
+      cacheDirectory(key, directoryFailure(emptyDirectory, denial, 0, botId, undefined, translator.current));
     }
     return kind;
   }, [cacheDirectory]);
@@ -276,7 +276,7 @@ export function useSessionDirectories({
         const key = scopeKey(profileId, result.unauthorizedBot, "");
         if (beforeProbe.get(key) === botSessionsReqSeqRef.current.get(key)) {
           beginDirectoryRequest(botSessionsReqSeqRef.current, key);
-          cacheDirectory(key, directoryFailure(emptyDirectory, "unauthorized", 0, result.unauthorizedBot));
+          cacheDirectory(key, directoryFailure(emptyDirectory, "unauthorized", 0, result.unauthorizedBot, undefined, translator.current));
         }
       }
       setBotsWorkspace(result);
@@ -439,8 +439,8 @@ export function useSessionDirectories({
     localThreads, directories, botsWorkspace?.canonicalSessions, hiddenRemoteIds, reservations.current,
     native, [...remembered.current.values(), ...archiveFallbacks(threadArchive, activeProfileId, directories, native),
       ...archiveFallbacks(restoredRows.current, activeProfileId, directories, native)],
-    nav.lastThreadBySpace.default === canonicalThreadId(activeProfileId, "default")),
-    [activeProfileId, bots, scopedBotId, localThreads, directories, botsWorkspace, hiddenRemoteIds, native, nav.lastThreadBySpace, threadArchive]);
+    nav.lastThreadBySpace.default === canonicalThreadId(activeProfileId, "default"), t),
+    [activeProfileId, bots, scopedBotId, localThreads, directories, botsWorkspace, hiddenRemoteIds, native, nav.lastThreadBySpace, threadArchive, t]);
   const rows = filterThreadsForSpace(visibleThreads, activeSpaceId);
   const main = rows.find(t => t.isCanonicalBotChat);
   const selectedRow = rows.find(t => t.id === activeThreadId);

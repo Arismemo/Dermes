@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  apiFailure, classifyApiFailure, completedPairs, failureNotice, prepareReadonlyContinuation, requestId,
+  apiFailure, classifyApiFailure, completedPairs, failureNotice,
+  localizeErrorMessage, localizedErrorText, prepareReadonlyContinuation, requestId,
 } from "./apiErrors.ts";
+import { translate } from "./i18n.ts";
 import { historyTurnsOf, knownReadOnly, needsHistorySeed, normalizeModelOverride, settleTurn } from "./threads.ts";
 import { emptyDraft, restoreDraftsFromStorage, serializeDraftsForStorage } from "./drafts.ts";
 import { refreshedMessages } from "./sessionHistory.ts";
@@ -121,4 +123,58 @@ test("插话只按对应轮和次数抵消，跨页重复 id 合并，同文普�
   assert.deepEqual(merged.slice(2).map(m=>m.steer),[true,false]);
   assert.deepEqual(refreshedMessages(merged,remote),merged);
   assert.equal(refreshedMessages([],remote).length,5);
+});
+
+test("readonly continuation title suffix and backend error mappings localize for English and Japanese", () => {
+  const source = {
+    id: "s", profileId: "node", botId: "coder", title: "Desktop sample",
+    sessionKey: "old", lastResponseId: null, readOnly: true, messages: [],
+  };
+  assert.equal(prepareReadonlyContinuation(source, "n1").newThread.title, "Desktop sample · 继续");
+  assert.equal(
+    prepareReadonlyContinuation(source, "n2", 1, (k, v) => translate("en", k, v)).newThread.title,
+    "Desktop sample · Continued",
+  );
+  assert.equal(
+    prepareReadonlyContinuation(source, "n3", 1, (k, v) => translate("ja", k, v)).newThread.title,
+    "Desktop sample · 続き",
+  );
+
+  // zh-CN preserves original Chinese error text verbatim
+  assert.equal(localizeErrorMessage("未找到 Hermes CLI 或共享网关未运行", "zh-CN"), "未找到 Hermes CLI 或共享网关未运行");
+  // Common gateway, permission, stop, skill, memory and workspace errors map cleanly in en / ja
+  assert.equal(
+    localizeErrorMessage("未找到 Hermes CLI 或共享网关未运行", "en"),
+    "Hermes CLI not found or shared Gateway is not running",
+  );
+  assert.equal(
+    localizeErrorMessage("未找到 Hermes CLI 或共享网关未运行", "ja"),
+    "Hermes CLI が見つからないか、共有 Gateway が起動していません",
+  );
+  assert.equal(localizeErrorMessage("没有权限执行此操作", "en"), "Permission denied for this operation");
+  assert.equal(
+    localizeErrorMessage("停止远端任务失败: 无法连接", "en"),
+    "Failed to stop remote task: connection refused",
+  );
+  assert.equal(
+    localizeErrorMessage("停止远端任务失败: 无法连接", "ja"),
+    "リモートタスクの停止に失敗しました: 接続できません",
+  );
+  assert.equal(
+    localizedErrorText(new Error("API Key 认证失败 (401)"), "en"),
+    "API key authentication failed (401)",
+  );
+  assert.equal(
+    localizeErrorMessage("变更已保存，网关热刷新未确认，请核对运行态技能目录", "en"),
+    "Changes saved, but Gateway live reload was not confirmed. Check active skills.",
+  );
+  assert.equal(
+    localizeErrorMessage("请用 /cwd 显式绑定允许访问的绝对工作目录", "ja"),
+    "/cwd でアクセスを許可する絶対パスの作業ディレクトリを指定してください",
+  );
+  // Unknown server diagnostic strings are preserved verbatim
+  assert.equal(
+    localizeErrorMessage("Upstream OpenRouter 502: bad_gateway_upstream_xyz", "en"),
+    "Upstream OpenRouter 502: bad_gateway_upstream_xyz",
+  );
 });

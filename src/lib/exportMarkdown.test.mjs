@@ -83,3 +83,71 @@ test("an inline note cannot split a PEM into unfiltered fragments", () => {
   assert.match(md,/update.*after/s);
   assert.doesNotMatch(md,/PRIVATE|PAYLOAD/);
 });
+
+test("Markdown export localizes headings, trace labels and redaction markers for English and Japanese", () => {
+  const sample = {
+    title: "",
+    botId: "coder",
+    messages: [
+      {
+        role: "user",
+        content: "Authorization: Bearer SECRET_TOKEN_123",
+        contextRefs: ["src/lib/i18n.ts"],
+        attachedFiles: ["a.txt"],
+        pastedSnippets: [{ id: "p1", content: "line 1\nline 2", preview: "line 1", lineCount: 2, truncated: true }],
+      },
+      {
+        role: "assistant",
+        status: "cancelled",
+        reasoning: "check inputs",
+        toolCalls: [{ name: "read_file", status: "done" }],
+        subagents: [{ title: "audit", status: "completed", key: "k1" }],
+        usage: { inputTokens: 120, outputTokens: 45, sessionTotal: true },
+        content: "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\ndone",
+      },
+    ],
+  };
+
+  assert.equal(archiveTitle(""), "Dermes 对话记录");
+  assert.equal(archiveTitle("", "en"), "Dermes Conversation");
+  assert.equal(archiveTitle("", "ja"), "Dermes 会話ログ");
+
+  const en = serializeThreadToMarkdown(sample, new Date(0), undefined, "en");
+  for (const token of [
+    "# Dermes Conversation",
+    "- Exported: 1970-01-01T00:00:00.000Z",
+    "- Space: Current Node",
+    "### User",
+    "> References: `@src/lib/i18n.ts`",
+    "> Attachments · 1 (file contents and images omitted)",
+    "<summary>Pasted snippet · 2 lines</summary>",
+    "[REDACTED]",
+    "#### Reasoning",
+    "- Tool read\\_file · Finished",
+    "- Subagent #1 · audit · Complete",
+    "(session total)",
+    "<summary>Execution trace</summary>",
+    "[REDACTED PRIVATE KEY]",
+    "> Stopped",
+  ]) {
+    assert.ok(en.includes(token), `Missing English export token: ${token}`);
+  }
+  assert.doesNotMatch(en, /SECRET|Dermes 对话记录|思考过程|执行轨迹/);
+
+  const ja = serializeThreadToMarkdown(sample, new Date(0), undefined, "ja");
+  for (const token of [
+    "# Dermes 会話ログ",
+    "- 書き出し日時：1970-01-01T00:00:00.000Z",
+    "- スペース：現在のノード",
+    "### ユーザー",
+    "<summary>貼り付けテキスト · 2 行</summary>",
+    "[機密情報を非表示]",
+    "#### 思考過程",
+    "<summary>実行履歴</summary>",
+    "[秘密鍵を非表示]",
+    "> 停止済み",
+  ]) {
+    assert.ok(ja.includes(token), `Missing Japanese export token: ${token}`);
+  }
+  assert.doesNotMatch(ja, /SECRET/);
+});

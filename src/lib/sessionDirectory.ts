@@ -1,4 +1,5 @@
 import type { RemoteSessionSummary, SessionsPageResult } from "../types.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 
 export const PAGE_SIZE = 50;
 export type Directory = {
@@ -30,25 +31,37 @@ export function accessDenied(entry?: Directory) {
   return entry?.status === "unauthorized" || entry?.status === "unrouted";
 }
 
-export function directoryFailure(previous: Directory, status: SessionsPageResult["status"],
-  offset: number, botId: string, error?: string | null): Directory {
+export function directoryFailure(
+  previous: Directory,
+  status: SessionsPageResult["status"],
+  offset: number,
+  botId: string,
+  error?: string | null,
+  t: Translator = defaultTranslator,
+): Directory {
   const message = status === "unauthorized" ? botId === "default"
-    ? "节点未获 API 授权，请检查 api_key"
-    : "未获 API 授权。当前 API 通道未配置该分身密钥或密钥无效，请检查 config.toml 中的 [profiles.bot_keys]"
-    : status === "unrouted" ? "分身未路由，请检查网关是否启用多路复用"
-    : status === "unsupported" ? "该节点不支持会话列表"
-    : error || "获取会话失败，请检查连接";
+    ? t("directory.nodeUnauthorized")
+    : t("directory.botUnauthorized")
+    : status === "unrouted" ? t("directory.botUnrouted")
+    : status === "unsupported" ? t("directory.unsupported")
+    : error || t("directory.fetchFailed");
   // 重试时网络异常不能解除原先的拒绝状态。只有一次成功的列表请求可以恢复。
   if (previous.status === "unauthorized" && status !== "unauthorized") {
-    return { ...previous, loading: false, error: "仍未获 API 授权。" + message };
+    return { ...previous, loading: false, error: t("directory.stillUnauthorized", { message }) };
   }
   const denied = status === "unauthorized" || status === "unrouted";
   return { ...(denied ? emptyDirectory : previous), loading: false, status,
     error: message, retryOffset: denied ? 0 : offset };
 }
 
-export function mergePage(previous: Directory, page: SessionsPageResult, offset: number, botId: string): Directory {
-  if (page.status !== "ok") return directoryFailure(previous, page.status, offset, botId, page.error);
+export function mergePage(
+  previous: Directory,
+  page: SessionsPageResult,
+  offset: number,
+  botId: string,
+  t: Translator = defaultTranslator,
+): Directory {
+  if (page.status !== "ok") return directoryFailure(previous, page.status, offset, botId, page.error, t);
   const rawHasMore = (page as SessionsPageResult & { has_more?: unknown }).has_more;
   const hasMore =
     typeof page.hasMore === "boolean"
@@ -57,7 +70,7 @@ export function mergePage(previous: Directory, page: SessionsPageResult, offset:
         ? rawHasMore
         : page.sessions.length >= PAGE_SIZE;
   if (hasMore && (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset)) {
-    return directoryFailure(previous, "error", offset, botId, "服务端会话分页没有前进");
+    return directoryFailure(previous, "error", offset, botId, t("directory.paginationStalled"), t);
   }
   const rows = new Map((offset ? previous.rows : []).map(row => [row.id, row]));
   for (const row of page.sessions) {

@@ -1,4 +1,4 @@
-import type { Translator } from "./i18n.ts";
+import { defaultTranslator, type TranslationKey, type Translator } from "./i18n.ts";
 import type {
   BotSummary,
   ModelOption,
@@ -10,13 +10,9 @@ export const COMPUTE_PREFS_STORAGE_KEY = "dermes_compute_prefs_v1";
 export const MAX_RENDERED_MODELS = 60;
 const MAX_MRU_ITEMS = 8;
 
-const EFFORT_LABELS = {
-  minimal: "极简",
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "极高", max: "最大", ultra: "超高", persistent: "持续", none: "关闭",
-};
+const EFFORT_KEYS = new Set([
+  "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "none",
+]);
 
 const EFFORT_ALIASES: Record<string, string | null> = {
   default: null,
@@ -72,11 +68,11 @@ export function modelKeyOf(
   return `${(provider || "").trim().toLowerCase()}::${id.trim()}`;
 }
 
-export function formatEffortLabel(effort: string | null | undefined, t?: Translator): string {
-  if (!effort) return t ? t("effort.default") : "默认";
-  const key = effort.trim().toLowerCase() as keyof typeof EFFORT_LABELS;
-  if (!Object.prototype.hasOwnProperty.call(EFFORT_LABELS, key)) return effort;
-  return t ? t(`effort.${key}`) : EFFORT_LABELS[key];
+export function formatEffortLabel(effort: string | null | undefined, t: Translator = defaultTranslator): string {
+  if (!effort) return t("effort.default");
+  const key = effort.trim().toLowerCase();
+  if (!EFFORT_KEYS.has(key)) return effort;
+  return t(`effort.${key}` as TranslationKey);
 }
 
 /** 解析 /e <arg> 或 /effort <arg> 中的档位别名；无法识别时返回 undefined */
@@ -168,7 +164,8 @@ export function resolveEffectiveCompute(params: ComputeParams): EffectiveCompute
   const base = findCatalogModel(models, baseProvider, baseId);
   const inheritedLevel = bot?.reasoningEffort || (!bot?.model ? node?.reasoningEffort : null);
   const inherited = inheritedLevel && effortsForModel(base).includes(inheritedLevel) ? inheritedLevel : null;
-  const owner = bot ? "@" + bot.id : node?.name || params.t?.("compute.nodeDefault") || "节点默认";
+  const translate = params.t ?? defaultTranslator;
+  const owner = bot ? "@" + bot.id : node?.name || translate("compute.nodeDefault");
   const inheritedSummary = [owner, base?.label || baseId, inherited && formatEffortLabel(inherited, params.t)].filter(Boolean).join(" · ");
   const modelId = override?.id ?? baseId;
   const route = override ? override.provider : baseProvider;

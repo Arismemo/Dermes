@@ -3,6 +3,7 @@ import { isAnnotatablePlanMessage, type PlanAnnotationItem } from "../lib/struct
 import { PlanAnnotationPopover } from "./PlanAnnotationPopover";
 import { TurnVariants, type VariantActions } from "./TurnVariants";
 import { useI18n } from "../lib/i18n";
+import { localizeErrorMessage } from "../lib/apiErrors";
 import type { ChildScope } from "../lib/subagents";
 import { fileTurn } from "../lib/rollback";
 import { validAnchor } from "../lib/additions";
@@ -56,7 +57,7 @@ interface MessageItemProps {
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
   ({ message, review, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onRespondClarify, onForkFromHere, onContinueIncomplete }) => {
-    const { t } = useI18n();
+    const { t, locale } = useI18n();
     const walkthrough = React.useMemo(() => extractWalkthroughDigest(message), [message]);
     const rollback = onRollback && fileTurn(message);
     const [copied, setCopied] = useState(false);
@@ -111,9 +112,9 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
             <pre className="whitespace-pre-wrap break-all selectable-text mt-2">{s.content}</pre>
             {s.truncated && <p>{t("paste.short")}</p>}
           </details>)}
-          {message.content && (
+          {(message.implicitPrompt || message.content) && (
             <div data-user-bubble className="max-w-[80%] px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-50 dark:bg-zinc-100 dark:text-zinc-900 chat-prose-scale whitespace-pre-wrap break-words selectable-text">
-              {message.content}
+              {message.implicitPrompt ? t(`${message.implicitPrompt}.prompt`) : message.content}
             </div>
           )}
           {variants && index != null && <TurnVariants actions={variants} index={index}/>}
@@ -137,7 +138,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         <div key={note.id} data-addition={note.id} className="my-2 ml-auto max-w-[85%] w-fit rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3 py-2 selectable-text">
           <p className="text-sm whitespace-pre-wrap break-words">{note.text}</p>
           {state && <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300 mt-1 break-words">
-            {state}{note.error && " · " + note.error}
+            {state}{note.error && " · " + localizeErrorMessage(note.error, locale)}
           </p>}
         </div>
       );
@@ -250,13 +251,13 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         {message.status === "error" && message.errorMessage && (
           <div className="mt-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs flex items-start gap-2 selectable-text">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span className="break-all">{message.errorMessage}</span>
+            <span className="break-all">{localizeErrorMessage(message.errorMessage, locale)}</span>
           </div>
         )}
 
         {message.unsavedWarning && (
           <p role="status" data-unsaved-warning className="mt-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200 text-xs break-words selectable-text">
-            {message.unsavedWarning}
+            {localizeErrorMessage(message.unsavedWarning, locale)}
           </p>
         )}
 

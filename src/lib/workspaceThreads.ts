@@ -1,5 +1,6 @@
 import type { ChatThread } from "../types.ts";
 import { ensureCanonicalBotThread, isRoundtableThread } from "./bots.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 import { accessDenied, type Directory } from "./sessionDirectory.ts";
 import { historyRows, scopeKey } from "./sessionHistory.ts";
 
@@ -7,7 +8,7 @@ import { historyRows, scopeKey } from "./sessionHistory.ts";
 export function workspaceThreads(profile: string, bots: string[], local: ChatThread[],
   directories: Record<string, Directory>, bindings: Record<string, string> | undefined,
   hidden: string[], reserved: Map<string, string>, native: boolean, remembered: ChatThread[],
-  defaultMain: boolean) {
+  defaultMain: boolean, t: Translator = defaultTranslator) {
   const home = local.filter(t => t.profileId === profile);
   const all = home.filter(isRoundtableThread);
   for (const bot of new Set(["default", ...bots])) {
@@ -20,7 +21,7 @@ export function workspaceThreads(profile: string, bots: string[], local: ChatThr
     const bound = bindings && Object.prototype.hasOwnProperty.call(bindings, bot) ? bindings[bot] : null;
     const mainId = canonical.remoteSessionId || (!denied && (entry?.canonicalSessionId ||
       bound || remote.find(r => r.title === "Bot Chat")?.id)) || null;
-    const rows = historyRows(profile, bot, remote, own, hidden, native);
+    const rows = historyRows(profile, bot, remote, own, hidden, native, t);
     const match = mainId && rows.find(t => t.remoteSessionId === mainId);
     if (bot !== "default" || defaultMain || mainId || own.includes(canonical)) {
       all.push({ ...canonical, remoteSessionId: mainId, readOnly: match ? match.readOnly : canonical.readOnly });

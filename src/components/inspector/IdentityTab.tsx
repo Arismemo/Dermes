@@ -6,15 +6,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Check, Trash2 } from "lucide-react";
 import type { BotSummary, ProfilePublic, WorkspaceCatalog } from "../../types";
 import { useInspectorGuard } from "./guard";
+import { errorText } from "../../hooks/shared";
 
 const MAX_ID_LENGTH = 64;
 const inputClass =
   "w-full px-2.5 py-1.5 rounded-lg border border-black/[0.1] dark:border-white/[0.12] bg-white dark:bg-zinc-900 focus:outline-none";
 const labelClass = "block text-[11px] text-zinc-500 mb-1";
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
 
 
 type Props = {

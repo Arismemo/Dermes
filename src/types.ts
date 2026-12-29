@@ -354,6 +354,7 @@ export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
+  implicitPrompt?: import("./lib/structuredFeedback").ImplicitPromptKind;
   /** 多专家圆桌里，这条回答出自哪位专家分身 */
   authorBotId?: string;
   authorBotName?: string;

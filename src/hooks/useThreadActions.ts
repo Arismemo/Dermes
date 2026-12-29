@@ -60,7 +60,8 @@ export function useThreadActions({
   const activeWorkingDir = draft.workingDir;
   const exporting = useRef(false);
   const labels = threadLabels[locale];
-  const askToCopy = (source: ChatThread) => setConfirmCopy(prepareReadonlyContinuation(source, "th_" + crypto.randomUUID()));
+  const askToCopy = (source: ChatThread) =>
+    setConfirmCopy(prepareReadonlyContinuation(source, "th_" + crypto.randomUUID(), Date.now(), t));
   const canCopy = currentThread?.readOnly && !blockedByRecovery && !denied && !draft.hold && !readError && !reading && !currentThread.participantBotIds;
   const continueHere = () => {
     if (!canCopy || !currentThread || !confirmCopy || currentThread.id !== confirmCopy.sourceThreadId ||
@@ -170,7 +171,7 @@ export function useThreadActions({
       return;
     }
     const origin = selection.current;
-    let forked = forkThreadAt(thread, messageId, `th_${Date.now()}`, Date.now());
+    let forked = forkThreadAt(thread, messageId, `th_${Date.now()}`, Date.now(), t);
     // 圆桌的分支是一段普通对话：成员的响应链接不上，第一轮带着讨论记录补种
     if (isRoundtableThread(thread)) {
       forked = {
@@ -232,8 +233,8 @@ export function useThreadActions({
     const origin = selection.current;
     try {
       const path = await invoke<string>("export_thread_markdown", {
-        title: archiveTitle(currentThread.title),
-        content: serializeThreadToMarkdown(currentThread, new Date(), activeProfile?.name),
+        title: archiveTitle(currentThread.title, locale),
+        content: serializeThreadToMarkdown(currentThread, new Date(), activeProfile?.name, locale),
       });
       if (origin === selection.current && latestScope.current === viewKey) showToast(labels.exported, path);
     } catch (error) {

@@ -5,6 +5,7 @@ import { EDITORIAL } from "./strings/editorial.ts";
 import { createContext, useContext } from "react";
 import type { ResolvedLocale } from "./preferences.ts";
 import { KEYCHAIN } from "./strings/keychain.ts";
+import { LIB_UI } from "./strings/libUi.ts";
 import { NATIVE_EVENTS } from "./strings/nativeEvents.ts";
 import { UPDATES } from "./strings/updates.ts";
 
@@ -176,6 +177,7 @@ export const ZH_CN = {
   ...LEARN.zh,
   ...AGENTIC.zh,
   ...CORE_UI.zh,
+  ...LIB_UI.zh,
   "chat.unreadable": "当前会话暂不可读",
   "chat.missingAgent": "当前节点未列出 @{agent}，草稿已保留，请刷新分身或切换至其他身份。",
   "chat.loading": "正在读取服务端会话...",
@@ -385,6 +387,7 @@ export const EN_US: Dictionary = {
   ...LEARN.en,
   ...AGENTIC.en,
   ...CORE_UI.en,
+  ...LIB_UI.en,
   "chat.unreadable": "This conversation is currently unavailable.",
   "chat.missingAgent": "This node does not list @{agent}. Your draft is saved. Refresh the agent list or switch identities.",
   "chat.loading": "Loading conversation from the server...",
@@ -738,6 +741,7 @@ export const JA_JP: Dictionary = {
   ...LEARN.ja,
   ...AGENTIC.ja,
   ...CORE_UI.ja,
+  ...LIB_UI.ja,
   "chat.unreadable": "現在このチャットは読み込めません。",
   "chat.missingAgent": "このノードに @{agent} が見つかりません。下書きは保存されています。エージェント一覧を更新するか、別のエージェントに切り替えてください。",
   "chat.loading": "サーバーからチャットを読み込んでいます…",
@@ -1101,12 +1105,14 @@ export function translate(
 
 export type Translator = (key: TranslationKey, vars?: Record<string, string | number>) => string;
 
+export const defaultTranslator: Translator = (key, vars) => translate("zh-CN", key, vars);
+
 export const I18nContext = createContext<{
   locale: ResolvedLocale;
   t: Translator;
 }>({
   locale: "zh-CN",
-  t: (key, vars) => translate("zh-CN", key, vars),
+  t: defaultTranslator,
 });
 
 export function useI18n() {

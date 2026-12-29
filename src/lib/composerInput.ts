@@ -1,6 +1,7 @@
 import type { BotSummary, MentionCandidate, SkillSummary } from "../types.ts";
 import { completeMentionToken, mentionTokenBeforeCaret } from "./contextRefs.ts";
 import { botAccentHex } from "./bots.ts";
+import { defaultTranslator, type Translator } from "./i18n.ts";
 
 /** 输入框里光标前面那个还没写完的 `@技能名`。start 是 @ 所在的位置 */
 export interface SkillToken {
@@ -53,7 +54,8 @@ export function matchMentions(
   activeBotId: string,
   skills: SkillSummary[],
   query: string,
-  limit = 9
+  limit = 9,
+  t: Translator = defaultTranslator,
 ): MentionCandidate[] {
   const needle = query.toLowerCase();
   const botCandidates: MentionCandidate[] = [];
@@ -68,7 +70,7 @@ export function matchMentions(
         kind: "bot",
         name: bot.id,
         label: bot.name,
-        description: bot.description || (bot.isDefault ? "默认主控 Agent" : "专家分身"),
+        description: bot.description || (bot.isDefault ? t("mention.defaultAgent") : t("mention.expertBot")),
         accentHex: botAccentHex(bot.id),
       });
     }

@@ -533,7 +533,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
               onRollback={canRollback ? openRollback : undefined}
               onDecideApproval={handleDecideApproval}
               onRespondClarify={handleRespondClarify}
-              onLearnFromMessage={() => insertSkill(composeLearnDraft())}
+              onLearnFromMessage={() => insertSkill(composeLearnDraft(undefined, i18n.t))}
               onForkFromHere={handleForkFromHere}
               onContinueIncomplete={draft.hold || currentThread?.readOnly ? undefined : handleContinueIncomplete}
             />

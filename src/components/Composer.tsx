@@ -69,7 +69,9 @@ export interface ComposerProps {
     text: string,
     attachments: ComposerAttachment[],
     skillHint: string | null,
-    fromDraft?: boolean
+    fromDraft?: boolean,
+    rewrite?: undefined,
+    implicitKind?: import("../lib/structuredFeedback").ImplicitPromptKind,
   ) => void;
   onSteer: (text: string) => Promise<void>;
   onCancel: () => void;
@@ -214,11 +216,11 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [lookup, draftKey, t]);
   const matchedMentions = useMemo(() => {
     if (query == null) return [];
-    const primary = matchMentions(bots, activeBotId, skills, query);
+    const primary = matchMentions(bots, activeBotId, skills, query, 9, t);
     if (!lookup || (completion?.key === lookup && completion.error)) return primary;
     const known = new Set([...bots.map(b => b.id), ...skills.map(s => s.name)].map(n => n.toLowerCase()));
-    return mergeMentions(primary, query, completion?.key === lookup ? completion.paths : [], known);
-  }, [query, skills, bots, activeBotId, completion, lookup]);
+    return mergeMentions(primary, query, completion?.key === lookup ? completion.paths : [], known, t);
+  }, [query, skills, bots, activeBotId, completion, lookup, t]);
   const popoverOpen = matchedMentions.length > 0;
   const slash = useSlashMenu(input, visible && !isStreaming && !readOnly && !skillToken,
     draftKey, isGateway, bots.length, isCanonicalBotChat);
@@ -296,7 +298,7 @@ export const Composer: React.FC<ComposerProps> = ({
         onNotify(t("composer.imageLimit", { limit: MAX_IMAGES, name: file.name }));
         continue;
       }
-      const { attachment, skipped } = await fileToAttachment(file);
+      const { attachment, skipped } = await fileToAttachment(file, t);
       if (attachment) {
         if (attachment.kind === "image") images += 1;
         setAttachments((prev) => [...prev, attachment]);
@@ -452,13 +454,14 @@ export const Composer: React.FC<ComposerProps> = ({
     }
     if (feedback && isStreaming) { onNotify(t("note.wait")); return; }
     if (!trimmed && feedback) {
-      onSend(t(draft.planAnnotations?.length ? "note.prompt" : "quote.prompt"), attachments, null, true);
+      const kind = draft.planAnnotations?.length ? "note" : "quote";
+      onSend(t(`${kind}.prompt`), attachments, null, true, undefined, kind);
       return;
     }
     if (!trimmed) {
       // 只有附件、没写文字也可以直接发
       if (!isStreaming && attachments.length > 0) {
-        onSend(t("paste.prompt"), attachments, null, true);
+        onSend(t("paste.prompt"), attachments, null, true, undefined, "paste");
       }
       return;
     }

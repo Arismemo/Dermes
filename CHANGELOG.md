@@ -6,44 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## 1.2.0 - 2026-12-29
+## 1.2.0 - 2026-12-30
 
 ### Added
 
-- Search message text and pasted snippets with ⌘K. Choose a result to open the chat and highlight the first match in Find.
-- Migrate local history to private per-chat files. Branches share a deduplicated image cache, and deleting a chat removes its file and unreferenced images.
+- Search conversations, commands and full message text or pasted snippets from `⌘K` with fuzzy title matching. Choosing a message match opens the conversation and highlights the first match in `⌘F`.
+- Migrate local conversation history to private per-conversation files (`0700` directories and `0600` files) with a deduplicated media cache (4 MiB per image, 256 MiB cap with LRU eviction) and a lightweight WebKit text recovery copy.
+- Support native Gateway server-side conversation branching (`/fork` via `session.branch`), immediate execution for scheduled routines on local or SSH Gateway nodes, and read-only or editable remote `MEMORY.md` / `USER.md` inspection over SSH.
+- Add inline clarification prompts (`clarify.request` / `clarify.respond`), a FIFO queue for concurrent approvals and clarifications in a single turn, and batch routine selection checkboxes for scheduled task approvals.
+- Inspect attached and inline images in a lightbox with zoom, pan and reset controls while keeping remote Markdown images as external browser links.
+- Jump from a changed file in a walkthrough summary to its checkpoint diff, compare old and new line numbers side by side, switch files with `[` and `]`, and highlight edited words on short paired changes.
+- Press `↑` in an empty composer to edit the last eligible question.
+- Remember sidebar pinning in established workspaces and restore the main window onto a visible display after restart.
 
 ### Changed
 
-- Reuse completed Markdown blocks while long answers stream. Inline notes, reference links and finished answers retain a single document.
-- Keep a text-only recovery copy in WebKit. The image cache limits each image to 4 MiB and evicts older images above 256 MiB without removing messages.
-
-## 1.1.0 - 2026-12-29
-
-### Added
-
-- Inspect attached and inline images with zoom, pan and reset controls. Remote images still open as external links.
-- Jump from a changed file to its checkpoint diff, compare old and new line numbers, and use `[` and `]` to switch files. Short paired changes highlight the edited words.
-- Press ↑ in an empty composer to edit the last eligible question.
-- Remember sidebar pinning in established workspaces and restore the window on a visible display after restart.
-
-### Changed
-
-- Warm paper now has translucent sidebars and a light linen code surface in light mode. Dialogs respect reduced motion.
-- Long code blocks open in a compact scrollable view with a sticky header. Find still reaches every line.
-
-## 1.0.1 - 2026-12-29
+- Provide continuous status feedback across the full reply lifecycle: pre-admission preparation and cancellation with `Esc`, multi-segment reasoning timers, live tool parameter preparation (`tool.generating`), post-tool continuation indicators, and entrance/sink transitions for user messages and the Stage-0 composer.
+- Reuse completed Markdown blocks while long answers stream so closed paragraphs, code blocks and tables stay static while inline notes and reference links remain consistent.
+- Add translucent sidebars and a light linen code surface in warm paper light mode, compact scrollable code views with sticky headers for long blocks, native `<dialog>` entrance transitions across all modal panels, and Tab-only keyboard focus rings without mouse-click outlines.
 
 ### Fixed
 
-- Localized chat actions, activity and approval messages, command search, checkpoint previews, agent settings and notifications in English, Japanese and Simplified Chinese.
-- Kept logs, directory trees and unlabeled Markdown code blocks in plain text. Code blocks retain the selected font size and copy the original content.
-- Limited numbered macOS menu labels to the nine supported spaces and verified translations for all 20 custom menu items.
+- Complete English, Japanese and Simplified Chinese localization across all UI components, hooks, `src/lib/` utilities, Markdown exports, locale-aware token formatting, first-paint `<html lang>`, and common backend error messages, while keeping implicit attachment, quote and plan-comment model prompts invariant across UI languages.
+- Separate transient Gateway status phrases (`thinking.delta`) from persisted reasoning transcripts, enable session-scoped reasoning events when resuming non-TUI sessions over Native Gateway, preserve restricted approval choices and terminal reasoning fallbacks over HTTP Runs, and distinguish read-only memory or skill lookups from write activities.
+- Keep logs, directory trees and unlabeled Markdown code fences in plain text, preserve selected reading font sizes inside code blocks, and cap numbered macOS space menu items to the nine supported spaces.
+- Extract V4A multi-file patch paths for walkthrough cards, report failed tool statuses accurately, and avoid locking an agent's session directory when a single cross-source session returns a read-only `403`.
 
 ### Tests and packaging
 
-- Added a check for untranslated UI text and made the test runner recognize terminated children awaiting cleanup.
-- Required both `dermes://` and `hermes://` URL schemes alongside the Apple Events entitlement when verifying macOS release bundles.
+- Extend `tests/test_i18n_coverage.py` to guard `src/App.tsx`, `src/components/`, `src/hooks/` and `src/lib/*.ts`, and recognize terminated child processes awaiting cleanup in `tests/run_all.py`.
+- Require both `dermes://` and `hermes://` URL schemes alongside the Apple Events entitlement when verifying macOS release bundles, and wire Homebrew cask generation into the release workflow.
 
 ## 1.0.0 - 2026-12-28
 
@@ -223,7 +215,9 @@ First release, published as HermesLite.
 - An execution trace with three levels of detail, and GitHub-flavored Markdown rendering with code highlighting and copy buttons.
 - Unit tests for the config, tunnel, and streaming modules, backed by local mock servers.
 
-[Unreleased]: https://github.com/Arismemo/Dermes/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Arismemo/Dermes/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Arismemo/Dermes/compare/v1.0.0...v1.2.0
+[1.0.0]: https://github.com/Arismemo/Dermes/compare/v0.6.2...v1.0.0
 [0.4.0]: https://github.com/Arismemo/Dermes/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Arismemo/Dermes/compare/42098698116247bbf19e4f36fe7d503f62b88d81...v0.3.0
 [0.2.0]: https://github.com/Arismemo/Dermes/tree/42098698116247bbf19e4f36fe7d503f62b88d81

@@ -1,7 +1,7 @@
 import { useI18n } from "../lib/i18n";
 import React, { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { apiFailure } from "../lib/apiErrors";
+import { localizedErrorText } from "../lib/apiErrors";
 import type { ChatThread } from "../types";
 import { ApprovalBanner } from "./ApprovalBanner";
 import { ClarifyBanner } from "./ClarifyBanner";
@@ -14,7 +14,7 @@ interface Props {
 // Mounted only for an outstanding admission or a prompt from a fresh snapshot.
 // No submission callback is available here. A successful action only refreshes the original view.
 export function SessionRecovery({ thread, onRefresh }: Props) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -45,7 +45,7 @@ export function SessionRecovery({ thread, onRefresh }: Props) {
       await invoke(command, { ...target, ...params });
       onRefresh(command === "resolve_unknown_session_turn");
     } catch (e) {
-      setError(apiFailure(e).message);
+      setError(localizedErrorText(e, locale));
       lock.current = false;
       setBusy(false);
     }
