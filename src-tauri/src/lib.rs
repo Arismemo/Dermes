@@ -667,6 +667,24 @@ async fn reveal_hermes_home_in_finder(state: State<'_, Arc<AppState>>) -> Result
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn native_menu_labels(id: &str) -> Option<[&'static str; 3]> {
+    Some(match id {
+        "dermes-settings" => ["偏好设置…", "Settings…", "環境設定…"],
+        "dermes-config" => ["编辑 config.toml…", "Edit config.toml…", "config.toml を編集…"],
+        "dermes-compute" => ["算力透镜", "Model & Reasoning", "モデルと推論"],
+        "dermes-shortcuts" => ["快捷键速查", "Keyboard Shortcuts", "ショートカット一覧"],
+        "dermes-minimize" => ["最小化", "Minimize", "最小化"],
+        "dermes-key-B" => ["切换侧栏", "Toggle Sidebar", "サイドバー切替"],
+        "dermes-key-I" => ["智能体档案台", "Agent Inspector", "エージェント管理台"],
+        "dermes-key-F" => ["查找…", "Find…", "検索…"],
+        "dermes-key-N" => ["新建对话", "New Chat", "新規チャット"],
+        "dermes-key-Shift+N" => ["新建默认 Hermes 对话", "New Hermes Chat", "新規 Hermes チャット"],
+        "dermes-key-Shift+E" => ["导出当前对话为 Markdown", "Export Markdown", "Markdown で書き出す"],
+        _ => return None,
+    })
+}
+
 #[tauri::command]
 fn sync_native_preferences(app: tauri::AppHandle, theme: Option<String>, locale: String) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("main") {
@@ -683,25 +701,11 @@ fn sync_native_preferences(app: tauri::AppHandle, theme: Option<String>, locale:
             let Some(sub) = parent.as_submenu() else { continue };
             for child in sub.items()? {
                 let Some(item) = child.as_menuitem() else { continue };
-                let labels = match item.id().as_ref() {
-                    "dermes-settings" => ["偏好设置…", "Settings…", "環境設定…"],
-                    "dermes-config" => ["编辑 config.toml…", "Edit config.toml…", "config.toml を編集…"],
-                    "dermes-compute" => ["算力透镜", "Model & Reasoning", "モデルと推論"],
-                    "dermes-minimize" => ["最小化", "Minimize", "最小化"],
-                    "dermes-key-B" => ["切换侧栏", "Toggle Sidebar", "サイドバー切替"],
-                    "dermes-key-I" => ["智能体档案台", "Agent Inspector", "エージェント管理台"],
-                    "dermes-key-F" => ["查找…", "Find…", "検索…"],
-                    "dermes-key-N" => ["新建对话", "New Chat", "新規チャット"],
-                    "dermes-key-Shift+N" => ["新建默认 Hermes 对话", "New Hermes Chat", "新規 Hermes チャット"],
-                    "dermes-key-Shift+E" => ["导出当前对话为 Markdown", "Export Markdown", "Markdown で書き出す"],
-                    id => {
-                        if let Some(n) = id.strip_prefix("dermes-key-") {
-                            item.set_text(format!("{} {n}", ["身份空间", "Space", "スペース"][index]))?;
-                        }
-                        continue;
-                    }
-                };
-                item.set_text(labels[index])?;
+                if let Some(labels) = native_menu_labels(item.id().as_ref()) {
+                    item.set_text(labels[index])?;
+                } else if let Some(n) = item.id().as_ref().strip_prefix("dermes-key-") {
+                    item.set_text(format!("{} {n}", ["身份空间", "Space", "スペース"][index]))?;
+                }
             }
         }
     }
@@ -1413,8 +1417,15 @@ fn menu_action(id: &str) -> Option<MenuAction> {
 
 #[cfg(all(test, target_os = "macos"))]
 mod menu_action_tests {
-    use super::menu_action;
+    use super::{menu_action, native_menu_labels};
     use serde_json::{json, to_value};
+
+    #[test]
+    fn shortcut_menu_labels_follow_locale_order() {
+        assert_eq!(native_menu_labels("dermes-shortcuts"),
+            Some(["快捷键速查", "Keyboard Shortcuts", "ショートカット一覧"]));
+        assert_eq!(native_menu_labels("dermes-key-1"), None);
+    }
 
     #[test]
     fn menu_items_map_to_typed_payloads() {

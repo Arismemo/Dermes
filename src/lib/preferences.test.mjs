@@ -66,3 +66,20 @@ test("English effort labels leave model identifiers and unknown levels intact", 
   assert.equal(translate("ja", "approval.once"), "允许一次");
   assert.equal(translate("en", "skills.count", { enabled: 3, total: 5 }), "Enabled 3 / 5");
 });
+
+test("chat notices, continuation details and Finder actions follow the selected language", () => {
+  const vars = { name: "Mock", node: "node", agent: "coder", copied: 20, total: 25 };
+  assert.equal(translate("zh-CN", "chat.loading"), "正在读取服务端会话...");
+  assert.equal(translate("zh-CN", "chat.sync"), "服务端有更新，点击同步");
+  assert.equal(translate("zh-CN", "artifact.reveal"), "在 Finder 中显示");
+  for (const [locale, action] of [["zh-CN", "在新会话继续"], ["en", "Continue in a new chat"], ["ja", "新しいチャットで続ける"]]) {
+    assert.equal(translate(locale, "chat.continue"), action);
+    const copy = translate(locale, "chat.copy", vars);
+    for (const text of ["Mock", "node", "@coder", "20/25", "8,000"]) assert.ok(copy.includes(text));
+    if (locale !== "zh-CN") {
+      for (const key of Object.keys(ZH_CN).filter(key => key.startsWith("chat."))) {
+        assert.notEqual(translate(locale, key), ZH_CN[key], key);
+      }
+    }
+  }
+});

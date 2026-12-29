@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## 1.0.0 - 2026-12-29
+## 1.0.0 - 2026-12-28
 
 ### Getting started and reviewing work
 
@@ -33,7 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added Homebrew cask generation to the release workflow. Publishing a tap is a separate step.
 - Added a Japanese README and brought all three README files to the same content.
 
-### Search and native integrations (0.8 development milestone)
+### Search and native integrations
 
 - Added find in the open conversation with `⌘F`, including matches inside highlighted code. `Esc` closes the find bar before it stops a reply.
 - Added a read-only diagnosis for a node that cannot be reached. The disconnected pill now opens the node settings with the cause and the next step.
@@ -41,7 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Added macOS notifications for waiting approvals and for tasks of 15 seconds or more, sent only while the window is in the background. They never contain commands or message text, and can be limited or turned off in the settings.
 - Added `dermes://` and `hermes://` links that open the settings, prefill a draft or prepare a skill installation. A link never sends a message or installs anything by itself.
 
-### Architecture and testing (0.7 development milestone)
+### Architecture and testing
 
 - Enabled a strict content security policy for the web view. Scripts load only from the app itself, and the native menu now sends typed events instead of evaluating scripts.
 - Stopped remote images in Markdown from loading on their own. They appear as a button with the image host that opens the browser. Pasted and embedded images still display.

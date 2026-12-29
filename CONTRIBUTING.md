@@ -94,5 +94,5 @@ The workflow builds and ad-hoc signs the Apple Silicon and Intel apps. It stages
 To build a signed bundle on your own machine the way the workflow does:
 
 ```sh
-npm run tauri build -- --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+npm run tauri build
 ```

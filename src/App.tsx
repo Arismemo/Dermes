@@ -31,7 +31,6 @@ import {
 } from "./lib/workspaceNav";
 import { emptyDraft, type ComposerDraft } from "./lib/drafts";
 import { legacyEffort } from "./lib/useEffort";
-import { failureNotice } from "./lib/apiErrors";
 import { SidebarMotion } from "./components/SidebarMotion";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
@@ -298,7 +297,7 @@ export const App: React.FC = () => {
     [auditKey, native, connection?.ok, sessionId, activeProfileId, activeBotId, currentThread?.profileId, currentThread?.botId]);
   const pressure = useContextPressure(target, currentMessages, !!activeRequestId || dialogOpen || !showChat);
   const openContext = () => {
-    if (denied || missingSpace || reading || readError) return showToast("当前会话暂不可读");
+    if (denied || missingSpace || reading || readError) return showToast(i18n.t("chat.unreadable"));
     setContextOpen(true);
   };
   const sshTarget = native && activeProfile?.hasSshTunnel ? activeProfile.workspaceSshTarget : undefined;
@@ -481,10 +480,10 @@ export const App: React.FC = () => {
           }
         >
           {missingSpace && <div role="alert" className="text-xs text-amber-600 p-2">
-            当前节点未列出 @{activeBotId}，草稿已保留，请刷新分身或切换至其他身份。
+            {i18n.t("chat.missingAgent", { agent: activeBotId })}
           </div>}
           {readError ? (
-            <div role="alert" className="m-auto p-6 text-sm break-words">{readError} <button className="underline" onClick={() => currentThread && readThread(currentThread)}>重试</button></div>
+            <div role="alert" className="m-auto p-6 text-sm break-words">{readError} <button className="underline" onClick={() => currentThread && readThread(currentThread)}>{i18n.t("sidebar.retry")}</button></div>
           ) : showStageZero ? (
             currentThread && isRoundtableThread(currentThread) ? (
               /* 刚开的圆桌：议题当标题，把问题发出去讨论就开始 */
@@ -523,7 +522,7 @@ export const App: React.FC = () => {
                 <div className="h-3 w-1/2 rounded-full bg-zinc-200/70 dark:bg-zinc-700/40" />
               </div>
               <p className="mt-6 text-xs text-zinc-400 dark:text-zinc-500 select-none">
-                正在读取服务端会话...
+                {i18n.t("chat.loading")}
               </p>
             </div>
           ) : (
@@ -555,39 +554,43 @@ export const App: React.FC = () => {
           )}
 
           {session.remoteChanged && currentThread && (
-            <button className="text-xs mb-2 underline" onClick={session.syncRemote}>服务端有更新，点击同步</button>
+            <button className="text-xs mb-2 underline" onClick={session.syncRemote}>{i18n.t("chat.sync")}</button>
           )}
           {blockedByRecovery && native && currentThread && !reading && !readError && !denied && (
             <SessionRecovery key={draftKey} thread={currentThread} onRefresh={unlocked => controller.handleResolveUnknown(currentThread, unlocked)} />
           )}
           {draft.hold && !(native && currentThread?.pausedUnknown) && (
             <p role="alert" className="mx-6 mb-2 text-center text-xs text-amber-700 dark:text-amber-300">
-              {failureNotice[draft.hold]}
-              <button className="underline ml-2" onClick={() => updateDraft(d => ({ ...d, hold: undefined }))}>已在原入口核实</button>
+              {i18n.t(`chat.${draft.hold}`)}
+              <button className="underline ml-2" onClick={() => updateDraft(d => ({ ...d, hold: undefined }))}>{i18n.t("chat.verified")}</button>
             </p>
           )}
           {canCopy && currentThread && (
             <div className="mx-6 mb-2 text-center text-xs leading-5 text-zinc-600 dark:text-zinc-300">
-              此会话只读，无法在原会话续聊。
+              {i18n.t("chat.readOnly")}
               {confirmCopy && currentThread.id === confirmCopy.sourceThreadId ? (
-                <div role="dialog" aria-label="在新会话继续">
-                  <p>在原节点 {profiles.find(p => p.id === activeProfileId)?.name}（{confirmCopy.targetProfileId}）· @{confirmCopy.targetBotId} 新建对话。
-                    仅复制最近 20 轮已完成的可见问答，每轮合计最多 8,000 字。
-                    将带入 {confirmCopy.copiedTurnCount}/{confirmCopy.totalCompletedTurnCount} 轮。
-                    {confirmCopy.truncatedTurns && "更早的问答已省略。"}{confirmCopy.truncatedChars && "超长问答已截断。"}
-                    历史附件、插话和工具状态不迁移。保留草稿和未发附件，确认后需手动发送。</p>
-                  <button autoFocus className="underline mr-4" onClick={() => setConfirmCopy(null)}>取消</button>
-                  <button className="underline" onClick={continueHere}>确认创建</button>
+                <div role="dialog" aria-label={i18n.t("chat.continue")}>
+                  <p>
+                    {i18n.t("chat.copy", {
+                      name: activeProfile?.name ?? "", node: confirmCopy.targetProfileId, agent: confirmCopy.targetBotId,
+                      copied: confirmCopy.copiedTurnCount, total: confirmCopy.totalCompletedTurnCount,
+                    })}
+                    {confirmCopy.truncatedTurns && i18n.t("chat.omitted")}
+                    {confirmCopy.truncatedChars && i18n.t("chat.truncated")}
+                    {i18n.t("chat.copyNote")}
+                  </p>
+                  <button autoFocus className="underline mr-4" onClick={() => setConfirmCopy(null)}>{i18n.t("settings.nodes.cancel")}</button>
+                  <button className="underline" onClick={continueHere}>{i18n.t("chat.create")}</button>
                 </div>
-              ) : <button className="underline" onClick={() => askToCopy(currentThread)}>在新会话继续</button>}
+              ) : <button className="underline" onClick={() => askToCopy(currentThread)}>{i18n.t("chat.continue")}</button>}
             </div>
           )}
           {activeRequestId && streamingThreadIdRef.current !== activeThreadId &&
-            <p className="text-center text-xs mb-2">其他会话正在生成，结束后可发送</p>}
+            <p className="text-center text-xs mb-2">{i18n.t("chat.busy")}</p>}
           {denied && <p role="alert" className="text-xs text-center px-3 text-amber-700 dark:text-amber-300">
-            {listing?.error} <button className="underline" onClick={() => void loadPage(activeProfileId, activeBotId, 0, true)}>重试</button>
+            {listing?.error} <button className="underline" onClick={() => void loadPage(activeProfileId, activeBotId, 0, true)}>{i18n.t("sidebar.retry")}</button>
           </p>}
-          {draft.reasoningEffort && !compute.hasEffortOverride && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{checkingCompute ? "正在核实思考强度…" : "思考强度暂不可用，发送将跟随默认"}</p>}
+          {draft.reasoningEffort && !compute.hasEffortOverride && !currentThread?.readOnly && <p className="text-xs text-center text-amber-700 dark:text-amber-300">{checkingCompute ? i18n.t("chat.checkingEffort") : i18n.t("chat.defaultEffort")}</p>}
           {activeWorkingDir && botsWorkspace?.isLocalGateway && !currentThread?.participantBotIds &&
             <ProjectSkillsTrustBar key={skillKey} slot={draftKey} scope={skillScope} ignored={ignoredProjects} onChanged={refreshSkills}/>}
           {showStageZero && !checkingHealth && connection && !connection.ok && !visibleThreads.length &&
@@ -691,8 +694,8 @@ export const App: React.FC = () => {
         <div className="fixed top-12 left-1/2 -translate-x-1/2 z-[60] max-w-[calc(100vw-32px)] px-3.5 py-1.5 rounded-full bg-zinc-900/90 dark:bg-zinc-100/95 text-white dark:text-zinc-900 text-xs text-center leading-relaxed shadow-lg select-none pointer-events-none">
           {toast.text}
           {toast.path && <button className="pointer-events-auto ml-2 underline"
-            onClick={() => void invoke("reveal_thread_markdown", {path: toast.path}).catch(() => showToast("请在下载目录中查看导出文件"))}>
-            在 Finder 中显示
+            onClick={() => void invoke("reveal_thread_markdown", {path: toast.path}).catch(() => showToast(i18n.t("chat.downloads")))}>
+            {i18n.t("artifact.reveal")}
           </button>}
         </div>
       )}
