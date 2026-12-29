@@ -38,9 +38,17 @@
 :root.dark[data-typography="editorial"] {
   --focus-stroke: #bcae99;
 }
-:root[data-keyboard-nav] :focus:not(dialog, [role="dialog"], .sidebar-resizer) {
+:root[data-keyboard-nav] :focus:where(:not(dialog, [role="dialog"], .sidebar-resizer)) {
   outline: 2px solid var(--focus-stroke);
   outline-offset: -2px;
+}
+
+/* Text editors have a caret and may already have a focus-within border on their shell. */
+:root :is(textarea, input:not([type]), input[type=""], input[type="text"], input[type="search"],
+  input[type="email"], input[type="password"], input[type="number"], input[type="url"],
+  input[type="tel"], [contenteditable]:not([contenteditable="false"])):focus {
+  outline: none;
+  box-shadow: none;
 }
 
 .selectable-text {

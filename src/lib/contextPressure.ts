@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../types.ts";
+import type { Breakdown } from "./context.ts";
 
 export const CONTEXT_WARN_RATIO = 0.75;
 export const CONTEXT_CRITICAL_RATIO = 0.90;
@@ -15,38 +15,18 @@ export interface ContextPressureState {
  * - 平时 (< 75% 或无可靠上限参考) 严格返回 null（占 0 像素）；
  * - 75% ~ 89% 返回 "warn"，>= 90% 返回 "critical"。
  */
-export function evaluateContextPressure(params: {
-  measuredUsed?: number | null;
-  measuredLimit?: number | null;
-  messages: ChatMessage[];
-  fallbackLimit?: number | null;
-}): ContextPressureState | null {
-  const limit =
-    params.measuredLimit && params.measuredLimit > 0
-      ? params.measuredLimit
-      : params.fallbackLimit && params.fallbackLimit > 0
-        ? params.fallbackLimit
-        : null;
-  if (!limit || !Number.isFinite(limit)) return null;
-
-  let used =
-    params.measuredUsed && params.measuredUsed > 0 ? params.measuredUsed : null;
-
-  if (params.measuredUsed == null) {
-    for (let i = params.messages.length - 1; i >= 0; i--) {
-      const u = params.messages[i].usage;
-      if (u && !u.sessionTotal && u.inputTokens > 0) {
-        used = u.inputTokens;
-        break;
-      }
-    }
-  }
-  if (!used || !Number.isFinite(used) || used <= 0) return null;
+// A category estimate can saturate at the window limit. Session throughput and
+// historical message usage are not measurements of the current prompt either.
+export function evaluateContextPressure(sample: Breakdown | null): ContextPressureState | null {
+  if (!sample?.measured) return null;
+  const { used, limit } = sample;
+  if (!used || !limit || !Number.isSafeInteger(used) || !Number.isSafeInteger(limit) ||
+      used <= 0 || limit <= 0 || used > limit) return null;
 
   const ratio = used / limit;
   if (ratio < CONTEXT_WARN_RATIO) return null;
 
-  const percent = Math.min(99, Math.floor(ratio * 100));
+  const percent = Math.floor(used * 100 / limit);
   return {
     level: ratio >= CONTEXT_CRITICAL_RATIO ? "critical" : "warn",
     percent,

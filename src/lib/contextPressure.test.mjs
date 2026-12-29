@@ -1,15 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { evaluateContextPressure as pressure } from "./contextPressure.ts";
-test("requires reliable current context data and respects both thresholds", () => {
-  const at=measuredUsed=>pressure({messages:[],measuredUsed,measuredLimit:100});
-  for(const n of [0,40,74.9,NaN,Infinity]) assert.equal(at(n),null);
-  for(const n of [75,78,89.9]) assert.equal(at(n).level,"warn");
-  for(const n of [90,92]) assert.equal(at(n).level,"critical");
-  const messages=[{usage:{sessionTotal:true,inputTokens:99}}];
-  assert.equal(pressure({messages,fallbackLimit:100}),null);
-  assert.equal(pressure({messages,measuredUsed:99}),null);
-  messages[0].usage.sessionTotal=false;
-  assert.equal(pressure({messages,fallbackLimit:100}).percent,99);
-  assert.equal(pressure({messages,measuredUsed:0,measuredLimit:100}),null);
+test("only current provider occupancy can trigger pressure", () => {
+  const at = (used, limit = 1000, measured = true) => pressure({used, limit, measured,
+    counts: [0, 0, 0, 999999, 0], messages: [{usage: {inputTokens: 999}}]});
+  for (const n of [null, 0, 400, 749, NaN, Infinity, 1001]) assert.equal(at(n), null);
+  for (const n of [750, 780, 899]) assert.equal(at(n).level, "warn");
+  for (const n of [900, 920]) assert.equal(at(n).level, "critical");
+  assert.equal(at(1000).percent, 100);
+  assert.equal(at(1000, 1000, false), null);
+  assert.equal(at(999, null), null);
+  assert.equal(at(999, 0), null);
+  assert.equal(pressure(null), null);
 });

@@ -328,7 +328,9 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     currentThread?.profileId === activeProfileId && (currentThread.botId ?? "default") === activeBotId
     ? {profileId: activeProfileId, botId: activeBotId, sessionId} : null,
     [auditKey, native, connection?.ok, sessionId, activeProfileId, activeBotId, currentThread?.profileId, currentThread?.botId]);
-  const pressure = useContextPressure(target, currentMessages, !!activeRequestId || dialogOpen || !showChat);
+  const [contextRevision, refreshContext] = React.useReducer(n => n + 1, 0);
+  const pressure = useContextPressure(target, currentMessages,
+    !!activeRequestId || dialogOpen || !showChat || checkingCompute, contextRevision);
   const openContext = () => {
     if (denied || missingSpace || reading || readError) return showToast(i18n.t("chat.unreadable"));
     setContextOpen(true);
@@ -364,10 +366,11 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     setFocusVersion(v => v+1);
   };
 
-  const { handleSend, handleContinueIncomplete } = useSendMessage({
+  const { handleSend, handleContinueIncomplete, sendOrigin } = useSendMessage({
     t: i18n.t, stream, storage, session, controller, sessionCompute, runRoundtableTurn: roundtable.runRoundtableTurn,
     nav, navRef, navigate, draft, draftKey, skills, workspace, sshTarget, missingSpace, contextOpen,
     viewKey, latestScope, ignoredProjects, showToast,
+    onCompacted: refreshContext,
     onFirstTurn: () => {
       if (onboarded) return;
       setOnboarded(true);
@@ -578,7 +581,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
             </div>
           ) : (
             /* Stage 1+：沉浸阅读 */
-            <MessageList autoExpandTrace={preferences.autoExpandTrace}
+            <MessageList sendOrigin={sendOrigin} autoExpandTrace={preferences.autoExpandTrace}
               artifactScope={artifactScope} scrollRef={messageListRef}
               key={viewKey}
               review={showChat && !dialogOpen && currentThread && !composerProps.sendBlocked && !!connection?.ok &&

@@ -139,3 +139,26 @@ fn strict_projection() {
     assert!(table(&json!({"type":"send","output":"▨ history ~2 tokens ~2%"})).is_none());
     assert!(table(&json!({"output":"▨ history ~2,3 tokens ~2%"})).is_none());
 }
+
+#[test]
+fn occupancy_uses_window_fields_only_and_preserves_estimate_provenance() {
+    let mut v = json!({
+        "categories":[{"id":"conversation","tokens":1000}], "estimated_total":1000,
+        "input_tokens":900000, "total_tokens":999999, "model":"openai-codex/gpt-6.3-astra",
+        "context_max":1000, "context_used":1000, "context_estimated":true,
+        "context_source":"local_estimate"
+    });
+    assert!(!structured(&v).unwrap().measured);
+    v["context_source"] = json!("provider_usage");
+    v["context_estimated"] = json!(false);
+    v["context_used"] = json!(120);
+    let current = structured(&v).unwrap();
+    assert!(current.measured);
+    assert_eq!(current.used, Some(120));
+    assert_eq!(current.limit, Some(1000));
+    v["context_max"] = Value::Null;
+    v["context_used"] = Value::Null;
+    let missing = structured(&v).unwrap();
+    assert_eq!(missing.limit, None);
+    assert_eq!(missing.used, None);
+}

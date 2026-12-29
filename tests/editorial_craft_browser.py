@@ -12,13 +12,20 @@ window.gateway = true;
 window.percent = 40;
 window.turns = [];
 window.exports = [];
+window.rises=[];
+const animate = Element.prototype.animate;
+Element.prototype.animate = function(frames, options) {
+  if (this.matches('[data-user-message]')) rises.push({frames,options});
+  return animate.call(this, frames, options);
+};
 const originalInvoke = window.__TAURI_INTERNALS__.invoke;
 window.__TAURI_INTERNALS__.invoke = async (cmd, args={}) => {
   if(cmd === 'export_thread_markdown') { exports.push(args); return '/synthetic/turn.md'; }
   if(cmd === 'list_session_checkpoints') return {enabled:false,checkpoints:[]};
+  if(cmd === 'compact_bot_session') { window.percent=20; return 'ok'; }
   if(cmd === 'fetch_context_breakdown') {
     window.measured=percent;
-    return {used:percent,limit:100,measured:true,counts:[0,0,0,percent,0]};
+    return {used:percent,limit:100,measured:!window.estimated,counts:[0,0,0,percent,0]};
   }
   if(cmd === 'load_remote_session') return {sessionId:args.sessionId,messages:[]};
   if(cmd !== 'send_message') return originalInvoke(cmd,args);
@@ -82,6 +89,13 @@ def check(page, url):
     page.get_by_text("保存", exact=True).click()
     send("first")
     expect(main).to_contain_text("answer first")
+    assert page.evaluate("""rises.length===1 && rises[0].options.duration===210 &&
+      rises[0].frames[0].transform.startsWith('translate3d') && rises[0].frames[1].opacity===1""")
+    page.wait_for_function("""() => {
+      const row=document.querySelector('[data-user-message]');
+      const css=getComputedStyle(row);
+      return !row.getAnimations().length && css.transform==='none' && css.opacity==='1' && css.willChange==='auto';
+    }""")
     detail = main.locator("details[data-pasted]")
     detail.locator("summary").click()
     expect(detail.locator("pre")).to_contain_text("edited")
@@ -96,9 +110,12 @@ def check(page, url):
     page.wait_for_function("window.measured===40")
     expect(pressure).to_have_count(0)
     page.evaluate("window.percent=78")
+    page.emulate_media(reduced_motion="reduce")
     send("second")
     expect(pressure).to_contain_text("78%")
     expect(pressure).to_have_attribute("data-pressure","warn")
+    assert page.evaluate("rises.length===1")
+    page.emulate_media(reduced_motion="no-preference")
     send("/theme warm")
     expect(page.locator("html")).to_have_attribute("data-typography","editorial")
     expect(main).to_have_css("background-color","rgb(250, 249, 245)")
@@ -136,11 +153,21 @@ def check(page, url):
     page.keyboard.press("Escape")
     versions = main.locator("[data-variants]")
     expect(versions).to_have_text("2 / 2")
+    page.evaluate("window.percent=100; window.estimated=true")
     versions.locator("button").first.click()
+    expect(pressure).to_have_count(0)
+    page.wait_for_function("window.measured===100")
+    expect(pressure).to_have_count(0)
+    page.evaluate("window.percent=92; window.estimated=false")
     expect(versions).to_have_text("1 / 2")
     expect(main).to_contain_text("answer second")
     versions.locator("button").last.click()
     expect(main).to_contain_text("answer revised")
+    expect(pressure).to_contain_text("92%")
+    assert page.evaluate("rises.length===1")
+    send("/compact")
+    page.wait_for_function("window.measured===20")
+    expect(pressure).to_have_count(0)
     edit("third")
     edit("fourth")
     page.keyboard.press("Meta+b")

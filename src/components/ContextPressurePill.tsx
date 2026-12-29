@@ -7,11 +7,12 @@ import type { Target } from "../lib/rollback";
 import type { ChatMessage } from "../types";
 
 // One idle read per settled turn. Never carry capacity across scopes, or poll while streaming.
-export function useContextPressure(target: Target | null, messages: ChatMessage[], paused: boolean) {
+export function useContextPressure(target: Target | null, messages: ChatMessage[], paused: boolean, revision: number) {
   const [sample, setSample] = useState<{ key: string; data: Breakdown | null }>();
   const last = messages[messages.length - 1];
-  const key = target && last ? JSON.stringify([target, last.id, last.createdAt]) : "";
+  const key = target && last ? JSON.stringify([target, last.id, last.createdAt, revision]) : "";
   useEffect(() => {
+    setSample(undefined);
     if (!target || !key || paused) return;
     let stale = false;
     const timer = setTimeout(() => {
@@ -20,8 +21,7 @@ export function useContextPressure(target: Target | null, messages: ChatMessage[
     }, 900);
     return () => { stale = true; clearTimeout(timer); };
   }, [target, key, paused]);
-  const data = sample?.key === key && sample.data;
-  return data ? evaluateContextPressure({ messages, measuredUsed: data.used, measuredLimit: data.limit }) : null;
+  return !paused && sample?.key === key ? evaluateContextPressure(sample.data) : null;
 }
 
 export function ContextPressurePill({ pressure, onOpen }: { pressure: ContextPressureState; onOpen?: () => void }) {

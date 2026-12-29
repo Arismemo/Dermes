@@ -2,7 +2,7 @@ import type { Translator } from "../lib/i18n";
 import { buildSiblingBaseThread, editableTurn, sameThread } from "../lib/turnVariants";
 import { feedbackForTurn } from "../lib/structuredFeedback";
 import { pastedSnippets } from "../lib/pastedSnippets";
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ChatMessage, ChatThread, ComposerAttachment, SkillSummary } from "../types";
 import {
@@ -45,6 +45,7 @@ interface Args {
   sshTarget: string | null | undefined;
   missingSpace: boolean;
   contextOpen: boolean;
+  onCompacted: () => void;
   /** 当前视图的指纹和它的最新值。请求回来时两者不同，说明用户已经切走了 */
   viewKey: string;
   latestScope: RefObject<string>;
@@ -55,7 +56,7 @@ interface Args {
 
 /** 从输入框到一轮回答：校验、绑定或新建会话、展开引用，再交给流式控制器或圆桌 */
 export function useSendMessage({
-  t, onFirstTurn,
+  t, onFirstTurn, onCompacted,
   stream, storage, session, controller, sessionCompute, runRoundtableTurn, nav, navRef, navigate, draft, draftKey,
   skills, workspace, sshTarget, missingSpace, contextOpen, viewKey, latestScope, ignoredProjects, showToast,
 }: Args) {
@@ -74,6 +75,7 @@ export function useSendMessage({
     workspace?.workingDir, workspace?.expectedTransport, workspace?.sshTarget]);
   const latestWorkspace = useLatest({ key: workspaceKey, sessionId: workspace?.sessionId });
 
+  const sendOrigin = useRef<{ id: string; top: number } | null>(null);
   const handleSend = async (
     text: string,
     attachments: ComposerAttachment[] = [],
@@ -95,6 +97,8 @@ export function useSendMessage({
       const images = imagesOf(attachments);
       const textFiles = attachments.filter((item) => item.kind === "text");
       const now = Date.now();
+      const top = fromDraft && !rewrite && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? document.querySelector("main textarea")?.getBoundingClientRect().top : undefined;
       const origin = selection.current;
       if (missingSpace || draftSlotKeyOf(navRef.current) !== draftKey || reading || readError ||
           currentThread?.readOnly || blockedByRecovery || draft.hold || checkingCompute || (activeThreadId && !currentThread)) return;
@@ -147,6 +151,7 @@ export function useSendMessage({
             sessionId: existing.remoteSessionId, requestId: newRequestId(),
           });
           if (origin !== selection.current || latestScope.current !== viewKey) return;
+          onCompacted();
           consume(draftKey);
           if (!contextOpen) showToast(result);
           readThread(existing);
@@ -278,12 +283,15 @@ export function useSendMessage({
         title: base.title === UNTITLED_SESSION ? text.slice(0, 32) : base.title,
         messages: [...base.messages, userMessage, assistantMessage], updatedAt: now,
       };
-      const appendTurn = () => setThreads(prev => {
-        if (!variant) return [updated, ...prev.filter(t => !sameThread(t, updated))];
-        // A remote-only original may exist only in the mounted preview. Keep it and its entire tail.
-        const source = variant.updatedSource;
-        return [updated, source, ...prev.filter(t => !sameThread(t, source))];
-      });
+      const appendTurn = () => {
+        if (top != null && selection.current === origin) sendOrigin.current = { id: userMessage.id, top };
+        setThreads(prev => {
+          if (!variant) return [updated, ...prev.filter(t => !sameThread(t, updated))];
+          // A remote-only original may exist only in the mounted preview. Keep it and its entire tail.
+          const source = variant.updatedSource;
+          return [updated, source, ...prev.filter(t => !sameThread(t, source))];
+        });
+      };
       // The create/resume snapshot may reject references after preflight.
       // Keep the original slot untouched until the gateway accepts the turn.
       const waitForAdmission = native && Boolean(workspaceContext || sshRefs);
@@ -368,5 +376,5 @@ export function useSendMessage({
     void handleSend(CONTINUE_PROMPT);
   };
 
-  return { handleSend, handleContinueIncomplete };
+  return { handleSend, handleContinueIncomplete, sendOrigin };
 }

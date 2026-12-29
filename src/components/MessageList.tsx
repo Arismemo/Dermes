@@ -18,6 +18,7 @@ interface MessageListProps {
   autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   messages: ChatMessage[];
+  sendOrigin?: React.RefObject<{ id: string; top: number } | null>;
   variants?: import("./TurnVariants").VariantActions;
   onDecideApproval: (
     approval: PendingApproval,
@@ -32,7 +33,7 @@ interface MessageListProps {
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
-  messages, review, variants, autoExpandTrace, scrollRef, artifactScope,
+  messages, sendOrigin, review, variants, autoExpandTrace, scrollRef, artifactScope,
   onDecideApproval,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
@@ -103,6 +104,19 @@ export const MessageList: React.FC<MessageListProps> = ({
     if (sent) lock(el, false);
     keepPosition();
   }, [sent]);
+  // Consume once after scroll positioning. Web Animations leaves no inline styles or fill.
+  React.useLayoutEffect(() => {
+    const origin = sendOrigin?.current;
+    if (!origin) return;
+    sendOrigin.current = null;
+    const row = containerRef.current?.querySelector<HTMLElement>(`[data-user-message="${CSS.escape(origin.id)}"]`);
+    if (!row || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const dy = Math.min(160, Math.max(24, origin.top - row.getBoundingClientRect().top));
+    row.animate([
+      { transform: `translate3d(0, ${dy}px, 0) scale(0.985)`, opacity: 0.35 },
+      { transform: "translate3d(0, 0, 0) scale(1)", opacity: 1 },
+    ], { duration: 210, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+  }, [messages, sendOrigin]);
   React.useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;

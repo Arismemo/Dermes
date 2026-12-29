@@ -11,7 +11,10 @@ const navigationKeys = new Set(["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "Arr
 const root = document.documentElement;
 window.addEventListener("keydown", event => {
   if (event.isComposing || ["Shift", "Control", "Meta", "Alt"].includes(event.key)) return;
-  root.toggleAttribute("data-keyboard-nav", navigationKeys.has(event.key));
+  const el = event.target;
+  const editing = el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable) ||
+    (el instanceof HTMLInputElement && /^(text|search|email|password|number|url|tel)$/.test(el.type));
+  root.toggleAttribute("data-keyboard-nav", navigationKeys.has(event.key) && (event.key === "Tab" || !editing));
 }, true);
 window.addEventListener("pointerdown", () => root.removeAttribute("data-keyboard-nav"), true);
 

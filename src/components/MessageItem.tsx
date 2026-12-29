@@ -65,7 +65,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
     if (message.role === "user") {
       return (
-        <div className="group flex flex-col items-end py-2.5 gap-1.5">
+        <div data-user-message={message.id} className="group flex flex-col items-end py-2.5 gap-1.5">
           {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">{t("message.steerTag")}</span>}
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
