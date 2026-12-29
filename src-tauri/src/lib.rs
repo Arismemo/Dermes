@@ -559,22 +559,41 @@ async fn expand_local_context_refs(
     .await
 }
 
-fn system_locale() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    if let Ok(output) = std::process::Command::new("/usr/bin/defaults")
-        .args(["read", "-g", "AppleLanguages"]).output()
-    {
-        if output.status.success() {
-            if let Some(lang) = String::from_utf8_lossy(&output.stdout)
-                .split(['(', ')', ',', '"']).map(str::trim).find(|s| !s.is_empty())
-            {
-                return Some(lang.into());
-            }
-        }
-    }
+#[cfg(any(target_os = "macos", test))]
+fn parse_apple_languages(output: &str) -> Option<String> {
+    output
+        .split(['(', ')', ',', '"'])
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn resolve_locale_from_env(mut get: impl FnMut(&str) -> Option<String>) -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|key| {
-        std::env::var(key).ok().filter(|s| !s.is_empty() && s != "C" && s != "POSIX")
+        get(key).filter(|s| !s.is_empty() && s != "C" && s != "POSIX")
     })
+}
+
+fn system_locale() -> Option<String> {
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            if let Ok(output) = std::process::Command::new("/usr/bin/defaults")
+                .args(["read", "-g", "AppleLanguages"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+            {
+                if output.status.success() {
+                    if let Some(lang) = parse_apple_languages(&String::from_utf8_lossy(&output.stdout)) {
+                        return Some(lang);
+                    }
+                }
+            }
+            resolve_locale_from_env(|key| std::env::var(key).ok())
+        })
+        .clone()
 }
 
 fn bootstrap(config: &AppConfig) -> BootstrapState {
@@ -661,12 +680,27 @@ async fn delete_profile_config(
     Ok(bootstrap(&next))
 }
 
+// Call from async commands so Tokio can register and reap the child.
+fn spawn_macos_open(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    use std::process::Stdio;
+    let mut child = tokio::process::Command::new("/usr/bin/open")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
+
 #[tauri::command]
 async fn reveal_hermes_home_in_finder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     ensure_local_gateway(&active_profile(&state).await?)?;
-    std::process::Command::new("open").arg(bots::hermes_home_dir()).spawn()
-        .map_err(|_| "无法打开 Hermes 目录")?;
-    Ok(())
+    spawn_macos_open([bots::hermes_home_dir().into_os_string()])
+        .map_err(|_| "无法打开 Hermes 目录".to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -917,28 +951,20 @@ fn validate_choice(choice: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_config_in_editor() -> Result<(), String> {
+async fn open_config_in_editor() -> Result<(), String> {
     config::ensure_config_exists()?;
-    std::process::Command::new("open")
-        .arg("-t")
-        .arg(config::config_file_path())
-        .spawn()
-        .map_err(|err| format!("无法打开 config.toml: {}", err))?;
-    Ok(())
+    spawn_macos_open(["-t".into(), config::config_file_path().into_os_string()])
+        .map_err(|err| format!("无法打开 config.toml: {err}"))
 }
 
 /// 用系统默认浏览器打开回答里的外链。WKWebView 不会自己处理 `<a target="_blank">`，
 /// 只放行 http/https，`file:`、`javascript:` 之类的协议一律拒绝。
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
+async fn open_external_url(url: String) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("仅支持 http/https 链接".into());
     }
-    std::process::Command::new("open")
-        .arg(&url)
-        .spawn()
-        .map_err(|err| format!("无法打开链接: {}", err))?;
-    Ok(())
+    spawn_macos_open([url.into()]).map_err(|err| format!("无法打开链接: {err}"))
 }
 
 // 旧集成测试直接提供节点和分身，没有 Tauri 请求句柄。通过同一分发层建立它们的连接。
@@ -1005,6 +1031,33 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex as StdMutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn locale_prefers_first_apple_language_and_falls_back_in_env_order() {
+        assert_eq!(parse_apple_languages(r#"("zh-Hans-CN", "ja-JP")"#).as_deref(), Some("zh-Hans-CN"));
+        assert_eq!(parse_apple_languages("( en, ja )").as_deref(), Some("en"));
+        assert_eq!(parse_apple_languages(" (  ) "), None);
+        let resolve = |all: &str, messages: &str, lang: &str| {
+            resolve_locale_from_env(|key| match key {
+                "LC_ALL" => Some(all.into()),
+                "LC_MESSAGES" => Some(messages.into()),
+                "LANG" => Some(lang.into()),
+                _ => None,
+            })
+        };
+        assert_eq!(resolve("ja", "zh", "en").as_deref(), Some("ja"));
+        assert_eq!(resolve("C", "zh", "en").as_deref(), Some("zh"));
+        assert_eq!(resolve("", "POSIX", "en").as_deref(), Some("en"));
+        assert_eq!(resolve("", "POSIX", "C"), None);
+        assert_eq!(resolve_locale_from_env(|_| None), None);
+    }
+
+    #[tokio::test]
+    async fn external_url_rejects_non_web_targets_before_launch() {
+        for url in ["file:///tmp/example", "javascript:void(0)", "-a", ""] {
+            assert_eq!(open_external_url(url.into()).await.unwrap_err(), "仅支持 http/https 链接");
+        }
+    }
 
     /// 临时目录，测试结束整个删掉
     struct TempDir(PathBuf);

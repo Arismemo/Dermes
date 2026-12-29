@@ -86,7 +86,7 @@ python3 tests/run_all.py
    git push origin vX.Y.Z
    ```
 
-The workflow builds and ad-hoc signs the Apple Silicon and Intel apps. It stages both DMGs, both app archives and `SHA256SUMS.txt` in a draft. The Homebrew cask preview is a separate workflow artifact. The tap is currently unavailable.
+The workflow builds and ad-hoc signs the Apple Silicon and Intel apps. It stages both DMGs, both app archives, `SHA256SUMS.txt` and `dermes.rb` in a draft. A separate workflow artifact previews the cask. Publishing a stable release triggers an optional sync to `Arismemo/homebrew-tap`. Sync skips if `HOMEBREW_TAP_TOKEN` is unset or the public tap is unavailable.
 
 5. Download all five assets from the draft and run `shasum -a 256 -c SHA256SUMS.txt`. Verify the disk images, signatures, versions and architectures. Compare each mounted app with its archive.
 6. Add Chinese and English release notes, download links, verification instructions and the comparison with the previous release. Publish a verified stable release as Latest.

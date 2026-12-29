@@ -177,13 +177,6 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         />
 
         {walkthrough && <WalkthroughCard digest={walkthrough} onRollback={onRollback}/>}
-        {message.pendingApproval && onDecideApproval && (
-          <ApprovalBanner
-            approval={message.pendingApproval}
-            onDecide={onDecideApproval}
-          />
-        )}
-
         {message.content || inline.length ? (
           <AnswerBody message={message} review={review} inline={inline} renderNote={renderNote}/>
         ) : message.status === "streaming" &&
@@ -237,6 +230,13 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
         {artifactScope && message.status === "done" && (
           <ArtifactBar scope={artifactScope} content={message.content} toolCalls={message.toolCalls} onResize={onResize} />
+        )}
+
+        {message.pendingApproval && onDecideApproval && (
+          <ApprovalBanner
+            approval={message.pendingApproval}
+            onDecide={onDecideApproval}
+          />
         )}
 
         {(message.content || rollback) && message.status !== "streaming" && (

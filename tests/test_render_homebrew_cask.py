@@ -1,6 +1,7 @@
 """Homebrew cask rendering. Standard library only: python3 tests/test_render_homebrew_cask.py"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 import subprocess
 import sys
 import unittest
@@ -36,6 +37,27 @@ class RenderCaskTest(unittest.TestCase):
         self.assertIn(message, result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFalse(self.cask.exists())
+
+    def test_release_stages_cask_and_only_syncs_after_publication(self):
+        workflow = (SCRIPT.parents[1] / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        draft, sync = workflow.split("\n  sync-tap:\n")
+        self.assertIn('scripts/render_homebrew_cask.py "$VERSION" out/SHA256SUMS.txt out/dermes.rb', draft)
+        self.assertIn("out/dermes.rb", draft.split("files: |")[-1])
+        self.assertIn("types: [published]", draft)
+        self.assertIn("github.event_name == 'release'", sync)
+        self.assertIn("secrets.HOMEBREW_TAP_TOKEN", sync)
+        self.assertIn('credential.helper="$helper"', sync)
+        script = dedent(sync.split("run: |\n", 1)[1])
+        for token, expected in (("", "unset"), ("test-only", "unavailable")):
+            with self.subTest(expected=expected):
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", script], cwd=self.sums.parent, capture_output=True, text=True,
+                    env={"PATH": "/usr/bin:/bin", "TAP_TOKEN": token, "TAG": "v1.2.0",
+                         "TAP_URL": str(self.sums.parent / "missing"), "RUNNER_TEMP": str(self.sums.parent)},
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expected, result.stdout)
+                self.assertNotIn("test-only", result.stdout + result.stderr)
 
     def test_renders_the_cask(self):
         result = self.render(sums())

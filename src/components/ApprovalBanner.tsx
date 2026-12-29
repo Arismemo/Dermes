@@ -37,7 +37,7 @@ export const ApprovalBanner: React.FC<ApprovalBannerProps> = ({
   };
 
   return (
-    <div className="my-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] dark:bg-amber-500/[0.1] px-3.5 py-2.5 text-xs select-none">
+    <div data-pending-approval className="my-2.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] dark:bg-amber-500/[0.1] px-3.5 py-2.5 text-xs select-none">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-2 min-w-0">
           <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />

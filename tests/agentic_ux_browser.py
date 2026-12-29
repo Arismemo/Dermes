@@ -274,7 +274,7 @@ def check(page, url):
     expect(page.get_by_text("审批没有送达", exact=False)).to_be_visible()
     expect(grants).to_have_count(0)
     page.evaluate("window.rejectApproval=false")
-    main.get_by_text("本会话允许", exact=True).click()
+    press("s")
     expect(grants).to_contain_text("已授权: terminal")
     expect(page.get_by_text("审批没有送达", exact=False)).to_have_count(0)
     shot(page, "agentic-grant")
@@ -291,6 +291,69 @@ def check(page, url):
     same()
     assert page.evaluate("decisions") == ["once", "session", "session"]
     print("AC-G03,05 running, blocked, unread, visible read, no optimistic grant or read-only annotations")
+
+    send("Review the migration checks")
+    wait_turn(7)
+    body = ("## Migration checks\n\n" + "Validate the next module before continuing.\n\n" * 36
+            + "| Module | Status |\n| --- | --- |\n"
+            + "".join(f"| Module {n} | Checked |\n" for n in range(1, 13))
+            + "\nAll modules checked. Ready to run tests.")
+    page.evaluate("delta => emit('text_delta', {delta})", body)
+    feed = main.locator("[data-message-list]")
+    end = main.get_by_text("All modules checked. Ready to run tests.", exact=True)
+    expect(end).to_be_in_viewport()
+    assert feed.evaluate("el => el.scrollHeight > 2 * el.clientHeight")
+    page.evaluate("approve('late')")
+    card = main.locator("[data-pending-approval]")
+    expect(card).to_be_in_viewport(ratio=1)
+    geometry = card.evaluate("""el => {
+      const blocks = [...el.parentElement.querySelectorAll('.assistant-prose')];
+      const table = el.parentElement.querySelector('[data-table-block]');
+      const list = el.closest('[data-message-list]');
+      const rect = el.getBoundingClientRect();
+      return {
+        chunks: blocks.length,
+        follows: [...blocks, table].every(b => !!(b.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)),
+        bodyBottom: Math.max(...blocks.map(b => b.getBoundingClientRect().bottom)),
+        tableBottom: table.getBoundingClientRect().bottom,
+        top: rect.top, bottom: rect.bottom, viewportBottom: list.getBoundingClientRect().bottom,
+        distance: list.scrollHeight - list.clientHeight - list.scrollTop,
+      };
+    }""")
+    assert geometry["chunks"] > 1, geometry
+    assert geometry["follows"] and geometry["tableBottom"] <= geometry["bodyBottom"] <= geometry["top"], geometry
+    assert geometry["bottom"] <= geometry["viewportBottom"] and abs(geometry["distance"]) <= 1, geometry
+    print("Late approval after streamed table", geometry)
+    shot(page, "agentic-approval-after-table")
+    press("y")
+    expect(card).to_have_count(0)
+    trace = main.locator("[data-trace-summary]").last
+    expect(trace).to_have_text("审批记录")
+    assert trace.evaluate("(el, end) => !!(el.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING)",
+                          end.element_handle())
+
+    # While the reader is above the fold another request must not pull them back.
+    feed.evaluate("el => el.scrollTop = 0")
+    back = main.locator("[data-scroll-end]")
+    expect(back).to_be_visible()
+    page.evaluate("approve('detached')")
+    expect(card).to_have_count(1)
+    expect(card).not_to_be_in_viewport()
+    expect(back.locator(".editor-dot")).to_be_visible()
+    assert feed.evaluate("el => el.scrollTop") == 0
+    back.click()
+    expect(card).to_be_in_viewport(ratio=1)
+    press("n")
+    expect(card).to_have_count(0)
+    page.evaluate("finish(' Done.')")
+    expect(main).to_contain_text("Ready to run tests. Done.")
+    trace.click()
+    archive = main.locator(".trace-collapse-grid[data-expanded=true]").last
+    expect(archive).to_contain_text("已允许一次：terminal")
+    expect(archive).to_contain_text("已拒绝：terminal")
+    assert page.evaluate("decisions.slice(-2)") == ["once", "deny"]
+    same()
+    print("Late approval follows the answer, respects manual scrolling and archives both decisions")
 
 
 if __name__ == "__main__":

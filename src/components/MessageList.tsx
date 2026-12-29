@@ -127,7 +127,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, []);
   useEffect(() => {
     if (detached.current && sent) setUnread(true);
-  }, [sent, lastMsg?.content, lastMsg?.reasoning, lastMsg?.toolCalls, lastMsg?.additions]);
+  }, [sent, lastMsg?.content, lastMsg?.reasoning, lastMsg?.toolCalls, lastMsg?.additions, lastMsg?.pendingApproval]);
 
   // These local annotations are never ChatMessages, including when forking or seeding.
   let cursor = 0;

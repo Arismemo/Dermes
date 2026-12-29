@@ -172,6 +172,13 @@ test("消息上的审批历史会交给执行轨迹显示", () => {
         onDecideApproval() {},
       })
     );
+  const pending = approval("ap_2");
+  const streaming = message({ status: "streaming", content: "Body before approval", pendingApproval: pending });
+  assert.match(streaming, /Body before approval[\s\S]*data-pending-approval/);
+  assert.match(message({ status: "streaming", pendingApproval: pending }), /data-pending-approval/);
+  const resolved = message({ content: "Final answer", pendingApproval: { ...pending, resolvedChoice: "once" } });
+  assert.doesNotMatch(resolved, /data-pending-approval/);
+  assert.match(resolved, /审批记录[\s\S]*Final answer/);
   // 归档的审批即使消息上已经没有挂着的卡片，也要在轨迹里留着
   const html = message({ approvalHistory: [approval("ap_1", { resolvedChoice: "always" })] });
   assert.ok(textsOf(html).includes("审批记录"), html);
