@@ -67,16 +67,20 @@ pub(super) async fn stream_via_runs_api(
     if let Some(key) = idempotency_key_of(&payload.request_id) {
         request = request.header("Idempotency-Key", key);
     }
+    // 跨 POST 创建边界持有锁：若用户在建任务飞行期间按 Esc，cancel_turn 会等 run_id 落槽后精确调 stop_run
+    let mut slot = run_id_slot.lock().await;
     let response = request.send().await;
 
     let response = match response {
         Ok(response) if response.status().is_success() => response,
         Ok(response) => {
+            drop(slot);
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
             return Err(ApiFailure::http(payload.bot_id.as_deref(), status, &profile.redact(&detail)).report(emit));
         }
         Err(err) => {
+            drop(slot);
             let message = format!("请求 /v1/runs 失败: {}", concise_error(err));
             let error = ApiFailure::from(message).report(emit);
             return Err(error);
@@ -85,13 +89,14 @@ pub(super) async fn stream_via_runs_api(
 
     let created: Value = response.json().await.unwrap_or(Value::Null);
     let Some(run_id) = first_str(&created, &["run_id", "id"]) else {
+        drop(slot);
         let message = "Hermes 没有返回 run_id".to_string();
         let error = ApiFailure::from(message).report(emit);
         return Err(error);
     };
     let run_id = run_id.to_string();
-    // 先记下 run_id 再订阅事件：用户此刻按 Esc，cancel_stream 才知道该停哪一个远端任务
-    *run_id_slot.lock().await = Some(run_id.clone());
+    *slot = Some(run_id.clone());
+    drop(slot);
 
     // 创建响应里通常没有会话 id，查一次 run 状态补上：前端靠它把本地对话和服务端会话列表对上
     let session_id = match first_str(&created, &["session_id"]) {
@@ -104,6 +109,7 @@ pub(super) async fn stream_via_runs_api(
         response_id: String::new(),
         run_id: Some(run_id.clone()),
         session_id: session_id.clone(),
+        supports_steer: None,
     });
 
     if created["status"] == "queued" {
@@ -186,15 +192,14 @@ pub(super) async fn settle_interrupted_run(
                 .unwrap_or_else(|| RUN_STREAM_ENDED_EARLY.to_string());
             return Err(ApiFailure::stream(status, message).redacted(profile).report(emit));
         }
-        // 仅在 GET 证实已完成时按原始 UTF-8 前缀补尾。失败、取消和部分结果均不能补发。
+        // 仅在 GET 证实已完成时对账最终正文（分离评注缓冲并兼容 replay.truncated）。失败、取消和部分结果均不能补发。
         if kind == "completed" && !incomplete && status["completed"] != false
             && status["partial"] != true && status["interrupted"] != true && status["error"].is_null()
         {
-            if let Some(tail) = non_empty(&status["output"])
-                .and_then(|output| output.strip_prefix(tracker.emitted_text_buf.as_str()))
-                .filter(|tail| !tail.is_empty())
-            {
-                emit(StreamEvent::TextDelta { delta: tail.to_owned() });
+            if let Some(output) = non_empty(&status["output"]) {
+                for ev in tracker.reconcile_final_output(output, true) {
+                    emit(ev);
+                }
             }
         }
         tracker.terminal_events(status, incomplete, false).into_iter().for_each(emit);

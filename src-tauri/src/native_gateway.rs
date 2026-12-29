@@ -715,14 +715,43 @@ impl NativeGatewayTransport {
     // Hermes 1.1.1 managed_turn_text consumes visible text, not api_text.
     // Only frozen, affirmative flags identify this path. Custom provider,
     // missing metadata and zero tools alone do not imply a managed worker.
-    pub(crate) fn check_workspace_input(info: &Value) -> Result<(), String> {
+    pub(crate) fn is_managed_session(info: &Value) -> bool {
         let launch = &info["launch_request"];
-        if launch["safe_mode"] == true
+        launch["safe_mode"] == true
             || launch["ignore_user_config"] == true
             || launch["source"] == "kanban"
             || info["source"] == "kanban"
-        {
+    }
+
+    pub(crate) fn check_workspace_input(info: &Value) -> Result<(), String> {
+        if Self::is_managed_session(info) {
             return Err("当前托管会话不支持工作区引用，消息未发送。请移除引用或在普通会话中发送，草稿和附件已保留。".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_implicit_turn_input(
+        info: &Value,
+        p: &crate::hermes::SendMessagePayload,
+    ) -> Result<(), crate::hermes::ApiFailure> {
+        if !Self::is_managed_session(info) {
+            return Ok(());
+        }
+        let has_seed = crate::hermes::conversation_history_of(p).is_some();
+        let has_skill = p
+            .skill_hint
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let has_cwd_override = p
+            .working_dir
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty() && p.session_id.is_some());
+        if has_seed || has_skill || has_cwd_override {
+            return Err(crate::hermes::ApiFailure {
+                message: "当前托管会话不支持附带分支补种历史或临时技能/工作目录上下文，消息未发送以避免静默丢失上下文，原草稿已保留。".into(),
+                status: None,
+                code: Some("managed_context_unsupported".into()),
+            });
         }
         Ok(())
     }

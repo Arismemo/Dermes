@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeIntraLinePair, enrichDiffLines, matchDiffFileIndex } from "./wordDiff.ts";
+import { computeIntraLinePair, enrichDiffLines, matchDiffFileIndex, resolveDiffFileMatch } from "./wordDiff.ts";
 import { parseUnifiedDiff } from "./rollback.ts";
 
 test("highlight just the changed tokens without losing whitespace or splitting emoji", () => {
@@ -45,4 +45,37 @@ test("exact, rename, suffix and basename matches fall back to the first file", (
     ["c.rs", 2], ["old/c.rs", 2], ["missing", 0], ["", 0], [undefined, 0]]) {
     assert.equal(matchDiffFileIndex(files, path), index);
   }
+});
+
+test("resolveDiffFileMatch distinguishes exact, unique suffix, ambiguous basename/directory and missing files", () => {
+  const files = [{ path: "apps/web/index.ts" }, { path: "apps/api/index.ts" }, { path: "packages/core/util.ts" }];
+  assert.deepEqual(resolveDiffFileMatch(files, "apps/api/index.ts"), {
+    index: 1,
+    kind: "exact",
+    requestedPath: "apps/api/index.ts",
+  });
+  assert.deepEqual(resolveDiffFileMatch(files, "/workspace/repo/packages/core/util.ts"), {
+    index: 2,
+    kind: "suffix",
+    requestedPath: "workspace/repo/packages/core/util.ts",
+  });
+  // 同名多目录歧义：返回全部候选索引，不静默假装精确命中
+  assert.deepEqual(resolveDiffFileMatch(files, "index.ts"), {
+    index: 0,
+    kind: "ambiguous",
+    requestedPath: "index.ts",
+    candidates: [0, 1],
+  });
+  // 异目录同名文件（如 packages/other/util.ts vs packages/core/util.ts）：按歧义提醒
+  assert.deepEqual(resolveDiffFileMatch(files, "packages/other/util.ts"), {
+    index: 2,
+    kind: "ambiguous",
+    requestedPath: "packages/other/util.ts",
+    candidates: [2],
+  });
+  assert.deepEqual(resolveDiffFileMatch(files, "src/nonexistent.rs"), {
+    index: 0,
+    kind: "missing",
+    requestedPath: "src/nonexistent.rs",
+  });
 });

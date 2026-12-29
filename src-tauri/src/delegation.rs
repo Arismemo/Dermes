@@ -98,7 +98,7 @@ impl ApiDelegates {
                         return false;
                     }
                 }
-                StreamEvent::ToolCallFinished { call_id, output } => {
+                StreamEvent::ToolCallFinished { call_id, output, .. } => {
                     if let Some(buffer) = self.0.get(call_id) {
                         if !buffer.is_empty() {
                             flush.push(StreamEvent::ToolCallStarted {

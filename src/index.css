@@ -341,8 +341,38 @@ dialog[open] {
     transform: scale(0.985) translateY(4px);
   }
 }
+
+.approval-card-motion {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 120ms ease-out, transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.approval-card-motion[data-exiting="true"] {
+  opacity: 0;
+  transform: translateY(-3px);
+  pointer-events: none;
+}
+@starting-style {
+  .approval-card-motion {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.trace-headline-fade {
+  animation: trace-headline-in 150ms ease-out;
+}
+@keyframes trace-headline-in {
+  from { opacity: 0.25; }
+  to { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  dialog[open] {
+  dialog[open],
+  .approval-card-motion {
     transition: none !important;
+  }
+  .trace-headline-fade {
+    animation: none !important;
   }
 }

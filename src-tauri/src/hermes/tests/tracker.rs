@@ -10,6 +10,7 @@ fn stream_event_json_matches_frontend_types() {
                 response_id: "resp_1".into(),
                 run_id: None,
                 session_id: None,
+                supports_steer: None,
             },
             r#"{"type":"started","responseId":"resp_1","runId":null,"sessionId":null}"#,
         ),
@@ -18,11 +19,12 @@ fn stream_event_json_matches_frontend_types() {
                 response_id: String::new(),
                 run_id: Some("run_abc".into()),
                 session_id: Some("sess_9".into()),
+                supports_steer: None,
             },
             r#"{"type":"started","responseId":"","runId":"run_abc","sessionId":"sess_9"}"#,
         ),
         (
-            StreamEvent::ReasoningDelta { delta: "想一想".into() },
+            StreamEvent::ReasoningDelta { delta: "想一想".into(), summary_only: false },
             r#"{"type":"reasoning_delta","delta":"想一想"}"#,
         ),
         (
@@ -42,12 +44,14 @@ fn stream_event_json_matches_frontend_types() {
             r#"{"type":"tool_call_args_delta","callId":"call_1","delta":"{"}"#,
         ),
         (
-            StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "ok".into() },
+            StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "ok".into(), is_error: false },
             r#"{"type":"tool_call_finished","callId":"call_1","output":"ok"}"#,
         ),
         (
             StreamEvent::ApprovalRequested {
                 choices: None,
+                jobs: None,
+                jobs_unsupported: false,
                 run_id: "run_abc".into(),
                 approval_id: "ap_1".into(),
                 tool_name: "terminal".into(),
@@ -65,7 +69,7 @@ fn stream_event_json_matches_frontend_types() {
             r#"{"type":"usage","inputTokens":12,"outputTokens":3,"totalTokens":15}"#,
         ),
         (
-            StreamEvent::Completed { response_id: "resp_2".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: "resp_2".into(), run_id: None, session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false },
             r#"{"type":"completed","responseId":"resp_2","runId":null,"incomplete":false,"cancelled":false}"#,
         ),
         (
@@ -75,6 +79,8 @@ fn stream_event_json_matches_frontend_types() {
                 session_id: None,
                 incomplete: true,
                 cancelled: false,
+                warning: None,
+                unsaved: false,
             },
             r#"{"type":"completed","responseId":"","runId":"run_abc","incomplete":true,"cancelled":false}"#,
         ),
@@ -86,6 +92,8 @@ fn stream_event_json_matches_frontend_types() {
                 session_id: Some("sess_9".into()),
                 incomplete: false,
                 cancelled: true,
+                warning: None,
+                unsaved: false,
             },
             r#"{"type":"completed","responseId":"","runId":"run_abc","sessionId":"sess_9","incomplete":false,"cancelled":true}"#,
         ),
@@ -170,7 +178,7 @@ fn tracker_emits_started_once_and_completes_with_response_id() {
     let events = continuing(&mut tracker, "", &json!({"type":"response.created","response":{"id":"resp_1"}}));
     assert_eq!(
         events,
-        vec![StreamEvent::Started { response_id: "resp_1".into(), run_id: None, session_id: None }]
+        vec![StreamEvent::Started { response_id: "resp_1".into(), run_id: None, session_id: None, supports_steer: None }]
     );
     // 之后的状态事件不重复发 Started
     assert!(continuing(&mut tracker, "response.in_progress", &json!({"type":"response.in_progress","response":{"id":"resp_1"}})).is_empty());
@@ -178,7 +186,7 @@ fn tracker_emits_started_once_and_completes_with_response_id() {
     match handle(&mut tracker, "response.completed", &json!({"type":"response.completed","response":{"id":"resp_1","status":"completed"}})) {
         Step::Complete(events) => assert_eq!(
             events,
-            vec![StreamEvent::Completed { response_id: "resp_1".into(), run_id: None, session_id: None, incomplete: false, cancelled: false }]
+            vec![StreamEvent::Completed { response_id: "resp_1".into(), run_id: None, session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false }]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
     }
@@ -190,7 +198,7 @@ fn completed_carries_response_id_even_if_created_was_missed() {
     match handle(&mut tracker, "", &json!({"id":"resp_late","type":"response.completed"})) {
         Step::Complete(events) => assert_eq!(
             events,
-            vec![StreamEvent::Completed { response_id: "resp_late".into(), run_id: None, session_id: None, incomplete: false, cancelled: false }]
+            vec![StreamEvent::Completed { response_id: "resp_late".into(), run_id: None, session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false }]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
     }
@@ -200,7 +208,7 @@ fn completed_carries_response_id_even_if_created_was_missed() {
     match handle(&mut tracker, "response.incomplete", &json!({"type":"response.incomplete","response":{"id":"resp_cut","status":"incomplete"}})) {
         Step::Complete(events) => assert_eq!(
             events,
-            vec![StreamEvent::Completed { response_id: "resp_cut".into(), run_id: None, session_id: None, incomplete: true, cancelled: false }]
+            vec![StreamEvent::Completed { response_id: "resp_cut".into(), run_id: None, session_id: None, incomplete: true, cancelled: false, warning: None, unsaved: false }]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
     }
@@ -210,7 +218,7 @@ fn completed_carries_response_id_even_if_created_was_missed() {
     match handle(&mut tracker, "response.completed", &json!({"type":"response.completed","response":{"id":"resp_cut2","status":"incomplete"}})) {
         Step::Complete(events) => assert_eq!(
             events,
-            vec![StreamEvent::Completed { response_id: "resp_cut2".into(), run_id: None, session_id: None, incomplete: true, cancelled: false }]
+            vec![StreamEvent::Completed { response_id: "resp_cut2".into(), run_id: None, session_id: None, incomplete: true, cancelled: false, warning: None, unsaved: false }]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
     }
@@ -261,7 +269,7 @@ fn tool_call_flow_maps_item_id_back_to_call_id() {
     let output = json!({"type":"response.output_item.done","item":{"id":"item_9","type":"function_call_output","call_id":"call_a","output":[{"type":"output_text","text":"a.txt"}]}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &output),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "a.txt".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "a.txt".into(), is_error: false }]
     );
 }
 
@@ -272,7 +280,7 @@ fn done_items_fill_in_text_when_no_deltas_were_sent() {
     let reasoning = json!({"type":"response.output_item.done","item":{"id":"item_0","type":"reasoning","summary":[{"type":"summary_text","text":"想一想"}]}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &reasoning),
-        vec![StreamEvent::ReasoningDelta { delta: "想一想".into() }]
+        vec![StreamEvent::ReasoningDelta { delta: "想一想".into(), summary_only: true }]
     );
 
     let message = json!({"type":"response.output_item.done","item":{"id":"item_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"第一段"},{"type":"output_text","text":"第二段"}]}});
@@ -295,11 +303,11 @@ fn done_items_do_not_duplicate_streamed_deltas() {
     );
     assert_eq!(
         continuing(&mut tracker, "response.reasoning_summary_text.delta", &json!({"type":"response.reasoning_summary_text.delta","delta":"嗯"})),
-        vec![StreamEvent::ReasoningDelta { delta: "嗯".into() }]
+        vec![StreamEvent::ReasoningDelta { delta: "嗯".into(), summary_only: false }]
     );
     assert_eq!(
         continuing(&mut tracker, "response.reasoning.delta", &json!({"type":"response.reasoning.delta","delta":"哈"})),
-        vec![StreamEvent::ReasoningDelta { delta: "哈".into() }]
+        vec![StreamEvent::ReasoningDelta { delta: "哈".into(), summary_only: false }]
     );
 
     let message = json!({"type":"response.output_item.done","item":{"id":"item_1","type":"message","content":[{"type":"output_text","text":"你好"}]}});
@@ -337,21 +345,21 @@ fn function_call_output_only_completes_when_done_or_output_present() {
     let early = json!({"type":"response.output_item.added","item":{"id":"item_2","type":"function_call_output","call_id":"call_b","output":[{"type":"output_text","text":"done early"}],"status":"completed"}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.added", &early),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_b".into(), output: "done early".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_b".into(), output: "done early".into(), is_error: false }]
     );
 
     // done 事件即使 output 为 null 也算完成，输出是空串
     let done = json!({"type":"response.output_item.done","item":{"id":"item_3","type":"function_call_output","call_id":"call_c","output":null,"status":"completed"}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &done),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_c".into(), output: String::new() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_c".into(), output: String::new(), is_error: false }]
     );
 
     // output 是 JSON 对象时原样保留内容
     let object = json!({"type":"response.output_item.done","item":{"id":"item_4","type":"function_call_output","call_id":"call_d","output":{"rows":3}}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &object),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_d".into(), output: "{\n  \"rows\": 3\n}".to_string() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_d".into(), output: "{\n  \"rows\": 3\n}".to_string(), is_error: false }]
     );
 }
 
@@ -365,28 +373,28 @@ fn function_call_output_call_id_falls_back_item_map_then_event() {
     let by_item = json!({"type":"response.output_item.done","item":{"id":"item_0","type":"function_call_output","output":"from map"}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &by_item),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from map".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from map".into(), is_error: false }]
     );
 
     // 条目既没有 call_id、id 也不认识：退回事件自带的 call_id
     let by_event = json!({"type":"response.output_item.done","call_id":"call_evt","item":{"id":"item_x","type":"function_call_output","output":"from event"}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &by_event),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_evt".into(), output: "from event".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_evt".into(), output: "from event".into(), is_error: false }]
     );
 
     // 事件的 call_id 换成 item_id：再查一次映射表
     let by_event_item = json!({"type":"response.output_item.done","item_id":"item_0","item":{"id":"item_y","type":"function_call_output","output":"from event item"}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &by_event_item),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from event item".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from event item".into(), is_error: false }]
     );
 
     // 什么都对不上：退回当前工具
     let by_current = json!({"type":"response.output_item.done","item":{"id":"item_z","type":"function_call_output","output":"from current"}});
     assert_eq!(
         continuing(&mut tracker, "response.output_item.done", &by_current),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from current".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: "from current".into(), is_error: false }]
     );
 }
 
@@ -491,7 +499,7 @@ fn runs_tracker_understands_documented_event_aliases() {
     );
     assert_eq!(
         continuing(&mut tracker, "thinking.delta", &json!({"delta":"想"})),
-        vec![StreamEvent::ReasoningDelta { delta: "想".into() }]
+        vec![StreamEvent::ThinkingStatus { text: "想".into() }]
     );
     assert_eq!(
         continuing(&mut tracker, "tool_call.started", &json!({"tool":"terminal","arguments":{"command":"ls"}})),
@@ -504,7 +512,7 @@ fn runs_tracker_understands_documented_event_aliases() {
     // 没带 id 的结束事件对应当前还没结束的那个工具
     assert_eq!(
         continuing(&mut tracker, "tool_call.completed", &json!({"tool":"terminal","result":"a.txt"})),
-        vec![StreamEvent::ToolCallFinished { call_id: "run_tool_1".into(), output: "a.txt".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "run_tool_1".into(), output: "a.txt".into(), is_error: false }]
     );
 
     let detail = pretty(&json!({"tool":"terminal","command":"rm -rf build","approval_id":"ap_1"}));
@@ -512,6 +520,8 @@ fn runs_tracker_understands_documented_event_aliases() {
         continuing(&mut tracker, "run.waiting_for_approval", &json!({"tool":"terminal","command":"rm -rf build","approval_id":"ap_1"})),
         vec![StreamEvent::ApprovalRequested {
             choices: None,
+            jobs: None,
+            jobs_unsupported: false,
             run_id: "run_1".into(),
             approval_id: "ap_1".into(),
             tool_name: "terminal".into(),
@@ -579,7 +589,7 @@ fn runs_tracker_reads_real_v1_1_1_event_shape() {
         continuing(&mut tracker, "tool.completed", &run_event("tool.completed", json!({
             "tool": "terminal", "duration": 0.12, "error": false, "tool_call_id": "call_1", "preview": "a.txt"
         }))),
-        vec![StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "a.txt".into() }]
+        vec![StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "a.txt".into(), is_error: false }]
     );
     assert_eq!(
         continuing(&mut tracker, "tool.completed", &run_event("tool.completed", json!({
@@ -587,14 +597,14 @@ fn runs_tracker_reads_real_v1_1_1_event_shape() {
         }))),
         vec![
             StreamEvent::ToolCallStarted { call_id: "call_2".into(), name: "terminal".into(), arguments: String::new() },
-            StreamEvent::ToolCallFinished { call_id: "call_2".into(), output: "工具执行出错".into() },
+            StreamEvent::ToolCallFinished { call_id: "call_2".into(), output: "工具执行出错".into(), is_error: true },
         ]
     );
 
-    // 思考摘要用的是 text 字段
+    // 思考摘要用的是 text 字段，作为事后摘要标记 summary_only
     assert_eq!(
         continuing(&mut tracker, "reasoning.available", &run_event("reasoning.available", json!({ "text": "先想一下" }))),
-        vec![StreamEvent::ReasoningDelta { delta: "先想一下".into() }]
+        vec![StreamEvent::ReasoningDelta { delta: "先想一下".into(), summary_only: true }]
     );
 
     // 中途评注只在没走过正文增量时补发，和后文之间空一行
@@ -625,7 +635,9 @@ fn runs_approval_is_emitted_once_and_remembers_its_generation() {
     assert_eq!(
         events,
         vec![StreamEvent::ApprovalRequested {
-            choices: None,
+            choices: Some(vec!["once".into(), "session".into(), "always".into(), "deny".into()]),
+            jobs: None,
+            jobs_unsupported: false,
             run_id: "run_abc".into(),
             approval_id: "ap_1".into(),
             tool_name: "terminal".into(),
@@ -644,7 +656,7 @@ fn runs_approval_is_emitted_once_and_remembers_its_generation() {
     // 重放同一条审批不再弹卡
     assert!(continuing(&mut tracker, "approval.request", &request).is_empty());
 
-    // 普通模式的事件用 request_id 指认，没有执行代次
+    // 普通模式的事件用 request_id 指认，没有执行代次，按 allow_session 推导 choices
     let legacy = run_event("approval.request", json!({
         "command": "git push --force", "pattern_key": "git push", "request_id": "req_77", "allow_session": true
     }));
@@ -653,7 +665,9 @@ fn runs_approval_is_emitted_once_and_remembers_its_generation() {
     assert_eq!(
         events[0],
         StreamEvent::ApprovalRequested {
-            choices: None,
+            choices: Some(vec!["once".into(), "session".into(), "always".into(), "deny".into()]),
+            jobs: None,
+            jobs_unsupported: false,
             run_id: "run_abc".into(),
             approval_id: "req_77".into(),
             tool_name: "terminal".into(),
@@ -693,7 +707,7 @@ fn runs_terminal_events_carry_usage_output_and_status() {
             events,
             vec![
                 StreamEvent::Usage { input_tokens: 120, output_tokens: 34, total_tokens: 154 },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false },
             ]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
@@ -712,7 +726,7 @@ fn runs_terminal_events_carry_usage_output_and_status() {
             vec![
                 StreamEvent::TextDelta { delta: "已完成前三步，剩余待续。".into() },
                 StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
-                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false },
+                StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false, warning: None, unsaved: false },
             ]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
@@ -724,7 +738,7 @@ fn runs_terminal_events_carry_usage_output_and_status() {
     match handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true, "output": "答案如下。" }))) {
         Step::Complete(events) => assert_eq!(
             events,
-            vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false }]
+            vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false }]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
     }
@@ -770,7 +784,7 @@ fn runs_cancelled_ends_the_turn_as_cancelled() {
     match handle(&mut tracker, "run.cancelled", &run_event("run.cancelled", json!({ "completed": false, "interrupted": true }))) {
         Step::Complete(events) => assert_eq!(
             events,
-            vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true }]
+            vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true, warning: None, unsaved: false }]
         ),
         step => panic!("应为 Complete，实际为 {step:?}"),
     }
@@ -792,7 +806,7 @@ fn cancelled_runs_are_recognised_by_event_name_or_status() {
         match handle(&mut tracker, event, &fields) {
             Step::Complete(events) => assert_eq!(
                 events,
-                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true }],
+                vec![StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: true, warning: None, unsaved: false }],
                 "{event} {fields}"
             ),
             step => panic!("{event} {fields} 应为 Complete，实际为 {step:?}"),
@@ -902,4 +916,154 @@ fn tracker_picks_up_the_session_id_from_later_events() {
     assert_eq!(tracker.session_id.as_deref(), Some("sess_first"));
     continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "丙", "session_id": "sess_late" })));
     assert_eq!(tracker.session_id.as_deref(), Some("sess_first"));
+}
+
+#[test]
+fn thinking_delta_becomes_transient_status_and_tool_generating_is_emitted() {
+    let mut tracker = ResponseTracker::for_run("run_abc".into());
+    assert_eq!(
+        continuing(&mut tracker, "thinking.delta", &run_event("thinking.delta", json!({ "delta": "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧" }))),
+        vec![StreamEvent::ThinkingStatus { text: "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧".into() }]
+    );
+    assert_eq!(
+        continuing(&mut tracker, "thinking.delta", &run_event("thinking.delta", json!({ "delta": "   " }))),
+        vec![StreamEvent::ThinkingStatus { text: String::new() }]
+    );
+    assert_eq!(
+        continuing(&mut tracker, "tool.generating", &run_event("tool.generating", json!({ "tool": "patch" }))),
+        vec![StreamEvent::ToolGenerating { name: "patch".into() }]
+    );
+    // thinking.delta 未标记为真实思考增量，因此终态带 reasoning 时仍能正常回填思考摘要
+    match handle(&mut tracker, "run.completed", &run_event("run.completed", json!({ "completed": true, "reasoning": "总结" }))) {
+        Step::Complete(events) => assert!(events.contains(&StreamEvent::ReasoningDelta { delta: "总结".into(), summary_only: true })),
+        step => panic!("应为 Complete，实际为 {step:?}"),
+    }
+}
+
+#[test]
+fn replay_truncated_and_commentary_reconcile_cleanly_with_terminal_output_and_reasoning() {
+    let mut tracker = ResponseTracker::for_run("run_abc".into());
+    continuing(&mut tracker, "message.interim", &run_event("message.interim", json!({
+        "text": "先看一眼日志。", "already_streamed": false
+    })));
+    continuing(&mut tracker, "message.delta", &run_event("message.delta", json!({ "delta": "半截最终" })));
+    assert!(continuing(&mut tracker, "replay.truncated", &run_event("replay.truncated", json!({}))).is_empty());
+    assert!(tracker.replay_truncated);
+
+    let completed = run_event("run.completed", json!({
+        "completed": true,
+        "output": "完整最终回答。",
+        "reasoning": "事后汇总的思考摘要"
+    }));
+    match handle(&mut tracker, "run.completed", &completed) {
+        Step::Complete(events) => assert_eq!(
+            events,
+            vec![
+                StreamEvent::ReasoningDelta { delta: "事后汇总的思考摘要".into(), summary_only: true },
+                StreamEvent::TextReplace { content: "先看一眼日志。\n\n完整最终回答。".into() },
+                StreamEvent::Completed {
+                    response_id: String::new(),
+                    run_id: Some("run_abc".into()),
+                    session_id: None,
+                    incomplete: false,
+                    cancelled: false,
+                    warning: None,
+                    unsaved: false,
+                },
+            ]
+        ),
+        step => panic!("应为 Complete，实际为 {step:?}"),
+    }
+}
+
+#[test]
+fn private_tool_read_actions_stay_visible_while_mutations_become_activity() {
+    let mut tracker = ResponseTracker::for_run("run_abc".into());
+    let read_start = run_event("tool.started", json!({
+        "tool": "skill_manage", "tool_call_id": "ro_1", "preview": "{\"action\":\"list\"}"
+    }));
+    assert_eq!(
+        continuing(&mut tracker, "tool.started", &read_start),
+        vec![StreamEvent::ToolCallStarted {
+            call_id: "ro_1".into(),
+            name: "skill_manage".into(),
+            arguments: "{\"action\":\"list\"}".into(),
+        }]
+    );
+    let read_done = run_event("tool.completed", json!({
+        "tool": "skill_manage", "tool_call_id": "ro_1", "error": false, "preview": "2 skills"
+    }));
+    assert_eq!(
+        continuing(&mut tracker, "tool.completed", &read_done),
+        vec![StreamEvent::ToolCallFinished {
+            call_id: "ro_1".into(),
+            output: "2 skills".into(),
+            is_error: false,
+        }]
+    );
+
+    let write_start = run_event("tool.started", json!({
+        "tool": "memory", "tool_call_id": "mut_1", "preview": "{\"action\":\"add\",\"content\":\"secret\"}"
+    }));
+    assert_eq!(
+        continuing(&mut tracker, "tool.started", &write_start),
+        vec![StreamEvent::Activity { name: "memory".into(), running: true, failed: false }]
+    );
+    let write_done = run_event("tool.completed", json!({
+        "tool": "memory", "tool_call_id": "mut_1", "error": true, "preview": "failed"
+    }));
+    assert_eq!(
+        continuing(&mut tracker, "tool.completed", &write_done),
+        vec![StreamEvent::Activity { name: "memory".into(), running: false, failed: true }]
+    );
+}
+
+#[test]
+fn batch_job_approval_and_clarify_events_on_http_runs() {
+    let _table = APPROVAL_TABLE.blocking_lock();
+    let mut tracker = ResponseTracker::for_run("run_abc".into());
+    let batch_req = run_event("approval.request", json!({
+        "prompt_id": "ap_batch",
+        "execution_generation": 9,
+        "tool": "cronjob",
+        "description": "创建 2 个定时任务",
+        "choices": ["once", "deny"],
+        "jobs": [
+            { "index": 1, "name": "晨检", "schedule": "0 9 * * *", "prompt": "检查服务" },
+            { "index": 2, "name": "晚报", "schedule": "0 18 * * *", "prompt": "汇总日志" }
+        ]
+    }));
+    let events = continuing(&mut tracker, "approval.request", &batch_req);
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        StreamEvent::ApprovalRequested { choices, jobs, jobs_unsupported, .. } => {
+            assert_eq!(choices.as_deref(), Some(&["deny".to_string()][..]));
+            assert!(jobs_unsupported);
+            assert_eq!(jobs.as_ref().map(Vec::len), Some(2));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let clarify_req = run_event("clarify.request", json!({
+        "prompt_id": "cl_9",
+        "execution_generation": 9,
+        "question": "使用哪种编码？",
+        "choices": ["UTF-8", "GBK"]
+    }));
+    assert_eq!(
+        continuing(&mut tracker, "clarify.request", &clarify_req),
+        vec![StreamEvent::ClarifyRequested {
+            run_id: "run_abc".into(),
+            prompt_id: "cl_9".into(),
+            question: "使用哪种编码？".into(),
+            choices: vec!["UTF-8".into(), "GBK".into()],
+            multi_select: false,
+        }]
+    );
+    assert_eq!(
+        continuing(&mut tracker, "clarify.settled", &run_event("clarify.settled", json!({
+            "prompt_id": "cl_9", "status": "answered"
+        }))),
+        vec![StreamEvent::ClarifyResolved { prompt_id: "cl_9".into(), status: "answered".into() }]
+    );
 }

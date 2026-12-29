@@ -60,7 +60,7 @@ export function useSendMessage({
   stream, storage, session, controller, sessionCompute, runRoundtableTurn, nav, navRef, navigate, draft, draftKey,
   skills, workspace, sshTarget, missingSpace, contextOpen, viewKey, latestScope, ignoredProjects, showToast,
 }: Args) {
-  const { activeRequestIdRef, sendPendingRef, restoring } = stream;
+  const { activeRequestIdRef, sendPendingRef, cancelPreparationRef, setSubmittingState, restoring } = stream;
   const { setThreads, setDraftsBySlot } = storage;
   const {
     activeProfileId, activeThreadId, connection, native, bots, botsWorkspace, directoryRef, reservations, selection,
@@ -90,6 +90,13 @@ export function useSendMessage({
     }
     const pending = Symbol();
     sendPendingRef.current = pending;
+    let prepCancelled = false;
+    cancelPreparationRef.current = () => {
+      prepCancelled = true;
+      if (sendPendingRef.current === pending) sendPendingRef.current = null;
+      setSubmittingState(null);
+    };
+    const isPrepAborted = () => prepCancelled || sendPendingRef.current !== pending;
     try {
       // 文本附件的正文跟在消息后面，图片单独走结构化字段
       const feedback = fromDraft ? feedbackForTurn(text, draft) : undefined;
@@ -119,6 +126,7 @@ export function useSendMessage({
           return;
         }
       }
+      setSubmittingState({ slotKey: draftKey, phase: "preparing" });
       // 程序触发的续跑不消费输入框。/compact 也只消费命令本身，不清理未提交的附件。
       const sent = { ...draft, attachments, ...(!feedback && { quotes: undefined, planAnnotations: undefined }) };
       let acceptedKey: string | undefined;
@@ -197,10 +205,12 @@ export function useSendMessage({
           reservations.current.set(destination, remoteSessionId);
         }
       } catch (err) {
+        if (isPrepAborted()) return;
         recordDenial(activeProfileId, botId, err);
         showToast(t(existing ? "send.bindFailed" : "send.createFailed", { error: errorText(err) }));
         return;
       }
+      if (isPrepAborted()) return;
       if (accessDenied(directoryRef.current[destination])) {
         showToast(directoryRef.current[destination].error);
         return;
@@ -233,6 +243,7 @@ export function useSendMessage({
             } else {
               block = await invoke<ExpandedRefsBlock>("expand_local_context_refs", { ...scope, ...refs });
             }
+            if (isPrepAborted()) return;
             const current = latestWorkspace.current;
             if (selection.current !== origin || current.key !== workspaceKey ||
                 (current.sessionId && current.sessionId !== remoteSessionId) ||
@@ -246,11 +257,13 @@ export function useSendMessage({
               workspaceContext = block.appendedMarkdown;
             }
           } catch (err) {
+            if (isPrepAborted()) return;
             if (selection.current === origin && latestWorkspace.current.key === workspaceKey) showToast(errorText(err));
             return;
           }
         }
       }
+      if (isPrepAborted()) return;
 
       const userMessage: ChatMessage = {
         feedback: feedback?.counts, contextRefs, pastedSnippets: pastedSnippets(attachments),
@@ -298,7 +311,10 @@ export function useSendMessage({
       if (existing && !waitForAdmission) {
         setPreview(null);
         appendTurn();
+        setSubmittingState(null);
         if (variant) navigate({ type: "SELECT_THREAD", thread: updated });
+      } else {
+        setSubmittingState({ slotKey: draftKey, phase: "sending" });
       }
       const onAccepted = () => {
         if (existing) {
@@ -344,6 +360,7 @@ export function useSendMessage({
         restore(error, kind);
       } });
       // 走到这里请求已经登记上了，之后按 Esc 停的就是它
+      cancelPreparationRef.current = null;
       sendPendingRef.current = null;
       const outcome = await stream;
       // 这一轮出错：多半是这位分身这会儿路由不过去。顺手刷新分身表，面板里的提示条才是最新的
@@ -352,7 +369,11 @@ export function useSendMessage({
         refreshSessions();
       }
     } finally {
-      if (sendPendingRef.current === pending) sendPendingRef.current = null;
+      if (sendPendingRef.current === pending) {
+        cancelPreparationRef.current = null;
+        sendPendingRef.current = null;
+        setSubmittingState(null);
+      }
     }
   };
 

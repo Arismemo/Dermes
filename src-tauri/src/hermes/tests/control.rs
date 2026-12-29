@@ -383,3 +383,52 @@ fn secondary_bot_of_ignores_default_and_blank_ids() {
     // 具名分身的其他失败原因也照常报，不硬套路由指引
     assert_eq!(describe_request_failure(Some("coder"), reqwest::StatusCode::BAD_REQUEST, "{\"error\":\"bad\"}"), "Hermes 返回 HTTP 400: bad");
 }
+
+#[tokio::test]
+async fn stop_run_distinguishes_terminal_idempotency_from_real_failures() {
+    let client = Client::new();
+    let (ok_url, _) = spawn_mock(|_, _| {
+        json_reply(409, "{\"error\":{\"code\":\"already_completed\",\"message\":\"Run already completed\"}}")
+    })
+    .await;
+    assert_eq!(stop_run(&client, &profile(&ok_url), "run_done").await, Ok(()));
+
+    for (code, body) in [
+        (409u16, "{\"error\":{\"code\":\"unknown_execution\",\"message\":\"Execution ownership lost\"}}"),
+        (401u16, "{\"error\":{\"message\":\"unauthorized\"}}"),
+        (500u16, "{\"error\":{\"message\":\"internal error\"}}"),
+    ] {
+        let (bad_url, _) = spawn_mock(move |_, _| json_reply(code, body)).await;
+        let err = stop_run(&client, &profile(&bad_url), "run_bad").await;
+        assert!(err.is_err(), "HTTP {code} ({body}) 必须报出停止失败，不能静默吞错");
+    }
+}
+
+#[tokio::test]
+async fn approval_ack_detects_already_resolved_and_clarify_posts_exact_body() {
+    let _table = APPROVAL_TABLE.lock().await;
+    let client = Client::new();
+
+    let (stale_url, _) = spawn_mock(|_, _| {
+        json_reply(200, "{\"run_id\":\"run_1\",\"already_resolved\":true,\"resolved\":0}")
+    })
+    .await;
+    remember_approval_generation("run_1", "ap_stale", 5);
+    let ack = respond_run_approval_with_ack(&client, &profile(&stale_url), "run_1", Some("ap_stale"), "session")
+        .await
+        .unwrap();
+    assert!(ack.already_resolved, "已过期的回执应标记 already_resolved");
+
+    let (clarify_url, log) = spawn_mock(|_, _| json_reply(200, "{\"resolved\":true}")).await;
+    remember_approval_generation("run_2", "cl_1", 8);
+    respond_run_clarify(&client, &profile(&clarify_url), "run_2", "cl_1", "UTF-8")
+        .await
+        .unwrap();
+    let seen = requests(&log);
+    assert!(seen[0].0.starts_with("POST /v1/runs/run_2/clarify HTTP/1.1\r\n"));
+    assert_eq!(
+        body_json(&seen[0]),
+        json!({ "request_id": "cl_1", "execution_generation": 8, "answer": "UTF-8" })
+    );
+    assert_eq!(peek_approval_generation("run_2", "cl_1"), None);
+}

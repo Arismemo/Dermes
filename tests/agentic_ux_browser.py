@@ -13,14 +13,21 @@ MOCK = CHECKPOINTS + r"""
 roster[1].busy=false;
 window.turns=[];
 window.decisions=[];
+window.approvalPayloads=[];
+window.clarifyAnswers=[];
 window.cancels=0;
 window.expansions=[];
 const baseInvoke=window.__TAURI_INTERNALS__.invoke;
 window.__TAURI_INTERNALS__.invoke=async (cmd,args={})=>{
   if(cmd==='respond_approval'){
     decisions.push(args.choice);
+    approvalPayloads.push(args);
     if(window.rejectApproval) throw Error("synthetic rejection");
-    return;
+    return {alreadyResolved:!!window.staleApproval};
+  }
+  if(cmd==='respond_clarify'){
+    clarifyAnswers.push(args);
+    return {alreadyResolved:false};
   }
   if(cmd==='expand_local_context_refs') {
     expansions.push(args.filePaths);
@@ -140,7 +147,9 @@ def check(page, url):
     card.get_by_text("变更 1 个文件", exact=False).click()
     expect(card).to_contain_text("src/a.ts")
     card.get_by_text("审查变更差异").click()
-    expect(page.get_by_role("dialog", name="文件检查点与安全回滚")).to_be_visible()
+    rollback_dialog = page.get_by_role("dialog", name="文件检查点与安全回滚")
+    expect(rollback_dialog).to_be_visible()
+    expect(rollback_dialog).to_contain_text("当前检查点未找到 src/a.ts")
     press("Escape")
     expect(page.get_by_role("dialog")).to_have_count(0)
     send("/fast")
@@ -354,6 +363,59 @@ def check(page, url):
     assert page.evaluate("decisions.slice(-2)") == ["once", "deny"]
     same()
     print("Late approval follows the answer, respects manual scrolling and archives both decisions")
+
+    # Multi-approval queue, batch routine checkboxes with `include`, cross-session shortcut isolation,
+    # already_resolved reconciliation, and clarify.request / clarify.respond banner.
+    send("Batch jobs and clarify")
+    wait_turn(8)
+    page.evaluate("""() => {
+      emit('approval_requested', {
+        runId: 'run', approvalId: 'ap_batch', toolName: 'cronjob',
+        commandPreview: 'Create 2 scheduled routines', choices: ['once', 'deny'],
+        jobs: [
+          { index: 1, name: '晨检', summary: '0 9 * * *' },
+          { index: 2, name: '晚报', summary: '0 18 * * *' },
+        ],
+      });
+      emit('approval_requested', {
+        runId: 'run', approvalId: 'ap_queued', toolName: 'browser',
+        commandPreview: 'https://example.com', choices: ['once', 'session', 'deny'],
+      });
+    }""")
+    expect(card).to_contain_text("另有 1 项待确认")
+    expect(card.locator("input[type='checkbox']")).to_have_count(2)
+    prior_count = page.evaluate("approvalPayloads.length")
+    page.get_by_title("Desktop sample", exact=True).click()
+    press("y")
+    assert page.evaluate("approvalPayloads.length") == prior_count
+    history.click()
+    card.locator("input[type='checkbox']").nth(1).click()
+    card.get_by_text("允许一次", exact=True).click()
+    page.wait_for_function("n => approvalPayloads.length === n + 1", arg=prior_count)
+    assert page.evaluate("approvalPayloads.at(-1).include") == [1]
+    expect(card).to_contain_text("https://example.com")
+    expect(card.locator("[data-approval-queued]")).to_have_count(0)
+    page.evaluate("window.staleApproval = true")
+    press("s")
+    expect(card).to_have_count(0)
+    expect(grants).not_to_contain_text("browser")
+    page.evaluate("window.staleApproval = false")
+
+    page.evaluate("""emit('clarify_requested', {
+      runId: 'run', promptId: 'cl_utf8', question: '请选择目标编码格式', choices: ['UTF-8', 'GBK']
+    })""")
+    clarify_card = main.locator("[data-pending-clarify]")
+    expect(clarify_card).to_be_visible()
+    expect(clarify_card).to_contain_text("请选择目标编码格式")
+    expect(main.get_by_text("正在生成…", exact=True)).to_have_count(0)
+    same()
+    clarify_card.get_by_role("button", name="UTF-8").click()
+    expect(clarify_card).to_have_count(0)
+    assert page.evaluate("clarifyAnswers.at(-1)?.answer") == "UTF-8"
+    page.evaluate("finish(' All settled.')")
+    expect(main).to_contain_text("All settled.")
+    same()
+    print("Multi-approval queue, batch jobs include, shortcut isolation and clarify banner")
 
 
 if __name__ == "__main__":

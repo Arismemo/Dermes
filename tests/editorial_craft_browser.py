@@ -13,9 +13,11 @@ window.percent = 40;
 window.turns = [];
 window.exports = [];
 window.rises=[];
+window.composerDrops=[];
 const animate = Element.prototype.animate;
 Element.prototype.animate = function(frames, options) {
   if (this.matches('[data-user-message]')) rises.push({frames,options});
+  if (this.matches('[data-composer-card]')) composerDrops.push({frames,options});
   return animate.call(this, frames, options);
 };
 const originalInvoke = window.__TAURI_INTERNALS__.invoke;
@@ -28,8 +30,15 @@ window.__TAURI_INTERNALS__.invoke = async (cmd, args={}) => {
     return {used:percent,limit:100,measured:!window.estimated,counts:[0,0,0,percent,0]};
   }
   if(cmd === 'load_remote_session') return {sessionId:args.sessionId,messages:[]};
+  if(cmd === 'cancel_stream') {
+    if(window.abortBeforeStart) { const abort=window.abortBeforeStart; window.abortBeforeStart=null; abort(); }
+    return {localOnly:false};
+  }
   if(cmd !== 'send_message') return originalInvoke(cmd,args);
   const {payload:p,onEvent} = args;
+  if(window.holdBeforeStart) {
+    await new Promise((_,reject)=>{ window.abortBeforeStart=()=>reject(new Error('cancelled before start')); });
+  }
   turns.push(p);
   const sessionId=p.sessionId || 'new-'+turns.length;
   window.emit=(type,data={})=>onEvent.onmessage({type,...data});
@@ -87,8 +96,25 @@ def check(page, url):
     card.click()
     page.locator("dialog textarea").fill(long.replace("log 23", "edited"))
     page.get_by_text("保存", exact=True).click()
+    page.evaluate("window.holdBeforeStart=true")
+    send("pre-start draft")
+    page.wait_for_function("!!window.abortBeforeStart")
+    expect(main.locator("[data-submitting-phase='sending']")).to_be_visible()
+    expect(main.locator("[data-composer-card] button:has(svg.lucide-square)")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(main.locator("[data-submitting-phase]")).to_have_count(0)
+    expect(text).to_have_value("pre-start draft")
+    expect(card).to_have_count(1)
+    same()
+    page.evaluate("window.holdBeforeStart=false")
     send("first")
     expect(main).to_contain_text("answer first")
+    assert page.evaluate("""composerDrops.length===1 && composerDrops[0].options.duration===220 &&
+      composerDrops[0].frames[0].transform.startsWith('translate3d(0,')""")
+    page.wait_for_function("""() => {
+      const box=document.querySelector('[data-composer-card]');
+      return !box.getAnimations().length && getComputedStyle(box).transform==='none';
+    }""")
     assert page.evaluate("""rises.length===1 && rises[0].options.duration===210 &&
       rises[0].frames[0].transform.startsWith('translate3d') && rises[0].frames[1].opacity===1""")
     page.wait_for_function("""() => {
@@ -227,6 +253,40 @@ def check(page, url):
     expect(main.locator("[data-subagents]")).to_have_count(0)
     same()
     print("AC-E05,08 wheel, ten frames, timing and trace teardown",values)
+
+    # Full-lifecycle streaming animations: thinking_status isolation, headline persistence,
+    # tool.generating, post-tool gap spinner, failed tool error badge, and multi-segment thinking.
+    page.evaluate("window.pause=true; window.resume=null")
+    send("lifecycle")
+    page.wait_for_function("!!window.resume")
+    page.evaluate("emit('thinking_status',{text:'(ﾉ◕ヮ◕)ﾉ'})")
+    expect(main).to_contain_text("(ﾉ◕ヮ◕)ﾉ")
+    page.evaluate("emit('reasoning_delta',{delta:'**阶段一：读取配置**\\n'})")
+    live_trace = main.locator("button:has([data-trace-summary])").last
+    expect(live_trace).to_contain_text("阶段一：读取配置")
+    expect(live_trace.locator(".editor-dot")).to_be_visible()
+    page.evaluate("emit('reasoning_delta',{delta:'继续检查边界条件而不产生新标题'})")
+    expect(live_trace).to_contain_text("阶段一：读取配置")
+    page.evaluate("emit('tool_generating',{name:'patch'})")
+    expect(live_trace).to_contain_text("正在准备 patch…")
+    expect(live_trace.locator("svg.lucide-loader-circle")).to_be_visible()
+    page.evaluate("""emit('tool_call_started',{callId:'t_fail',name:'write_file',arguments:'{"path":"src/fail.ts"}'})""")
+    expect(live_trace.locator("svg.lucide-loader-circle")).to_be_visible()
+    page.evaluate("emit('tool_call_finished',{callId:'t_fail',output:'permission denied',isError:true})")
+    expect(live_trace.locator("svg.lucide-loader-circle")).to_be_visible()
+    expect(live_trace).to_contain_text("正在继续推理…")
+    page.evaluate("emit('reasoning_delta',{delta:'**阶段二：汇总结论**\\n'})")
+    expect(live_trace).to_contain_text("阶段二：汇总结论")
+    expect(live_trace.locator(".editor-dot")).to_be_visible()
+    page.evaluate("resume()")
+    expect(main).to_contain_text("answer lifecycle")
+    live_trace.click()
+    expect(main.locator("[data-tool-status='error']")).to_have_count(1)
+    send("/export")
+    page.wait_for_function("exports.length===2")
+    assert not page.evaluate("exports[1].content.includes('(ﾉ◕ヮ◕)ﾉ')")
+    same()
+    print("Full-lifecycle streaming animations, multi-segment thinking and thinking.delta isolation")
 
 
 if __name__ == "__main__":

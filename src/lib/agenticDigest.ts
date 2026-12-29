@@ -95,6 +95,53 @@ function field(args: Record<string, unknown>, ...keys: string[]) {
   }
 }
 
+function extractV4aPaths(patchBody: string, requireCompleteEnvelope = false): string[] {
+  const trimmed = patchBody.trim();
+  if (!trimmed) return [];
+  const hasBegin = /^\*\*\*\s*Begin\s+Patch\s*$/m.test(trimmed);
+  const hasEnd = /^\*\*\*\s*End\s+Patch\s*$/m.test(trimmed);
+  // 非 JSON 参数（如 HTTP Runs 截断 preview）必须包含完整的 Begin/End Patch 包络，避免从半截预览猜测文件名
+  if (requireCompleteEnvelope && (!hasBegin || !hasEnd)) {
+    return [];
+  }
+  if ((hasBegin && !hasEnd) || trimmed.endsWith("...") || trimmed.endsWith("…")) {
+    if (!hasEnd) return [];
+  }
+  const isCleanPath = (p: string) => Boolean(p) && !/[\r\n\0]/.test(p) && !p.endsWith("...") && !p.endsWith("…");
+  const extracted: string[] = [];
+  let lastOpIndex = -1;
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const movePair = /^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$/.exec(line);
+    if (movePair) {
+      const dst = movePair[2].trim();
+      if (isCleanPath(dst)) {
+        extracted.push(dst);
+        lastOpIndex = extracted.length - 1;
+      }
+      continue;
+    }
+    const moveTo = /^\*\*\*\s*Move\s+to:\s*(.+)$/i.exec(line);
+    if (moveTo) {
+      const dst = moveTo[1].trim();
+      if (isCleanPath(dst)) {
+        if (lastOpIndex >= 0) extracted[lastOpIndex] = dst;
+        else extracted.push(dst);
+      }
+      continue;
+    }
+    const op = /^\*\*\*\s*(?:Add|Update|Delete)\s+File:\s*(.+)$/.exec(line);
+    if (op) {
+      const target = op[1].trim();
+      if (isCleanPath(target)) {
+        extracted.push(target);
+        lastOpIndex = extracted.length - 1;
+      }
+    }
+  }
+  return extracted;
+}
+
 export function extractWalkthroughDigest(message: ChatMessage): WalkthroughDigest | null {
   if (message.role !== "assistant" || message.status !== "done") return null;
   const files = new Set<string>();
@@ -103,20 +150,49 @@ export function extractWalkthroughDigest(message: ChatMessage): WalkthroughDiges
     if (tool?.status !== "done" || tool.unconfirmed || typeof tool.name !== "string") continue;
     const name = tool.name.toLowerCase();
     if (!mutations.has(name) && !shells.has(name)) continue;
-    let args: Record<string, unknown>;
-    try { args = JSON.parse(tool.arguments); }
-    catch { args = { command: tool.arguments }; }
-    if (!args || typeof args !== "object") continue;
+    let args: Record<string, unknown> | null = null;
+    let parsedJson = false;
+    try {
+      const candidate = JSON.parse(tool.arguments);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        args = candidate as Record<string, unknown>;
+        parsedJson = true;
+      }
+    } catch {
+      args = null;
+    }
     const output = typeof tool.output === "string" ? tool.output : "";
     if (mutations.has(name)) {
-      const path = field(args, "path", "file_path", "filePath", "target_file", "filename");
-      if (path && !/[\r\n\0]/.test(path) && args.command !== "view" && !args.dry_run &&
-          !failure.test(output) && !/\b(?:denied|no changes|not found|unchanged)\b/i.test(output)) files.add(path);
+      if (tool.isError || failure.test(output) || /\b(?:denied|no changes|not found|unchanged)\b/i.test(output)) {
+        continue;
+      }
+      if (parsedJson && args) {
+        if (args.command === "view" || args.dry_run) continue;
+        const path = field(args, "path", "file_path", "filePath", "target_file", "filename");
+        if (path && !/[\r\n\0]/.test(path)) {
+          files.add(path);
+        } else {
+          const patchBody = field(args, "patch", "diff", "content");
+          if (patchBody) {
+            for (const p of extractV4aPaths(patchBody)) files.add(p);
+          }
+        }
+      } else if (typeof tool.arguments === "string" && /^\*\*\*\s*Begin\s+Patch\s*$/m.test(tool.arguments)) {
+        // 原生未包装的完整 V4A Patch 文本可提取操作头；仅含截断 preview 字符串的调用绝不猜测路径
+        for (const p of extractV4aPaths(tool.arguments, true)) files.add(p);
+      }
     } else {
-      const command = field(args, "command", "cmd", "script");
+      const rawCommand = parsedJson && args ? field(args, "command", "cmd", "script") : tool.arguments?.trim();
+      const command = rawCommand || undefined;
       const match = command && verify.exec(command);
-      if (!match || /[;&|`\n]|\$\(|--(?:help|version|dry-run|list)\b/.test(command)) continue;
-      latestVerification = { commandLabel: match[1].replace(/\s+/g, " "), verdict: verdict(output, match[1]) };
+      if (!match || !command || /[;&|`\n]|\$\(|--(?:help|version|dry-run|list)\b/.test(command)) continue;
+      const truncatedArgs = !parsedJson && (command.endsWith("...") || command.endsWith("…"));
+      const runVerdict: VerificationRunSummary["verdict"] = tool.isError
+        ? "issue"
+        : truncatedArgs
+          ? (failure.test(output) ? "issue" : "ran")
+          : verdict(output, match[1]);
+      latestVerification = { commandLabel: match[1].replace(/\s+/g, " "), verdict: runVerdict };
     }
   }
   return files.size || latestVerification ? { mutatedFiles: [...files], latestVerification } : null;

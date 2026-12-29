@@ -153,32 +153,99 @@ export function enrichDiffLines(lines: DiffLine[]): NumberedDiffLine[] {
   return out;
 }
 
+export interface DiffFileMatch {
+  kind: "none" | "exact" | "suffix" | "ambiguous" | "missing";
+  index: number;
+  requestedPath?: string;
+  candidates?: number[];
+}
+
+/**
+ * 按候选文件路径在 Diff 文件列表中定位索引，并区分：
+ * - `none`：未指定目标路径或文件列表为空；
+ * - `exact`：精确命中完整路径；
+ * - `suffix`：唯一后缀命中（如绝对路径匹配相对路径，或唯一无目录文件名匹配）；
+ * - `ambiguous`：存在多个同名后缀候选，或请求的父目录与快照中的同名文件不一致；
+ * - `missing`：当前快照未找到任何同名或后缀匹配文件。
+ */
+export function resolveDiffFileMatch(
+  files: { path: string; from?: string }[],
+  requestedPath?: string | null
+): DiffFileMatch {
+  if (!requestedPath || files.length === 0) return { kind: "none", index: 0 };
+  const clean = requestedPath.trim().replace(/\\/g, "/").replace(/^\.?\//, "");
+  if (!clean) return { kind: "none", index: 0 };
+
+  const exact = files.findIndex((f) => f.path === clean || f.from === clean);
+  if (exact >= 0) return { kind: "exact", index: exact, requestedPath: clean };
+
+  // 1. 完整路径后缀匹配（如快照为 repo/src/a.ts，请求为 src/a.ts）
+  const tail = "/" + clean;
+  const suffixHits: number[] = [];
+  for (const [index, file] of files.entries()) {
+    if (file.path.endsWith(tail) || file.from?.endsWith(tail)) {
+      suffixHits.push(index);
+    }
+  }
+  if (suffixHits.length === 1) {
+    return { kind: "suffix", index: suffixHits[0], requestedPath: clean };
+  }
+  if (suffixHits.length > 1) {
+    return { kind: "ambiguous", index: suffixHits[0], requestedPath: clean, candidates: suffixHits };
+  }
+
+  // 2. 反向后缀匹配（如请求为绝对路径 /Users/x/repo/src/a.ts，快照为 src/a.ts）
+  // 至少包含目录分隔或唯一匹配时才视为可靠后缀
+  let bestLength = 0;
+  let reverseHits: number[] = [];
+  for (const [index, file] of files.entries()) {
+    for (const path of [file.path, file.from]) {
+      if (!path) continue;
+      if (clean.endsWith("/" + path) && (path.includes("/") || !clean.includes("/"))) {
+        if (path.length > bestLength) {
+          bestLength = path.length;
+          reverseHits = [index];
+        } else if (path.length === bestLength && !reverseHits.includes(index)) {
+          reverseHits.push(index);
+        }
+      }
+    }
+  }
+  if (reverseHits.length === 1) {
+    return { kind: "suffix", index: reverseHits[0], requestedPath: clean };
+  }
+  if (reverseHits.length > 1) {
+    return { kind: "ambiguous", index: reverseHits[0], requestedPath: clean, candidates: reverseHits };
+  }
+
+  // 3. 仅文件名（basename）匹配
+  const name = clean.slice(clean.lastIndexOf("/") + 1);
+  const baseHits: number[] = [];
+  for (const [index, file] of files.entries()) {
+    if (
+      file.path === name ||
+      file.path.endsWith("/" + name) ||
+      file.from === name ||
+      file.from?.endsWith("/" + name)
+    ) {
+      baseHits.push(index);
+    }
+  }
+  if (baseHits.length === 1 && !clean.includes("/")) {
+    return { kind: "suffix", index: baseHits[0], requestedPath: clean };
+  }
+  if (baseHits.length >= 1) {
+    // 请求带父目录（如 absent/foo.ts）却只命中其他目录下的 foo.ts，或存在多个同名 foo.ts：明确标记为歧义
+    return { kind: "ambiguous", index: baseHits[0], requestedPath: clean, candidates: baseHits };
+  }
+
+  return { kind: "missing", index: 0, requestedPath: clean };
+}
+
 /** 按候选文件路径（支持精确匹配或后缀路径匹配）在 Diff 文件列表中定位索引 */
 export function matchDiffFileIndex(
   files: { path: string; from?: string }[],
   requestedPath?: string | null
 ): number {
-  if (!requestedPath || files.length === 0) return 0;
-  const clean = requestedPath.trim().replace(/\\/g, "/").replace(/^\.?\//, "");
-  if (!clean) return 0;
-
-  const exact = files.findIndex(f => f.path === clean || f.from === clean);
-  if (exact >= 0) return exact;
-
-  // Prefer a complete path suffix over an earlier file with the same basename.
-  const tail = "/" + clean;
-  let best = -1, bestLength = 0;
-  for (const [index, file] of files.entries()) {
-    for (const path of [file.path, file.from]) {
-      if (!path) continue;
-      if (path.endsWith(tail)) return index;
-      if (path.length > bestLength && clean.endsWith("/" + path)) {
-        best = index;
-        bestLength = path.length;
-      }
-    }
-  }
-  if (best >= 0) return best;
-  const name = clean.slice(clean.lastIndexOf("/") + 1);
-  return Math.max(0, files.findIndex(f => f.path === name || f.path.endsWith("/" + name)));
+  return resolveDiffFileMatch(files, requestedPath).index;
 }

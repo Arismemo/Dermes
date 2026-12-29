@@ -34,6 +34,14 @@ test("HTTP 状态和机器码优先，409 五类与已受理的 503 分离", () 
     assert.equal(classifyApiFailure(status, null, "", false), "other");
     assert.equal(classifyApiFailure(status, null, "", true), status < 404 ? "bot_unauthorized" : "bot_unrouted");
   }
+  // 二级分身收到带会话级只读错误码的 403 时，优先归为只读会话，不锁死整个分身目录
+  assert.equal(classifyApiFailure(403, "session_read_only", "Session is read-only", true, true), "readonly_session_409");
+  assert.equal(classifyApiFailure(403, "native_session_refusal", "CLI session refusal", true, false), "readonly_session_409");
+  assert.equal(classifyApiFailure(403, "permission_denied", "Cannot mutate session", true, true), "readonly_session_409");
+  assert.equal(classifyApiFailure(403, null, "Hermes HTTP 403: session is read-only", true, false), "readonly_session_409");
+  // 无已绑定会话的 403 permission_denied 或网关密钥失败仍归为 bot_unauthorized
+  assert.equal(classifyApiFailure(403, "permission_denied", "Invalid API key", true, false), "bot_unauthorized");
+  assert.equal(classifyApiFailure(403, "gateway_auth_failed", "Invalid API key", true, true), "bot_unauthorized");
   for (const source of ["", undefined, "api", "api_server", "bot_room"]) assert.equal(knownReadOnly(source), false);
   for (const source of ["DESK", "TUI", "desktop", "cli"]) assert.equal(knownReadOnly(source), true);
 });

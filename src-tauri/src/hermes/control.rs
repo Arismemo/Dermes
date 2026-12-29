@@ -2,7 +2,7 @@
 use super::health::{concise_error, describe_http_failure, error_code_of};
 use super::responses::encode_path;
 use super::runs::fetch_run_status;
-use super::types::ApiFailure;
+use super::types::{ApiFailure, ApprovalAck};
 use crate::config::ProfileConfig;
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -104,7 +104,8 @@ async fn post_json(
         .await
 }
 
-/// `POST /v1/runs/{run_id}/stop`。404、已结束之类的情况都算达到目的，不为难调用方。
+/// `POST /v1/runs/{run_id}/stop`。404 或 `run_not_active` 等已结束状态按幂等成功处理；
+/// 鉴权失败、未决冲突或服务端 5xx 如实报错，不静默吞掉。
 pub async fn stop_run(client: &Client, profile: &ProfileConfig, run_id: &str) -> Result<(), String> {
     let response = post_json(
         client,
@@ -112,11 +113,29 @@ pub async fn stop_run(client: &Client, profile: &ProfileConfig, run_id: &str) ->
         &profile.api_key,
         &json!({}),
     )
-    .await;
-    match response {
-        Ok(_) => Ok(()),
-        Err(err) => Err(format!("停止远端任务失败: {}", concise_error(err))),
+    .await
+    .map_err(|err| format!("停止远端任务失败: {}", concise_error(err)))?;
+    let status = response.status();
+    if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(());
     }
+    let detail = response.text().await.unwrap_or_default();
+    if status == reqwest::StatusCode::CONFLICT {
+        let parsed = serde_json::from_str::<Value>(&detail).unwrap_or_default();
+        let code = error_code_of(&detail);
+        if matches!(
+            code.as_deref(),
+            Some("run_not_active" | "already_completed" | "already_stopped" | "already_cancelled" | "already_canceled" | "run_already_completed")
+        )
+            || matches!(
+                parsed["status"].as_str(),
+                Some("stopping" | "cancelled" | "canceled" | "completed" | "failed" | "interrupted" | "incomplete")
+            )
+        {
+            return Ok(());
+        }
+    }
+    Err(describe_http_failure(status, &profile.redact(&detail)))
 }
 
 /// `POST /v1/runs/{run_id}/steer`，在下一个工具边界把补充指令注入正在运行的任务。
@@ -154,6 +173,26 @@ pub async fn respond_run_approval(
     approval_id: Option<&str>,
     choice: &str,
 ) -> Result<(), String> {
+    respond_run_approval_with_ack(client, profile, run_id, approval_id, choice)
+        .await
+        .map(|_| ())
+}
+
+fn parse_approval_ack(body: &str) -> ApprovalAck {
+    let parsed = serde_json::from_str::<Value>(body).unwrap_or_default();
+    let already_resolved = parsed["status"] == "already_resolved"
+        || parsed["resolved"].as_i64().is_some_and(|n| n <= 0)
+        || parsed["resolved"].as_bool() == Some(false);
+    ApprovalAck { already_resolved }
+}
+
+pub async fn respond_run_approval_with_ack(
+    client: &Client,
+    profile: &ProfileConfig,
+    run_id: &str,
+    approval_id: Option<&str>,
+    choice: &str,
+) -> Result<ApprovalAck, String> {
     let url = format!(
         "{}/v1/runs/{}/approval",
         profile.base_url,
@@ -191,8 +230,9 @@ pub async fn respond_run_approval(
 
     match response {
         Ok(response) if response.status().is_success() => {
+            let body = response.text().await.unwrap_or_default();
             accepted();
-            Ok(())
+            Ok(parse_approval_ack(&body))
         }
         Ok(response) => {
             let status = response.status();
@@ -212,8 +252,9 @@ pub async fn respond_run_approval(
             };
             match post_json(client, &url, &profile.api_key, &scoped(id, generation)).await {
                 Ok(response) if response.status().is_success() => {
+                    let body = response.text().await.unwrap_or_default();
                     accepted();
-                    Ok(())
+                    Ok(parse_approval_ack(&body))
                 }
                 Ok(response) => {
                     let status = response.status();
@@ -224,5 +265,46 @@ pub async fn respond_run_approval(
             }
         }
         Err(err) => Err(format!("提交审批结果失败: {}", concise_error(err))),
+    }
+}
+
+/// `POST /v1/runs/{run_id}/clarify`，向共享网关提交待澄清问题的回答。
+pub async fn respond_run_clarify(
+    client: &Client,
+    profile: &ProfileConfig,
+    run_id: &str,
+    prompt_id: &str,
+    answer: &str,
+) -> Result<ApprovalAck, String> {
+    let id = prompt_id.trim();
+    if id.is_empty() {
+        return Err("缺少澄清请求标识".into());
+    }
+    let generation = match peek_approval_generation(run_id, id) {
+        Some(gen) => gen,
+        None => fetch_run_status(client, profile, run_id)
+            .await
+            .ok()
+            .and_then(|status| status["execution_generation"].as_i64())
+            .ok_or_else(|| "当前 HTTP 节点不支持在线回答澄清请求，请停止本轮后补充说明".to_string())?,
+    };
+    let url = format!("{}/v1/runs/{}/clarify", profile.base_url, encode_path(run_id));
+    let body = json!({
+        "request_id": id,
+        "execution_generation": generation,
+        "answer": answer,
+    });
+    match post_json(client, &url, &profile.api_key, &body).await {
+        Ok(response) if response.status().is_success() => {
+            let text = response.text().await.unwrap_or_default();
+            clear_approval_generation(run_id, id);
+            Ok(parse_approval_ack(&text))
+        }
+        Ok(response) => {
+            let status = response.status();
+            let detail = response.text().await.unwrap_or_default();
+            Err(describe_http_failure(status, &profile.redact(&detail)))
+        }
+        Err(err) => Err(format!("提交澄清回答失败: {}", concise_error(err))),
     }
 }

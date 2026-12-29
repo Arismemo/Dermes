@@ -3,16 +3,21 @@ import assert from "node:assert/strict";
 import {
   approvalRecordsOf,
   bindServerFork,
+  closePendingPrompts,
   forkThreadAt,
   hasCommittedServerTurn,
   historyTurnsOf,
   lastCommittedResponseId,
   needsHistorySeed,
   pendingApprovalOf,
+  pendingClarifyOf,
   sanitizeStoredThreads,
   sessionKeyOf,
+  settleApprovalInMessage,
+  settleClarifyInMessage,
   settleTurn,
   withRequestedApproval,
+  withRequestedClarify,
 } from "./threads.ts";
 
 const message = (id, role, content, status, extra = {}) => ({
@@ -416,9 +421,62 @@ test("同一轮里先后来了多条审批，处理过的逐条归档，不互�
   assert.deepEqual(approvalRecordsOf(undefined, approval), []);
   assert.deepEqual(approvalRecordsOf(undefined, undefined), []);
 
-  // 上一条还没记下决定就来了新的：按任务已结束收起，不能悄悄丢掉
-  const superseded = withRequestedApproval(withRequestedApproval(message("a9", "assistant", "", "streaming"), first), second);
-  assert.deepEqual(superseded.approvalHistory, [{ ...first, resolvedChoice: "ended" }]);
+  // 上一条还没记下决定就来了并发新审批：保留队首待答，新审批进入 FIFO 队列，绝不把未答的队首误标为 ended
+  const queued = withRequestedApproval(withRequestedApproval(message("a9", "assistant", "", "streaming"), first), second);
+  assert.equal(queued.pendingApproval.approvalId, "prompt_1");
+  assert.equal(queued.pendingApproval.resolvedChoice, undefined);
+  assert.deepEqual(queued.approvalQueue.map((a) => a.approvalId), ["prompt_2"]);
+  assert.equal(queued.approvalHistory, undefined);
+
+  // 第三条并发到达同样排队；若后台第二条先在别处 settled，从后台队列直接归档，不冲掉队首第一条
+  const queued3 = withRequestedApproval(queued, third);
+  assert.deepEqual(queued3.approvalQueue.map((a) => a.approvalId), ["prompt_2", "prompt_3"]);
+  const outOfOrder = settleApprovalInMessage(queued3, "prompt_2", (item) => ({ ...item, resolvedChoice: "deny" }));
+  assert.equal(outOfOrder.pendingApproval.approvalId, "prompt_1");
+  assert.deepEqual(outOfOrder.approvalQueue.map((a) => a.approvalId), ["prompt_3"]);
+  assert.deepEqual(outOfOrder.approvalHistory.map((a) => [a.approvalId, a.resolvedChoice]), [["prompt_2", "deny"]]);
+
+  // 队首解决后，下一条待决审批自动晋升为 pendingApproval
+  const promoted = settleApprovalInMessage(outOfOrder, "prompt_1", (item) => ({ ...item, resolvedChoice: "once" }));
+  assert.equal(promoted.pendingApproval.approvalId, "prompt_3");
+  assert.equal(promoted.approvalQueue, undefined);
+  assert.deepEqual(promoted.approvalHistory.map((a) => [a.approvalId, a.resolvedChoice]), [
+    ["prompt_2", "deny"],
+    ["prompt_1", "once"],
+  ]);
+
+  // 轮次结束或中断时，队首与队列中所有未决审批统一归档为 ended/cancelled
+  const closedAll = closePendingPrompts(queued3, "ended");
+  assert.equal(closedAll.approvalQueue, undefined);
+  assert.equal(closedAll.pendingApproval.approvalId, "prompt_3");
+  assert.equal(closedAll.pendingApproval.resolvedChoice, "ended");
+  assert.deepEqual(closedAll.approvalHistory.map((a) => [a.approvalId, a.resolvedChoice]), [
+    ["prompt_1", "ended"],
+    ["prompt_2", "ended"],
+  ]);
+});
+
+test("待澄清请求同样支持 FIFO 队列、去重晋升与会话级检索", () => {
+  const c1 = { runId: "run_1", promptId: "cl_1", question: "选哪种格式？", choices: ["JSON", "YAML"] };
+  const c2 = { runId: "run_1", promptId: "cl_2", question: "是否覆盖原文件？" };
+
+  let m = withRequestedClarify(message("a1", "assistant", "", "streaming"), c1);
+  m = withRequestedClarify(m, c1); // 重复重放不重复入队
+  m = withRequestedClarify(m, c2);
+  assert.equal(m.pendingClarify.promptId, "cl_1");
+  assert.deepEqual(m.clarifyQueue.map((c) => c.promptId), ["cl_2"]);
+
+  const th = { id: "th_c", profileId: "local", sessionKey: "dermes-th_c", lastResponseId: null, messages: [m], updatedAt: 1 };
+  assert.equal(pendingClarifyOf([th], "th_c")?.promptId, "cl_1");
+
+  m = settleClarifyInMessage(m, "cl_1", (item) => ({ ...item, resolved: true, answer: "JSON" }));
+  assert.equal(m.pendingClarify.promptId, "cl_2");
+  assert.equal(m.clarifyQueue, undefined);
+
+  m = settleClarifyInMessage(m, "cl_2", (item) => ({ ...item, resolved: true, answer: "是" }));
+  assert.equal(m.pendingClarify.answer, "是");
+  assert.equal(m.pendingClarify.resolved, true);
+  assert.equal(pendingClarifyOf([{ ...th, messages: [m] }], "th_c"), undefined);
 });
 
 test("一轮答完：提交续接点，并记下收尾时才拿到的会话 id", () => {

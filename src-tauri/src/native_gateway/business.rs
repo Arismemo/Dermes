@@ -25,6 +25,8 @@ pub struct LoadedSessionDetail {
     pub session_id: Option<String>,
     pub paused_unknown: Option<PausedUnknown>,
     pub approvals: Vec<Approval>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clarifies: Vec<super::turn::Clarify>,
     pub read_only: Option<bool>,
     pub no_tools: bool,
     pub model: Option<String>,
@@ -436,12 +438,14 @@ impl NativeGatewayTransport {
         let sid = required(&snapshot, "session_id")?;
         let paused_unknown = self.paused(&snapshot)?;
         let approvals = self.pending_approvals(&snapshot).await?;
+        let clarifies = self.pending_clarifies(&snapshot)?;
         let info = &snapshot["info"];
         Ok(LoadedSessionDetail {
             messages: self.transcript(sid).await?,
             session_id: Some(sid.into()),
             paused_unknown,
             approvals,
+            clarifies,
             read_only: Some(read_only(&snapshot)),
             no_tools: info["tool_count"].as_u64() == Some(0),
             model: required(info, "model").ok().map(str::to_owned),

@@ -26,12 +26,20 @@ export type ApiFailureKind =
   | "steer_too_late_409" | "admission_queued_503" | "other";
 
 export function classifyApiFailure(status?: number | null, code?: string | null,
-  message = "", isSecondaryBot = false): ApiFailureKind {
+  message = "", isSecondaryBot = false, hasBoundSession = false): ApiFailureKind {
   status ??= apiFailure(message).status;
-  if (isSecondaryBot && (status === 401 || status === 403)) return "bot_unauthorized";
-  if (isSecondaryBot && (status === 404 || status === 405)) return "bot_unrouted";
   const exact = code?.trim().toLowerCase();
   const has = (token: string) => exact ? exact === token : new RegExp("\\b" + token + "\\b", "i").test(message);
+  // 会话级只读错误（如 403 session_read_only 或续聊单条会话的 permission_denied）优先归为只读会话，
+  // 避免将单条跨来源只读会话的 403 误判为 bot_unauthorized 锁死整个二级分身空间。
+  if (status === 403 && (
+      exact === "session_read_only" || exact === "native_session_refusal" || exact === "read_only" ||
+      (exact === "permission_denied" && hasBoundSession) ||
+      (!exact && /\bsession[ _-]*(?:is[ _-]*)?read[ _-]*only\b/i.test(message)))) {
+    return "readonly_session_409";
+  }
+  if (isSecondaryBot && (status === 401 || status === 403)) return "bot_unauthorized";
+  if (isSecondaryBot && (status === 404 || status === 405)) return "bot_unrouted";
   // 断流后 GET /runs/{id} 可能以成功响应报告未决状态，此时只有机器码。
   if (status == null && exact === "unknown_execution") return "unknown_execution_409";
   if ((status === 503 && has("admission_queued")) || (status == null && exact === "admission_queued")) return "admission_queued_503";
@@ -41,7 +49,7 @@ export function classifyApiFailure(status?: number | null, code?: string | null,
   if (has("run_not_accepting_steer") || has("steer_not_accepted")) return "steer_too_late_409";
   if (has("session_busy") || has("already_running") || has("queue_paused") ||
       (!exact && /\balready running\b|\bqueue is paused\b/i.test(message))) return "session_busy_409";
-  if (has("permission_denied") || has("native_session_refusal") || has("read_only")) return "readonly_session_409";
+  if (has("permission_denied") || has("native_session_refusal") || has("read_only") || has("session_read_only")) return "readonly_session_409";
   return "other";
 }
 

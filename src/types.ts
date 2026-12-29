@@ -174,12 +174,27 @@ export interface PausedUnknown {
   executionGeneration: number;
 }
 
+export interface ApprovalJob {
+  index: number;
+  name: string;
+  summary: string;
+}
+
+export interface ApprovalAck {
+  alreadyResolved?: boolean;
+}
+
+export interface CancelAck {
+  localOnly?: boolean;
+}
+
 export interface LoadedSessionDetail {
   noTools?: boolean;
   messages: RemoteMessageItem[];
   sessionId?: string | null;
   pausedUnknown?: PausedUnknown | null;
   approvals?: RecoveredApproval[];
+  clarifies?: RecoveredClarify[];
   readOnly?: boolean | null;
   model?: string | null;
   provider?: string | null;
@@ -189,6 +204,8 @@ export type RecoveredApproval = Omit<PendingApproval, "runId"> & { executionGene
 
 export interface PendingApproval {
   choices?: string[];
+  jobs?: ApprovalJob[];
+  jobsUnsupported?: boolean;
   requestId?: string;
   runId: string;
   approvalId: string;
@@ -200,6 +217,19 @@ export interface PendingApproval {
   grantThreadId?: string;
   grantSessionId?: string | null;
 }
+
+export interface PendingClarify {
+  requestId?: string;
+  runId: string;
+  promptId: string;
+  question: string;
+  choices?: string[];
+  multiSelect?: boolean;
+  resolved?: boolean;
+  sending?: boolean;
+}
+
+export type RecoveredClarify = Omit<PendingClarify, "runId"> & { executionGeneration: number };
 
 export interface TokenUsage {
   sessionTotal?: boolean;
@@ -232,13 +262,17 @@ export type StreamEvent =
   | { type: "queue_state"; queued: boolean }
   | { type: "workspace_resolved"; labels: string[]; notice?: string | null }
   | { type: "pending_steer"; text: string }
+  | { type: "thinking_status"; text: string }
+  | { type: "tool_generating"; name: string }
+  | { type: "text_replace"; content: string }
   | {
       type: "started";
       responseId: string;
       runId?: string | null;
       sessionId?: string | null;
+      supportsSteer?: boolean;
     }
-  | { type: "reasoning_delta"; delta: string }
+  | { type: "reasoning_delta"; delta: string; summaryOnly?: boolean }
   | { type: "text_delta"; delta: string }
   | {
       type: "tool_call_started";
@@ -247,10 +281,12 @@ export type StreamEvent =
       arguments: string;
     }
   | { type: "tool_call_args_delta"; callId: string; delta: string }
-  | { type: "tool_call_finished"; callId: string; output: string }
+  | { type: "tool_call_finished"; callId: string; output: string; isError?: boolean }
   | {
       type: "approval_requested";
       choices?: string[];
+      jobs?: ApprovalJob[];
+      jobsUnsupported?: boolean;
       runId: string;
       approvalId: string;
       toolName: string;
@@ -258,6 +294,15 @@ export type StreamEvent =
       detail: string;
     }
   | { type: "approval_resolved"; approvalId: string; choice: string }
+  | {
+      type: "clarify_requested";
+      runId: string;
+      promptId: string;
+      question: string;
+      choices?: string[];
+      multiSelect?: boolean;
+    }
+  | { type: "clarify_resolved"; promptId: string; status: string }
   | {
       type: "usage" | "session_usage";
       inputTokens: number;
@@ -273,11 +318,14 @@ export type StreamEvent =
       incomplete: boolean;
       /** 在 CLI 或别处被取消的任务：这一轮没答完 */
       cancelled?: boolean;
+      warning?: string;
+      unsaved?: boolean;
     }
   | { type: "error"; message: string; status?: number | null; code?: string | null };
 
 export interface ToolCallItem {
   unconfirmed?: boolean;
+  isError?: boolean;
   callId: string;
   name: string;
   arguments: string;
@@ -296,7 +344,11 @@ export interface Addition {
 export interface ChatMessage {
   thinkingHeadline?: string | null;
   thinkingStartedAtMs?: number;
+  thinkingSegmentStartMs?: number;
   thinkingDurationMs?: number;
+  isThinking?: boolean;
+  thinkingStatus?: string | null;
+  generatingTool?: string | null;
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -317,8 +369,13 @@ export interface ChatMessage {
   toolCalls?: ToolCallItem[];
   subagents?: SubagentItem[];
   pendingApproval?: PendingApproval;
+  /** 同一轮并发到达、排在队首之后的待决审批队列 */
+  approvalQueue?: PendingApproval[];
   /** 同一轮里已经处理完的审批，按先后排列。单轮多次审批时每一条都留在这里 */
   approvalHistory?: PendingApproval[];
+  pendingClarify?: PendingClarify;
+  clarifyQueue?: PendingClarify[];
+  unsavedWarning?: string;
   usage?: TokenUsage;
   responseId?: string;
   runId?: string;
@@ -333,6 +390,7 @@ export interface ChatThread {
   noTools?: boolean;
   pausedUnknown?: PausedUnknown | null;
   recoveredApprovals?: RecoveredApproval[];
+  recoveredClarifies?: RecoveredClarify[];
   sessionProvider?: string | null;
   readOnly?: boolean;
   sessionModel?: string | null;

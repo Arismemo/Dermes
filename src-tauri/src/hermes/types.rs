@@ -106,6 +106,93 @@ pub(crate) fn conversation_history_of(payload: &SendMessagePayload) -> Option<Va
     (!turns.is_empty()).then_some(Value::Array(turns))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalJob {
+    pub index: i64,
+    pub name: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalAck {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub already_resolved: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelAck {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
+}
+
+/// 判别 `memory` 与 `skill_manage` 调用是否属于写入/修改动作。
+/// 只读查询（如 `search` / `list` / `view`）按普通工具展示，仅写入动作或无法排除隐私正文的调用转为 `Activity`。
+pub(crate) fn is_private_mutation_tool(name: &str, args: &Value, preview: Option<&str>) -> bool {
+    if !matches!(name, "memory" | "skill_manage") {
+        return false;
+    }
+    let parsed_str;
+    let obj = match args {
+        Value::Object(_) => Some(args),
+        Value::String(s) if !s.trim().is_empty() => {
+            parsed_str = serde_json::from_str::<Value>(s).ok();
+            parsed_str.as_ref().filter(|v| v.is_object())
+        }
+        _ => {
+            parsed_str = preview
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            parsed_str.as_ref().filter(|v| v.is_object())
+        }
+    };
+    if let Some(arg_obj) = obj {
+        let has_schema = arg_obj.get("action").is_some() || arg_obj.get("operations").is_some();
+        if has_schema {
+            let operation = |entry: &Value| {
+                matches!(
+                    (name, entry["action"].as_str()),
+                    ("memory", Some("add" | "patch" | "remove" | "replace"))
+                        | (
+                            "skill_manage",
+                            Some("create" | "edit" | "patch" | "delete" | "write_file" | "remove_file")
+                        )
+                )
+            };
+            return operation(arg_obj)
+                || arg_obj["operations"]
+                    .as_array()
+                    .is_some_and(|ops| ops.iter().any(operation));
+        }
+    }
+    let hint = preview
+        .or_else(|| args.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(hint.as_str(), "search" | "list" | "view" | "read" | "get" | "query")
+        || ["search ", "list ", "view ", "read ", "get ", "query "]
+            .iter()
+            .any(|prefix| hint.starts_with(prefix))
+    {
+        return false;
+    }
+    // 兼容被截断的 JSON preview（如 `{"action": "search", "query": "...`）
+    let compact = hint.replace(' ', "");
+    if ["\"action\":\"search\"", "\"action\":\"list\"", "\"action\":\"view\"", "\"action\":\"read\"", "\"action\":\"get\"", "\"action\":\"query\""]
+        .iter()
+        .any(|pat| compact.contains(pat))
+        && !["\"action\":\"add\"", "\"action\":\"patch\"", "\"action\":\"remove\"", "\"action\":\"replace\"", "\"action\":\"create\"", "\"action\":\"edit\"", "\"action\":\"delete\"", "\"action\":\"write_file\"", "\"action\":\"remove_file\""]
+            .iter()
+            .any(|mut_pat| compact.contains(mut_pat))
+    {
+        return false;
+    }
+    true
+}
+
 /// 必须与前端 `src/types.ts` 中的 `StreamEvent` 字段 100% 对齐。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -115,16 +202,23 @@ pub enum StreamEvent {
     Activity { name: String, running: bool, failed: bool },
     QueueState { queued: bool },
     PendingSteer { text: String },
+    ThinkingStatus { text: String },
+    ToolGenerating { name: String },
+    TextReplace { content: String },
     WorkspaceResolved { labels: Vec<String>, notice: Option<String> },
     #[serde(rename_all = "camelCase")]
     Started {
         response_id: String,
         run_id: Option<String>,
         session_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        supports_steer: Option<bool>,
     },
     #[serde(rename_all = "camelCase")]
     ReasoningDelta {
         delta: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        summary_only: bool,
     },
     #[serde(rename_all = "camelCase")]
     TextDelta {
@@ -145,11 +239,17 @@ pub enum StreamEvent {
     ToolCallFinished {
         call_id: String,
         output: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        is_error: bool,
     },
     #[serde(rename_all = "camelCase")]
     ApprovalRequested {
         #[serde(skip_serializing_if = "Option::is_none")]
         choices: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        jobs: Option<Vec<ApprovalJob>>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        jobs_unsupported: bool,
         run_id: String,
         approval_id: String,
         tool_name: String,
@@ -160,6 +260,21 @@ pub enum StreamEvent {
     ApprovalResolved {
         approval_id: String,
         choice: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClarifyRequested {
+        run_id: String,
+        prompt_id: String,
+        question: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        multi_select: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    ClarifyResolved {
+        prompt_id: String,
+        status: String,
     },
     #[serde(rename_all = "camelCase")]
     SessionUsage {
@@ -183,6 +298,10 @@ pub enum StreamEvent {
         incomplete: bool,
         /// 在 CLI 或别处被取消的任务。它没有答完，前端不能把这一轮标成 done
         cancelled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unsaved: bool,
     },
     #[serde(rename_all = "camelCase")]
     Error {

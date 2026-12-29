@@ -245,12 +245,29 @@ async fn respond_pending_approval(
     approval_id: String,
     execution_generation: i64,
     choice: String,
+    include: Option<Vec<i64>>,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+) -> Result<hermes::ApprovalAck, String> {
     validate_choice(&choice)?;
     backend(&state, Some(&profile_id), Some(&bot_id))
         .await?
-        .recover_approval(&session_id, &approval_id, execution_generation, &choice)
+        .recover_approval(&session_id, &approval_id, execution_generation, &choice, include.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn respond_pending_clarify(
+    profile_id: String,
+    bot_id: String,
+    session_id: String,
+    prompt_id: String,
+    execution_generation: i64,
+    answer: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<hermes::ApprovalAck, String> {
+    backend(&state, Some(&profile_id), Some(&bot_id))
+        .await?
+        .recover_clarify(&session_id, &prompt_id, execution_generation, &answer)
         .await
 }
 
@@ -869,31 +886,29 @@ async fn send_turn(
 }
 
 #[tauri::command]
-async fn cancel_stream(request_id: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn cancel_stream(request_id: String, state: State<'_, Arc<AppState>>) -> Result<hermes::CancelAck, String> {
     cancel_turn(&state, &request_id).await
 }
 
-async fn cancel_turn(state: &AppState, request_id: &str) -> Result<(), String> {
+async fn cancel_turn(state: &AppState, request_id: &str) -> Result<hermes::CancelAck, String> {
     let _turn = state.gateway.turns.try_read().map_err(|_| "正在恢复，不能中止")?;
-    // 从表内只领取一次停止权。提交中的原生轮次先等回执，再按 admission_id 精确停止。
+    // 从表内只领取一次停止权。提交中的轮次（WS prompt.submit 或 HTTP POST /v1/runs）先等回执写入控制柄，再精确停止。
     let Some(entry) = state.active_streams.lock().await.remove(request_id) else {
-        return Ok(());
+        return Ok(hermes::CancelAck::default());
     };
     let run = entry.run_id.lock().await;
     entry.abort_handle.abort();
-    let Some((route, id)) = entry.backend.get().cloned().zip(run.clone()) else {
-        return Ok(());
+    let backend = entry.backend.get().cloned();
+    let Some(id) = run.clone() else {
+        let local_only = matches!(backend, Some(BackendTransport::Api(_)));
+        return Ok(hermes::CancelAck { local_only });
     };
     drop(run);
-    match route {
-        BackendTransport::Gateway(_) => route.stop(&id).await,
-        BackendTransport::Api(_) => {
-            tokio::spawn(async move {
-                let _ = route.stop(&id).await;
-            });
-            Ok(())
-        }
-    }
+    let Some(route) = backend else {
+        return Ok(hermes::CancelAck::default());
+    };
+    route.stop(&id).await?;
+    Ok(hermes::CancelAck::default())
 }
 
 async fn active_turn(
@@ -931,16 +946,32 @@ async fn respond_approval(
     run_id: String,
     approval_id: Option<String>,
     choice: String,
+    include: Option<Vec<i64>>,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+) -> Result<hermes::ApprovalAck, String> {
     validate_choice(&choice)?;
     let (route, run) = active_turn(&state, &request_id).await?;
     if run != run_id {
         return Err("审批与当前任务不匹配".into());
     }
     route
-        .approve(&state, &run, approval_id.as_deref(), &choice)
+        .approve(&state, &run, approval_id.as_deref(), &choice, include.as_deref())
         .await
+}
+
+#[tauri::command]
+async fn respond_clarify(
+    request_id: String,
+    run_id: String,
+    prompt_id: String,
+    answer: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<hermes::ApprovalAck, String> {
+    let (route, run) = active_turn(&state, &request_id).await?;
+    if run != run_id {
+        return Err("澄清请求与当前任务不匹配".into());
+    }
+    route.clarify(&state, &run, &prompt_id, &answer).await
 }
 
 fn validate_choice(choice: &str) -> Result<(), String> {
@@ -1006,8 +1037,9 @@ async fn submit_approval(
     validate_choice(choice)?;
     backend(state, None, bot)
         .await?
-        .approve(state, run, id, choice)
+        .approve(state, run, id, choice, None)
         .await
+        .map(|_| ())
 }
 
 /// 给测试分配互不相同的本地端口，供 mock 服务和"无人监听的端口"场景使用。
@@ -1645,6 +1677,7 @@ pub fn run() {
             native_gateway::subagents::steer_subagent,
             native_gateway::subagents::interrupt_subagent,
             respond_approval,
+            respond_clarify,
             fetch_workspace_catalog,
             skills::fetch_skills_workspace,
             skills::read_skill_markdown,
@@ -1662,6 +1695,7 @@ pub fn run() {
             load_remote_session,
             resolve_unknown_session_turn,
             respond_pending_approval,
+            respond_pending_clarify,
             compact_bot_session,
             switch_session_model,
             fetch_context_breakdown,

@@ -22,8 +22,8 @@ import { appendSkillDraft, composeLearnDraft, type SkillEntry, type SkillScope }
 import { completeSkill } from "./lib/composerInput";
 import { SessionRecovery } from "./components/SessionRecovery";
 import { Users } from "lucide-react";
-import type { BootstrapState, PendingApproval, ProfilePublic } from "./types";
-import type { ApprovalChoice } from "./lib/threads";
+import type { BootstrapState, ProfilePublic } from "./types";
+import { pendingApprovalOf, type ApprovalChoice } from "./lib/threads";
 import { botAccentHex, botById, ensureCanonicalBotThread, isRoundtableThread } from "./lib/bots";
 import { WorkspaceSidebar } from "./components/WorkspaceSidebar";
 import {
@@ -46,7 +46,7 @@ import { useInbox } from "./hooks/useInbox";
 import { useBackgroundNotices } from "./hooks/useBackgroundNotices";
 import { useCheckpointRollback } from "./hooks/useCheckpointRollback";
 import { useDeepLinks } from "./hooks/useDeepLinks";
-import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
+import { useGlobalShortcuts, type VisibleApprovalTarget } from "./hooks/useGlobalShortcuts";
 import { useNoticeJump } from "./hooks/useNoticeJump";
 import { useRoundtableRunner } from "./hooks/useRoundtableRunner";
 import { useSendMessage } from "./hooks/useSendMessage";
@@ -279,7 +279,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     t: i18n.t, stream, storage, session, navRef, draftKey, updateDraft, showToast,
     onSkillsChanged: () => setSkillRevision(v => v + 1), notify: inbox.onEvent,
   });
-  const { activeRequestId, activeRequestIdRef, streamingThreadIdRef, pendingApprovalRef, handleDecideApproval } = controller;
+  const { activeRequestId, streamingThreadIdRef, handleDecideApproval, handleRespondClarify } = controller;
   const roundtable = useRoundtableRunner({
     t: i18n.t, stream, storage, session, controller, navRef, navigate, draft, activeProfile,
     activeModelOverride: sessionCompute.activeModelOverride, showToast, notify: inbox.onEvent,
@@ -388,6 +388,44 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const togglePlan = (off = false) => {
     if (canPlan) updateDraft(d => ({ ...d, planMode: !off && !d.planMode }));
   };
+  const recoveryShortcutBusyRef = useRef(false);
+  const visibleApproval: VisibleApprovalTarget | null = useMemo(() => {
+    if (!showChat || dialogOpen || reading || readError || denied || missingSpace || !currentThread || currentThread.readOnly) {
+      return null;
+    }
+    if (currentThread.id !== activeThreadId || currentThread.profileId !== activeProfileId ||
+        (!round && (currentThread.botId ?? "default") !== activeBotId)) {
+      return null;
+    }
+    if (streamingThreadIdRef.current === activeThreadId) {
+      const live = pendingApprovalOf(threads, activeThreadId);
+      if (live && !live.sending) return { approval: live };
+    }
+    if (!activeRequestId && native && !currentThread.pausedUnknown && currentThread.recoveredApprovals?.length) {
+      const recovered = currentThread.recoveredApprovals[0];
+      return { approval: { ...recovered, runId: "" }, recoveredGeneration: recovered.executionGeneration };
+    }
+    return null;
+  }, [showChat, dialogOpen, reading, readError, denied, missingSpace, currentThread, activeThreadId, activeProfileId,
+      round, activeBotId, threads, activeRequestId, native]);
+  const visibleApprovalRef = useLatest(visibleApproval);
+  const canCancelRef = useLatest(Boolean(activeRequestId || stream.submittingState));
+  const decideVisibleApproval = (target: VisibleApprovalTarget, choice: ApprovalChoice) => {
+    if (target.recoveredGeneration === undefined) {
+      void handleDecideApproval(target.approval, choice);
+      return;
+    }
+    if (!currentThread?.remoteSessionId || recoveryShortcutBusyRef.current) return;
+    recoveryShortcutBusyRef.current = true;
+    void invoke("respond_pending_approval", {
+      profileId: currentThread.profileId, botId: currentThread.botId ?? "default",
+      sessionId: currentThread.remoteSessionId, approvalId: target.approval.approvalId,
+      executionGeneration: target.recoveredGeneration, choice,
+    }).then(
+      () => controller.handleResolveUnknown(currentThread, false),
+      (err) => showToast(i18n.t("stream.approvalFailed", { error: errorText(err) }))
+    ).finally(() => { recoveryShortcutBusyRef.current = false; });
+  };
   const keysRef = useLatest({
     toggleShortcuts: () => setShortcutsOpen(open => !open),
     togglePlan,
@@ -401,8 +439,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     openSettings, openConfig: () => void handleOpenConfig(),
     openPalette,
     exportChat: () => void exportChat(),
-    decide: (approval: PendingApproval, choice: ApprovalChoice) =>
-      void handleDecideApproval(approval, choice),
+    decide: decideVisibleApproval,
     closePalette: () => setPaletteOpen(false), closeRoundtable: () => setRoundtableOpen(false),
     closeConfirmCopy: () => setConfirmCopy(null), closeSidebarPeek: () => setSidebarPeekOpen(false),
   });
@@ -410,7 +447,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     shortcutsOpen,
     settingsOpen, inspector, confirmCopy, contextOpen, rollbackOpen, paletteOpen, paletteMode, roundtableOpen, sidebarPeekOpen,
   });
-  useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeRequestIdRef, pendingApprovalRef });
+  useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef, visibleApprovalRef });
 
   useDeepLinks({
     nav, navRef, navigate, session, stream, ready: !!activeProfile, dialogOpen, settingsOpen, updateDraft, openSettings,
@@ -432,8 +469,10 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   useEffect(() => {
     if (!canEdit) setEditingTurnIndex(null);
   }, [canEdit]);
+  const activeSlotSubmitting = stream.submittingState?.slotKey === draftKey ? stream.submittingState.phase : null;
   const composerProps: Omit<ComposerProps, "centered"> = {
     draft, draftKey, onDraftChange: updateDraft,
+    submittingPhase: activeSlotSubmitting,
     sessionGrantedTools: currentThread && !denied && !reading && !readError && !round
       ? extractSessionGrantedTools(currentMessages, currentThread.id, sessionId) : [],
     focusVersion, onOpenSkills: openSkills,
@@ -441,7 +480,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode,
     visible: showChat && !dialogOpen, isGateway: native,
     readOnly: currentThread?.readOnly,
-    isStreaming: Boolean(activeRequestId),
+    isStreaming: Boolean(activeRequestId) || Boolean(stream.submittingState),
     sendBlocked,
     onEditLastTurn: () => {
       if (!canEdit || !currentThread || stream.sendPendingRef.current) return false;
@@ -601,6 +640,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
               onOpenContext={openContext}
               onRollback={canRollback ? openRollback : undefined}
               onDecideApproval={handleDecideApproval}
+              onRespondClarify={handleRespondClarify}
               onLearnFromMessage={() => insertSkill(composeLearnDraft())}
               onForkFromHere={handleForkFromHere}
               onContinueIncomplete={draft.hold || currentThread?.readOnly ? undefined : handleContinueIncomplete}

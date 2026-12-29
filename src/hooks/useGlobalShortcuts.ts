@@ -8,8 +8,8 @@ import { MENU_ACTION_EVENT, subscribeMenuActions, type MenuAction } from "./menu
 /** 焦点在一个有内容的输入框里时，字母键是在打字，不能当成审批快捷键 */
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  // 查找条还空着时敲的第一个字母也是关键词
-  if (target.closest("[data-find-bar]")) return true;
+  // 查找条或待澄清输入框即使还空着，敲的第一个字母也是输入内容
+  if (target.closest("[data-find-bar], [data-pending-clarify]")) return true;
   if (target.isContentEditable) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
     return target.value.length > 0;
@@ -26,6 +26,11 @@ function approvalChoiceForKey(key: string): ApprovalChoice | null {
   return null;
 }
 
+export interface VisibleApprovalTarget {
+  approval: PendingApproval;
+  recoveredGeneration?: number;
+}
+
 /** 快捷键要调用的动作。都从 ref 里现取，监听器只注册一次 */
 export interface ShortcutActions {
   toggleShortcuts: () => void;
@@ -40,7 +45,7 @@ export interface ShortcutActions {
   openConfig: () => void;
   openPalette: (query?: string, mode?: "root" | "compute") => void;
   exportChat: () => void;
-  decide: (approval: PendingApproval, choice: ApprovalChoice) => void;
+  decide: (target: VisibleApprovalTarget, choice: ApprovalChoice) => void;
   closePalette: () => void;
   closeRoundtable: () => void;
   closeConfirmCopy: () => void;
@@ -65,14 +70,14 @@ interface Args {
   overlaysRef: RefObject<OverlayState>;
   keysRef: RefObject<ShortcutActions>;
   findRef: RefObject<FindHandle | null>;
-  activeRequestIdRef: RefObject<string | null>;
-  pendingApprovalRef: RefObject<PendingApproval | null>;
+  canCancelRef: RefObject<boolean>;
+  visibleApprovalRef: RefObject<VisibleApprovalTarget | null>;
 }
 
 // 全局快捷键：⌘K 命令面板、⌘F 查找当前对话、⌘B 切换侧边栏、⌘N 新对话、⌘, 偏好设置、⌘⇧, 编辑配置、
-// Esc 停止生成，以及审批卡片上的 Y / S / A / N
+// Esc 停止生成/取消准备，以及当前可见会话队首审批卡上的 Y / S / A / N
 // 原生菜单走 dermes://menu-action；同名的 window 事件留作兜底
-export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeRequestIdRef, pendingApprovalRef }: Args) {
+export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef, visibleApprovalRef }: Args) {
   useEffect(() => {
     const togglePalette = (mode: "compute" | "root") => {
       if (overlaysRef.current.settingsOpen || overlaysRef.current.contextOpen || overlaysRef.current.rollbackOpen || overlaysRef.current.confirmCopy || overlaysRef.current.inspector || overlaysRef.current.roundtableOpen) return;
@@ -165,7 +170,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeReques
         if (overlaysRef.current.paletteOpen) return;
         // 按住不放的 Esc 刚关掉一层，不能接着把生成也停了
         if (e.repeat) return;
-        if (activeRequestIdRef.current) {
+        if (canCancelRef.current) {
           e.preventDefault();
           keysRef.current.cancel();
         } else if (overlaysRef.current.sidebarPeekOpen) {
@@ -174,13 +179,17 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeReques
         return;
       }
 
-      // 审批快捷键：输入法选词期间、或者正在输入框里打字时都不响应
-      const approval = pendingApprovalRef.current;
-      const choice = approval ? approvalChoiceForKey(e.key) : null;
-      if (!approval || !choice) return;
+      if (e.repeat) return;
+      // 审批快捷键：严格仅对当前可见活动会话队首未决卡生效；输入法选词或输入框打字时不响应
+      const target = visibleApprovalRef.current;
+      const choice = target ? approvalChoiceForKey(e.key) : null;
+      if (!target || !choice) return;
+      if (target.approval.sending) return;
+      if (target.approval.choices && !target.approval.choices.includes(choice)) return;
+      if (target.approval.jobs?.length && choice !== "deny") return;
       if (e.isComposing || e.keyCode === 229 || isTyping(e.target)) return;
       e.preventDefault();
-      keysRef.current.decide(approval, choice);
+      keysRef.current.decide(target, choice);
     };
     const onMenuAction = ({ kind, key, shift }: MenuAction) => {
       if (document.querySelector("dialog[open]") && !(overlaysRef.current.shortcutsOpen && key === "/")) return;
@@ -210,5 +219,5 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, activeReques
       window.removeEventListener("dermes-config", nativeConfig);
       stopMenuActions?.();
     };
-  }, [keysRef, overlaysRef, findRef, activeRequestIdRef, pendingApprovalRef]);
+  }, [keysRef, overlaysRef, findRef, canCancelRef, visibleApprovalRef]);
 }

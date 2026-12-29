@@ -4,7 +4,7 @@ import { nextDetachedOnUserScroll, shouldDisengageOnWheel } from "../lib/streamS
 import type { ChildScope } from "../lib/subagents";
 import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ArrowDown } from "lucide-react";
-import { ChatMessage, PendingApproval } from "../types";
+import { ChatMessage, PendingApproval, PendingClarify } from "../types";
 import type { ArtifactScope } from "./ArtifactBar";
 import { SelectionQuoteToolbar } from "./SelectionQuoteToolbar";
 import { MessageItem, type ReviewActions } from "./MessageItem";
@@ -22,8 +22,10 @@ interface MessageListProps {
   variants?: import("./TurnVariants").VariantActions;
   onDecideApproval: (
     approval: PendingApproval,
-    choice: "once" | "session" | "always" | "deny"
+    choice: "once" | "session" | "always" | "deny",
+    include?: number[]
   ) => void;
+  onRespondClarify?: (clarify: PendingClarify, answer: string) => void;
   audit?: { note: string; at: number }[];
   onOpenContext?: () => void;
   onRollback?: (focusFilePath?: string) => void;
@@ -34,7 +36,7 @@ interface MessageListProps {
 
 export const MessageList: React.FC<MessageListProps> = ({
   messages, sendOrigin, review, variants, autoExpandTrace, scrollRef, artifactScope,
-  onDecideApproval,
+  onDecideApproval, onRespondClarify,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
 }) => {
@@ -127,7 +129,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, []);
   useEffect(() => {
     if (detached.current && sent) setUnread(true);
-  }, [sent, lastMsg?.content, lastMsg?.reasoning, lastMsg?.toolCalls, lastMsg?.additions, lastMsg?.pendingApproval]);
+  }, [sent, lastMsg?.content, lastMsg?.reasoning, lastMsg?.toolCalls, lastMsg?.additions, lastMsg?.pendingApproval, lastMsg?.pendingClarify]);
 
   // These local annotations are never ChatMessages, including when forking or seeding.
   let cursor = 0;
@@ -166,6 +168,7 @@ export const MessageList: React.FC<MessageListProps> = ({
               onResize={keepPosition}
               childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
               onDecideApproval={onDecideApproval}
+              onRespondClarify={onRespondClarify}
               onOpenContext={onOpenContext}
               onRollback={onRollback}
               onLearnFromMessage={onLearnFromMessage}

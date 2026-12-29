@@ -69,8 +69,8 @@ function withoutImages(list: ChatThread[]): ChatThread[] {
 }
 
 function storable(list: ChatThread[]) {
-  // 恢复审批只信任本次挂载的快照，审批内容不随本地历史落盘。
-  return list.map(({ recoveredApprovals: _, ...thread }) => ({
+  // 恢复审批与恢复澄清只信任本次挂载的快照，内容不随本地历史落盘。
+  return list.map(({ recoveredApprovals: _, recoveredClarifies: __, ...thread }) => ({
     ...thread,
     messages: thread.messages.map(m => m.pastedSnippets ? {
       ...m, pastedSnippets: m.pastedSnippets.map(storedSnippet),

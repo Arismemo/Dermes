@@ -1,4 +1,4 @@
-import { enrichDiffLines, matchDiffFileIndex } from "../lib/wordDiff";
+import { enrichDiffLines, resolveDiffFileMatch, type DiffFileMatch } from "../lib/wordDiff";
 import { useI18n } from "../lib/i18n";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -31,9 +31,10 @@ const subtle = "text-zinc-500 dark:text-zinc-400";
 const selected = "bg-zinc-200/75 dark:bg-zinc-700";
 const button = "rounded-lg px-3 py-2 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45";
 
-function Changes({ patch, parsed, cut, index, setIndex }: {
+function Changes({ patch, parsed, cut, index, setIndex, pathNotice }: {
   index: number; setIndex: (index: number) => void;
   patch: Preview; parsed: ReturnType<typeof parseUnifiedDiff>; cut: boolean;
+  pathNotice?: DiffFileMatch | null;
 }) {
   const { t } = useI18n();
   const active = useRef<HTMLButtonElement>(null);
@@ -45,6 +46,38 @@ function Changes({ patch, parsed, cut, index, setIndex }: {
     {cut && <p role="alert" className="px-4 py-2 bg-amber-500/15 text-amber-800 dark:text-amber-300">
       {t("rollback.truncated")}
     </p>}
+    {pathNotice && (pathNotice.kind === "ambiguous" || pathNotice.kind === "missing") && (
+      <div
+        role="status"
+        data-diff-match-notice={pathNotice.kind}
+        className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 text-amber-800 dark:text-amber-200 space-y-1.5"
+      >
+        <p>
+          {t(
+            pathNotice.kind === "ambiguous" ? "rollback.ambiguousPath" : "rollback.missingPath",
+            { path: pathNotice.requestedPath ?? "" }
+          )}
+        </p>
+        {pathNotice.kind === "ambiguous" && !!pathNotice.candidates?.length && (
+          <div className="flex flex-wrap gap-1.5">
+            {pathNotice.candidates.map((candIdx) => {
+              const cand = parsed.files[candIdx];
+              if (!cand) return null;
+              return (
+                <button
+                  key={candIdx}
+                  type="button"
+                  onClick={() => setIndex(candIdx)}
+                  className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 font-mono text-[11px]"
+                >
+                  {cand.path}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    )}
     <div className="p-4 overflow-y-auto max-h-[38%] shrink-0 border-b border-zinc-500/15">
       <div className="font-medium mb-2">{t(parsed.files.length === 1 ? "rollback.one" : "rollback.many", { count: parsed.files.length })}
         <span className="ml-3 text-emerald-600 dark:text-emerald-400">+{parsed.totalAdditions}</span>
@@ -115,7 +148,8 @@ export function RollbackSheet({ target, initialFilePath, streaming, workingDir, 
   const scope = list?.scope;
   const parsed = useMemo(() => patch && parseUnifiedDiff(patch.diff), [patch]);
   const [selectedIndex, setIndex] = useState<number | null>(null);
-  const index = selectedIndex ?? matchDiffFileIndex(parsed?.files ?? [], initialFilePath);
+  const fileMatch = useMemo(() => resolveDiffFileMatch(parsed?.files ?? [], initialFilePath), [parsed, initialFilePath]);
+  const index = selectedIndex ?? fileMatch.index;
   const cut = !!(patch?.truncated || parsed?.truncated);
   const mismatch = !!workingDir && workingDir !== scope?.cwd;
   const allowed = !!(scope && hash && !cut && !mismatch && !streaming && !saving && !error &&
@@ -227,7 +261,8 @@ export function RollbackSheet({ target, initialFilePath, streaming, workingDir, 
           </button>)}
         </aside>
         {error ? <p role="alert" className="p-5">{error}</p> : patch && parsed ?
-          <Changes index={index} setIndex={setIndex} patch={patch} parsed={parsed} cut={cut}/> : <p className="p-5">{t("rollback.loading")}</p>}
+          <Changes index={index} setIndex={setIndex} patch={patch} parsed={parsed} cut={cut}
+            pathNotice={selectedIndex === null ? fileMatch : null}/> : <p className="p-5">{t("rollback.loading")}</p>}
       </div>
       <footer className="flex flex-wrap items-center gap-3 px-5 py-4">
         {armed && scope && <p role="alert" className="w-full text-amber-800 dark:text-amber-300 break-all leading-5">

@@ -4,13 +4,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { apiFailure } from "../lib/apiErrors";
 import type { ChatThread } from "../types";
 import { ApprovalBanner } from "./ApprovalBanner";
+import { ClarifyBanner } from "./ClarifyBanner";
 
 interface Props {
   thread: ChatThread;
   onRefresh: (unlocked: boolean) => void;
 }
 
-// Mounted only for an outstanding admission or an approval from a fresh snapshot.
+// Mounted only for an outstanding admission or a prompt from a fresh snapshot.
 // No submission callback is available here. A successful action only refreshes the original view.
 export function SessionRecovery({ thread, onRefresh }: Props) {
   const { t } = useI18n();
@@ -18,6 +19,10 @@ export function SessionRecovery({ thread, onRefresh }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const paused = thread.pausedUnknown;
+  const approvals = thread.recoveredApprovals ?? [];
+  const clarifies = thread.recoveredClarifies ?? [];
+  const firstApproval = approvals[0];
+  const firstClarify = clarifies[0];
   const target = { profileId: thread.profileId, botId: thread.botId ?? "default" };
   const act = async (command: string, params: object) => {
     if (lock.current) return;
@@ -46,13 +51,37 @@ export function SessionRecovery({ thread, onRefresh }: Props) {
             {t("learn.unlock")}
           </button>
         </p>
-      ) : !busy && thread.recoveredApprovals?.map(a => (
-        <ApprovalBanner key={a.approvalId} approval={{ ...a, runId: "" }}
-          onDecide={(_, choice) => void act("respond_pending_approval", {
-            sessionId: thread.remoteSessionId, approvalId: a.approvalId,
-            executionGeneration: a.executionGeneration, choice,
-          })} />
-      ))}
+      ) : !busy && (
+        <>
+          {firstApproval && (
+            <ApprovalBanner
+              key={firstApproval.approvalId}
+              approval={{ ...firstApproval, runId: "" }}
+              queuedCount={Math.max(0, approvals.length - 1)}
+              onDecide={(_, choice, include) => void act("respond_pending_approval", {
+                sessionId: thread.remoteSessionId,
+                approvalId: firstApproval.approvalId,
+                executionGeneration: firstApproval.executionGeneration,
+                choice,
+                ...(include?.length ? { include } : {}),
+              })}
+            />
+          )}
+          {!firstApproval && firstClarify && (
+            <ClarifyBanner
+              key={firstClarify.promptId}
+              clarify={{ ...firstClarify, runId: "" }}
+              queuedCount={Math.max(0, clarifies.length - 1)}
+              onRespond={(_, answer) => void act("respond_pending_clarify", {
+                sessionId: thread.remoteSessionId,
+                promptId: firstClarify.promptId,
+                executionGeneration: firstClarify.executionGeneration,
+                answer,
+              })}
+            />
+          )}
+        </>
+      )}
       {error && <p role="alert" className="text-center">{error}</p>}
     </div>
   );

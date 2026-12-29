@@ -645,3 +645,129 @@ test("Markdown fences distinguish plain output, code and inline text in each loc
   assert.doesNotMatch(js, /data-plain-code/);
   assert.doesNotMatch(markdown("en", "`inline`"), /<pre|data-code-block/);
 });
+
+test("流式全周期轨迹：定格思考后运行工具与等待下一轮仍显示旋转圈，失败工具标错，支持 tool.generating", () => {
+  const { ExecutionTrace } = components("ExecutionTrace.tsx");
+
+  // 1) 之前已有定格思考时长，随后运行工具：折叠态左侧依然显示旋转 Loader2（animate-spin）
+  const runningAfterThink = render(React.createElement(ExecutionTrace, {
+    isStreaming: true,
+    isThinking: false,
+    reasoning: "第一段推理",
+    thinkingDurationMs: 3200,
+    toolCalls: [{ callId: "c1", name: "terminal", arguments: '{"command":"cargo test"}', status: "running" }],
+  }));
+  assert.match(runningAfterThink, /animate-spin/);
+  assert.match(runningAfterThink, /正在执行 terminal · cargo test/);
+
+  // 2) 工具已返回但模型下一轮推理/正文尚未到达：保持旋转 Loader2 并提示“正在继续推理…”
+  const postToolGap = render(React.createElement(ExecutionTrace, {
+    isStreaming: true,
+    isThinking: false,
+    reasoning: "第一段推理",
+    thinkingDurationMs: 3200,
+    toolCalls: [{ callId: "c1", name: "terminal", arguments: '{"command":"cargo test"}', status: "done", output: "ok" }],
+  }));
+  assert.match(postToolGap, /animate-spin/);
+  assert.match(postToolGap, /正在继续推理…/);
+
+  // 3) tool.generating 长参数生成期：显示“正在准备 {name}…”
+  const generating = render(React.createElement(ExecutionTrace, {
+    isStreaming: true,
+    generatingTool: "patch",
+  }));
+  assert.match(generating, /animate-spin/);
+  assert.match(generating, /正在准备 patch…/);
+
+  // 4) 失败工具在展开态显示 error 状态与警示图标，不画绿色对勾
+  const failedTool = render(React.createElement(ExecutionTrace, {
+    isStreaming: false,
+    defaultExpanded: true,
+    toolCalls: [{ callId: "c_bad", name: "patch", arguments: "{}", status: "error", isError: true, output: "Hunk failed" }],
+  }));
+  assert.match(failedTool, /data-tool-status="error"/);
+  assert.match(failedTool, /lucide-circle-alert/);
+  assert.doesNotMatch(failedTool, /lucide-check/);
+});
+
+test("审批队列角标、批量定时任务勾选、待澄清卡片与流式活动/阻塞态去矛盾", () => {
+  const { ApprovalBanner } = components("ApprovalBanner.tsx");
+  const { ClarifyBanner } = components("ClarifyBanner.tsx");
+  const { MessageItem } = components("MessageItem.tsx");
+
+  // 批量定时任务审批卡：显示队列待批角标与逐项复选框
+  const batchHtml = render(React.createElement(ApprovalBanner, {
+    queuedCount: 2,
+    onDecide() {},
+    approval: approval("ap_batch", {
+      toolName: "cronjob",
+      choices: ["once", "deny"],
+      jobs: [
+        { index: 1, name: "晨检", schedule: "0 9 * * *", prompt: "看服务" },
+        { index: 2, name: "晚报", schedule: "0 18 * * *", prompt: "看日志" },
+      ],
+    }),
+  }));
+  assert.match(batchHtml, /另有 2 项待确认/);
+  assert.equal((batchHtml.match(/type="checkbox"/g) || []).length, 2);
+  assert.match(batchHtml, /晨检/);
+  assert.match(batchHtml, /晚报/);
+
+  // HTTP 传输不支持批量任务明细勾选时：如实提示限制并只留拒绝按钮
+  const unsupportedHtml = render(React.createElement(ApprovalBanner, {
+    onDecide() {},
+    approval: approval("ap_http_jobs", {
+      choices: ["deny"],
+      jobsUnsupported: true,
+      jobs: [{ index: 1, name: "晨检" }],
+    }),
+  }));
+  assert.match(unsupportedHtml, /当前 HTTP 连接不支持勾选批准批量定时任务/);
+  assert.doesNotMatch(unsupportedHtml, /允许一次|始终允许/);
+
+  // 待澄清卡片使用 <input type="text">，不引入第二个 <textarea>
+  const clarifyHtml = render(React.createElement(ClarifyBanner, {
+    queuedCount: 1,
+    onRespond() {},
+    clarify: {
+      runId: "run_1",
+      promptId: "cl_1",
+      question: "请选择目标分支",
+      choices: ["main", "develop"],
+    },
+  }));
+  assert.match(clarifyHtml, /请选择目标分支/);
+  assert.match(clarifyHtml, /另有 1 项待确认/);
+  assert.match(clarifyHtml, /<input[^>]+type="text"/);
+  assert.doesNotMatch(clarifyHtml, /<textarea/);
+
+  // 运行中的后台活动显示旋转 Loader2；处于未决审批阻塞时隐藏“正在生成…”；正常流式正文尾部有呼吸提示点
+  const activeActivity = render(React.createElement(MessageItem, {
+    message: {
+      id: "m_act",
+      role: "assistant",
+      content: "正在整理长上下文",
+      status: "streaming",
+      createdAt: 1,
+      activities: [{ name: "compact", failed: false }],
+    },
+  }));
+  assert.match(activeActivity, /正在压缩上下文/);
+  assert.match(activeActivity, /animate-spin/);
+  assert.match(activeActivity, /data-stream-alive="true"/);
+
+  const blockedByClarify = render(React.createElement(MessageItem, {
+    onRespondClarify() {},
+    message: {
+      id: "m_blk",
+      role: "assistant",
+      content: "",
+      status: "streaming",
+      createdAt: 1,
+      runId: "r",
+      pendingClarify: { runId: "r", promptId: "c", question: "确认吗？" },
+    },
+  }));
+  assert.doesNotMatch(blockedByClarify, /正在生成/);
+  assert.match(blockedByClarify, /data-pending-clarify/);
+});

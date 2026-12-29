@@ -36,6 +36,7 @@ const MAX_IMAGES = 6;
 
 export interface ComposerProps {
   centered: boolean;
+  submittingPhase?: "preparing" | "sending" | null;
   isGateway?: boolean;
   pressure?: ContextPressureState | null;
   draftKey: string;
@@ -101,7 +102,7 @@ function dirLabel(dir: string): string {
 }
 
 export const Composer: React.FC<ComposerProps> = ({
-  centered, pressure, isGateway = false,
+  centered, submittingPhase = null, pressure, isGateway = false,
   draftKey,
   draft,
   onDraftChange: update,
@@ -142,11 +143,43 @@ export const Composer: React.FC<ComposerProps> = ({
     index: number;
   } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const centeredTopRef = useRef<number | null>(null);
+  const wasCenteredRef = useRef(centered);
   // 光标位置。方向键挪光标不改内容、不触发 onChange，所以另外记一份
   const caretRef = useRef(0);
   const caretAfterRenderRef = useRef<number | null>(null);
   // 用户按 Esc 关掉过哪个 @ 的补全，在换到下一个 @ 之前不再弹
   const dismissedTokenRef = useRef<number | null>(null);
+
+  React.useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (centered) {
+      centeredTopRef.current = el ? el.getBoundingClientRect().top : null;
+      wasCenteredRef.current = true;
+      return;
+    }
+    if (wasCenteredRef.current && el && centeredTopRef.current != null) {
+      const reduceMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!reduceMotion && typeof el.animate === "function") {
+        const dy = centeredTopRef.current - el.getBoundingClientRect().top;
+        if (Math.abs(dy) > 12) {
+          el.animate(
+            [
+              { transform: `translate3d(0, ${dy}px, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ],
+            { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+          );
+        }
+      }
+    }
+    wasCenteredRef.current = false;
+    centeredTopRef.current = null;
+  }, [centered]);
 
   React.useLayoutEffect(() => {
     setMention(null);
@@ -394,6 +427,9 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const feedback = !!(draft.planAnnotations?.length || draft.quotes?.length);
   const submit = (selected?: string) => {
+    if (centered && cardRef.current) {
+      centeredTopRef.current = cardRef.current.getBoundingClientRect().top;
+    }
     const trimmed = (selected ?? input).trim();
     const command = trimmed ? parseSlashCommand(trimmed) : null;
     if (readOnly || (sendBlocked && command?.kind !== "theme" && command?.kind !== "settings")) return;
@@ -533,6 +569,7 @@ export const Composer: React.FC<ComposerProps> = ({
     <div className={centered ? "w-full max-w-xl mx-auto px-6" : "shrink-0 px-6 pb-5 pt-1.5"}>
       <div className={centered ? "" : "max-w-2xl mx-auto"}>
         <div
+          ref={cardRef}
           data-composer-card
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
@@ -663,9 +700,19 @@ export const Composer: React.FC<ComposerProps> = ({
             )}
           </div>
 
-          {/* Only active context, planning or approval history adds a row. */}
-          {(workingDir || compute?.hasSessionOverride || pressure || draft.planMode || sessionGrantedTools.length > 0) && (
+          {/* Only active context, planning, submitting status or approval history adds a row. */}
+          {(submittingPhase || workingDir || compute?.hasSessionOverride || pressure || draft.planMode || sessionGrantedTools.length > 0) && (
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {submittingPhase && (
+                <span
+                  role="status"
+                  data-submitting-phase={submittingPhase}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200 select-none"
+                >
+                  <span className="editor-dot shrink-0" />
+                  <span>{t(submittingPhase === "preparing" ? "message.preparing" : "message.sending")}</span>
+                </span>
+              )}
               {workingDir && (
                 <span
                   title={t("composer.cwd", { dir:workingDir })}

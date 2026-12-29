@@ -15,8 +15,9 @@ import {
   GitBranch,
   FastForward,
   FileText,
+  Loader2,
 } from "lucide-react";
-import { ChatMessage, PendingApproval } from "../types";
+import { ChatMessage, PendingApproval, PendingClarify } from "../types";
 import { botAccentHex } from "../lib/bots";
 import { WalkthroughCard } from "./WalkthroughCard";
 import { extractWalkthroughDigest } from "../lib/agenticDigest";
@@ -24,6 +25,7 @@ import { ExecutionTrace } from "./ExecutionTrace";
 import { splitStreamingMarkdownBlocks } from "../lib/streamingBlocks";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
+import { ClarifyBanner } from "./ClarifyBanner";
 import { ArtifactBar, type ArtifactScope } from "./ArtifactBar";
 
 export interface ReviewActions {
@@ -41,8 +43,10 @@ interface MessageItemProps {
   index?: number;
   onDecideApproval?: (
     approval: PendingApproval,
-    choice: "once" | "session" | "always" | "deny"
+    choice: "once" | "session" | "always" | "deny",
+    include?: number[]
   ) => void;
+  onRespondClarify?: (clarify: PendingClarify, answer: string) => void;
   onOpenContext?: () => void;
   onRollback?: (focusFilePath?: string) => void;
   onLearnFromMessage?: () => void;
@@ -51,7 +55,7 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, review, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, review, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onRespondClarify, onForkFromHere, onContinueIncomplete }) => {
     const { t } = useI18n();
     const walkthrough = React.useMemo(() => extractWalkthroughDigest(message), [message]);
     const rollback = onRollback && fileTurn(message);
@@ -141,7 +145,11 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     const hasTrace =
       Boolean(childScope !== null && message.subagents?.length) ||
       Boolean(message.reasoning) ||
+      Boolean(message.generatingTool) ||
       Boolean(message.toolCalls && message.toolCalls.length > 0);
+    const hasPendingApproval = Boolean(message.pendingApproval && !message.pendingApproval.resolvedChoice);
+    const hasPendingClarify = Boolean(message.pendingClarify && !message.pendingClarify.resolved);
+    const blockedByUser = hasPendingApproval || hasPendingClarify;
 
     return (
       <div className={message.status === "streaming" ? "group py-3 min-h-[32vh]" : "group py-3"}>
@@ -166,7 +174,11 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           subagents={childScope === null ? undefined : message.subagents}
           thinkingHeadline={message.thinkingHeadline}
           thinkingStartedAtMs={message.thinkingStartedAtMs}
+          thinkingSegmentStartMs={message.thinkingSegmentStartMs}
           thinkingDurationMs={message.thinkingDurationMs}
+          isThinking={message.isThinking}
+          generatingTool={message.generatingTool}
+          blockedByUser={blockedByUser}
           reasoning={message.reasoning}
           toolCalls={message.toolCalls}
           steeredNotes={notes.filter(n => n.status === "accepted").map(n => n.text)}
@@ -178,12 +190,19 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
         {walkthrough && <WalkthroughCard digest={walkthrough} onRollback={onRollback}/>}
         {message.content || inline.length ? (
-          <AnswerBody message={message} review={review} inline={inline} renderNote={renderNote}/>
+          <>
+            <AnswerBody message={message} review={review} inline={inline} renderNote={renderNote}/>
+            {message.status === "streaming" && Boolean(message.content) && !blockedByUser && (
+              <div data-stream-alive aria-hidden="true" className="mt-1.5 flex items-center select-none">
+                <span className="editor-dot" />
+              </div>
+            )}
+          </>
         ) : message.status === "streaming" &&
           !hasTrace &&
-          !message.pendingApproval ? (
+          !blockedByUser ? (
           <div className="flex items-center gap-1.5 py-1 text-xs text-zinc-400">
-            <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 motion-safe:animate-pulse" />
           </div>
         ) : null}
 
@@ -192,14 +211,21 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
             {message.activities?.map(a => {
               const subject = a.name === "skill_manage" ? "skill" : a.name;
               return <span key={a.name} className={a.failed ? "mr-3 text-amber-700 dark:text-amber-300" : "mr-3"}>
+                {!a.failed && <Loader2 className="w-3 h-3 motion-safe:animate-spin inline-block mr-1.5 align-[-1px]" />}
                 {t(`activity.${subject}${a.failed ? "Failed" : ""}`)}
               </span>;
             })}
           </p>
         )}
-        {message.status === "streaming" && !message.activities?.length && !message.content && (
+        {message.status === "streaming" && !message.activities?.length && !message.content && !blockedByUser && (
           <p role="status" className="text-xs text-zinc-600 dark:text-zinc-300">
-            {message.queued ? t("message.queued") : message.runId || message.responseId ? t("message.generating") : t("message.sending")}
+            {message.queued
+              ? t("message.queued")
+              : message.thinkingStatus && (message.runId || message.responseId)
+                ? message.thinkingStatus
+                : message.runId || message.responseId
+                  ? t("message.generating")
+                  : t("message.sending")}
           </p>
         )}
         {summary.length > 0 && <section className="my-3 border-t border-black/10 dark:border-white/10 pt-2">
@@ -228,6 +254,12 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
           </div>
         )}
 
+        {message.unsavedWarning && (
+          <p role="status" data-unsaved-warning className="mt-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-200 text-xs break-words selectable-text">
+            {message.unsavedWarning}
+          </p>
+        )}
+
         {artifactScope && message.status === "done" && (
           <ArtifactBar scope={artifactScope} content={message.content} toolCalls={message.toolCalls} onResize={onResize} />
         )}
@@ -235,7 +267,16 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
         {message.pendingApproval && onDecideApproval && (
           <ApprovalBanner
             approval={message.pendingApproval}
+            queuedCount={message.approvalQueue?.length ?? 0}
             onDecide={onDecideApproval}
+          />
+        )}
+
+        {message.pendingClarify && onRespondClarify && (
+          <ClarifyBanner
+            clarify={message.pendingClarify}
+            queuedCount={message.clarifyQueue?.length ?? 0}
+            onRespond={onRespondClarify}
           />
         )}
 

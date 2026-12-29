@@ -11,16 +11,19 @@ mod sse;
 mod tests;
 mod types;
 
-pub use control::{respond_run_approval, steer_run, stop_run};
+pub use control::{
+    respond_run_approval, respond_run_approval_with_ack, respond_run_clarify, steer_run, stop_run,
+};
 pub use health::{check_node_health, probe_capabilities};
 pub(crate) use health::{
     concise_error, describe_http_failure, describe_request_failure, probe_node, NodeFailure,
 };
 pub(crate) use responses::{build_extra_instructions, encode_path, expand_tilde};
-pub(crate) use types::conversation_history_of;
+pub(crate) use sse::parse_approval_jobs;
+pub(crate) use types::{conversation_history_of, is_private_mutation_tool};
 pub use types::{
-    ApiFailure, ConnectionStatus, ConversationTurn, ImageAttachmentInput, NodeCapabilities,
-    SendMessagePayload, StreamEvent,
+    ApiFailure, ApprovalAck, ApprovalJob, CancelAck, ConnectionStatus, ConversationTurn,
+    ImageAttachmentInput, NodeCapabilities, SendMessagePayload, StreamEvent,
 };
 
 use crate::config::ProfileConfig;

@@ -2,12 +2,17 @@ import type { Translator } from "../lib/i18n";
 import { useCallback, useRef, useState, type RefObject } from "react";
 import { extractLatestThinkingHeadline, thinkingWindow } from "../lib/agenticDigest";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { ChatMessage, ChatThread, ModelOption, PendingApproval, StreamEvent } from "../types";
+import type {
+  ApprovalAck, CancelAck, ChatMessage, ChatThread, ModelOption, PendingApproval, PendingClarify, StreamEvent,
+} from "../types";
 import { makeAnchor, markUndelivered, updateAddition } from "../lib/additions";
 import { apiFailure, failureNotices, type ApiFailureKind } from "../lib/apiErrors";
 import type { ComposerDraft } from "../lib/drafts";
 import { mergeChild, type ChildScope } from "../lib/subagents";
-import { settleTurn, withRequestedApproval, type ApprovalChoice, type HistoryTurn } from "../lib/threads";
+import {
+  closePendingPrompts, settleApprovalInMessage, settleClarifyInMessage, settleTurn,
+  withRequestedApproval, withRequestedClarify, type ApprovalChoice, type HistoryTurn,
+} from "../lib/threads";
 import { botForSpace, draftSlotKeyOf, spaceForBot, type WorkspaceNavState } from "../lib/workspaceNav";
 import { errorText } from "./shared";
 import type { NotifyBackground } from "./useBackgroundNotices";
@@ -50,6 +55,11 @@ export interface TurnOutcome {
   error: string | null;
 }
 
+export interface SubmittingState {
+  slotKey: string;
+  phase: "preparing" | "sending";
+}
+
 /**
  * 正在生成的这一轮的状态。存储、会话目录和圆桌都要读它，
  * 所以在它们之前建好，再交给 useStreamController 驱动
@@ -59,6 +69,8 @@ export function useStreamState() {
   // 正在生成的这一轮属于哪位分身，侧栏花名册里它的色点会呼吸
   const [streamingBotId, setStreamingBotId] = useState<string | null>(null);
   const [admitted, setAdmitted] = useState(false);
+  const [canSteer, setCanSteer] = useState(false);
+  const [submittingState, setSubmittingState] = useState<SubmittingState | null>(null);
   // 流进行期间只保存关键状态，流结束立即写一次，其余时候空闲 400ms 防抖写
   const streamingRef = useRef(false);
   const streamJustEndedRef = useRef(false);
@@ -74,13 +86,15 @@ export function useStreamState() {
     cancelled: boolean;
     transcript: ChatMessage[];
   } | null>(null);
-  // 发送前的准备（给永久 Bot Chat 绑会话）期间不算空闲，连按回车不会发出两条
+  // 发送前的准备（给永久 Bot Chat 绑会话或展开工作区引用）期间不算空闲，连按回车不会发出两条
   const sendPendingRef = useRef<symbol | null>(null);
+  const cancelPreparationRef = useRef<(() => void) | null>(null);
   const restoring = useRef(false);
   return {
-    activeRequestId, setActiveRequestId, streamingBotId, setStreamingBotId, admitted, setAdmitted,
+    activeRequestId, setActiveRequestId, streamingBotId, setStreamingBotId,
+    admitted, setAdmitted, canSteer, setCanSteer, submittingState, setSubmittingState,
     streamingRef, streamJustEndedRef, activeRequestIdRef, streamingThreadIdRef, pendingApprovalRef,
-    roundtableRef, sendPendingRef, restoring,
+    roundtableRef, sendPendingRef, cancelPreparationRef, restoring,
   };
 }
 
@@ -99,13 +113,14 @@ interface Args {
   notify: NotifyBackground;
 }
 
-/** 单轮流式回答：发起、逐帧合并增量、停止、插话、审批，以及结果未知时的解锁 */
+/** 单轮流式回答：发起、逐帧合并增量、停止、插话、审批与澄清，以及结果未知时的解锁 */
 export function useStreamController({
   t, stream, storage, session, navRef, draftKey, updateDraft, showToast, onSkillsChanged, notify,
 }: Args) {
   const {
-    setActiveRequestId, setStreamingBotId, setAdmitted, streamingRef, streamJustEndedRef,
-    activeRequestIdRef, streamingThreadIdRef, roundtableRef,
+    setActiveRequestId, setStreamingBotId, setAdmitted, setCanSteer, setSubmittingState,
+    streamingRef, streamJustEndedRef, activeRequestIdRef, streamingThreadIdRef,
+    roundtableRef, cancelPreparationRef,
   } = stream;
   const { setThreads, threadsRef } = storage;
   const { activeProfileId, activeBotId, connection, native, setPreview, recordDenial, readThread } = session;
@@ -114,8 +129,8 @@ export function useStreamController({
   const streamBody = useRef<{ id: string; snapshot: () => string; flush: () => void } | undefined>(undefined);
   const pendingTextRef = useRef("");
   const pendingReasoningRef = useRef("");
+  const pendingLiveReasoningRef = useRef(false);
   const rafIdRef = useRef<number | null>(null);
-  const streamSupportsSteer = useRef(false);
   const childScope = useRef<ChildScope | undefined>(undefined);
 
   // 这一轮生成结束：放开输入框，之后写盘不再推迟
@@ -131,51 +146,69 @@ export function useStreamController({
     streamingThreadIdRef.current = null;
     setActiveRequestId(null);
     setStreamingBotId(null);
+    setCanSteer(false);
+    setSubmittingState(null);
     streamingRef.current = false;
     streamJustEndedRef.current = true;
   }, []);
 
-  // 按下 Esc：停掉正在生成的那一轮。圆桌进行中的话，整场一起叫停
+  // 按下 Esc 或点击停止按钮：前置准备期直接中断准备并保稿；流式期停掉正在生成的那一轮
   const handleCancelStream = useCallback(async () => {
     const requestId = activeRequestIdRef.current;
-    if (!requestId) return;
+    if (!requestId) {
+      if (cancelPreparationRef.current) {
+        const cancelPrep = cancelPreparationRef.current;
+        cancelPreparationRef.current = null;
+        cancelPrep();
+      }
+      return;
+    }
     // 先记下这次取消，残余事件从此失效
     const cancelledThreadId = streamingThreadIdRef.current;
     streamBody.current?.flush();
     releaseStream();
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
+    pendingLiveReasoningRef.current = false;
     // 调度器在请下一位发言之前会看到它，不再往下进行
     if (roundtableRef.current) roundtableRef.current.cancelled = true;
+    const now = Date.now();
     // 在等待停止回执之前结算当前轮，迟到回执不能取消下一轮。
     setThreads((prev) =>
       prev.map((thread) => thread.id !== cancelledThreadId ? thread : ({
         ...thread,
-        messages: thread.messages.map((message) =>
-          message.status === "streaming"
-            ? {
-                ...message,
-                status: "cancelled" as const,
-                thinkingDurationMs: message.thinkingDurationMs ?? (message.thinkingStartedAtMs
-                  ? Math.max(0, Date.now() - message.thinkingStartedAtMs) : undefined),
-                activities: undefined,
-                toolCalls: (message.toolCalls || []).map((call) =>
-                  call.status === "running"
-                    ? { ...call, status: "done" as const }
-                    : call
-                ),
-                pendingApproval:
-                  message.pendingApproval &&
-                  !message.pendingApproval.resolvedChoice
-                    ? { ...message.pendingApproval, resolvedChoice: "cancelled" }
-                    : message.pendingApproval,
-              }
-            : message
-        ),
+        messages: thread.messages.map((message) => {
+          if (message.status !== "streaming") return message;
+          const closed = closePendingPrompts(message, "cancelled");
+          const totalThinking =
+            closed.isThinking && closed.thinkingSegmentStartMs != null
+              ? (closed.thinkingDurationMs ?? 0) + Math.max(0, now - closed.thinkingSegmentStartMs)
+              : (closed.thinkingDurationMs ?? (closed.thinkingStartedAtMs != null
+                ? Math.max(0, now - closed.thinkingStartedAtMs)
+                : undefined));
+          return {
+            ...closed,
+            status: "cancelled" as const,
+            isThinking: false,
+            thinkingSegmentStartMs: undefined,
+            thinkingStatus: undefined,
+            generatingTool: undefined,
+            thinkingDurationMs: totalThinking,
+            activities: undefined,
+            toolCalls: (closed.toolCalls || []).map((call) =>
+              call.status === "running"
+                ? { ...call, status: "done" as const, unconfirmed: true }
+                : call
+            ),
+          };
+        }),
       }))
     );
     try {
-      await invoke("cancel_stream", { requestId });
+      const ack = await invoke<CancelAck | undefined>("cancel_stream", { requestId });
+      if (ack?.localOnly) {
+        showToast(t("stream.stoppedLocalOnly"));
+      }
     } catch (err) {
       showToast(t("stream.stopFailed", { error: errorText(err) }));
     }
@@ -222,36 +255,97 @@ export function useStreamController({
   };
 
   const handleDecideApproval = useCallback(
-    async (approval: PendingApproval, choice: ApprovalChoice) => {
+    async (approval: PendingApproval, choice: ApprovalChoice, include?: number[]) => {
       if (approval.choices && !approval.choices.includes(choice)) return;
       const originId = streamingThreadIdRef.current;
       if (!originId || approval.requestId !== activeRequestIdRef.current) return;
-      const markResolved = (resolvedChoice: string | undefined, sending = false) =>
+      const markResolved = (
+        resolvedChoice: string | undefined,
+        sending = false,
+        recordGrant = true
+      ) =>
         setThreads((prev) =>
-          prev.map(thread => {
+          prev.map((thread) => {
             if (thread.id !== originId || thread.profileId !== activeProfileId) return thread;
-            const mark = (record: PendingApproval) => record.requestId === approval.requestId &&
-              record.runId === approval.runId && record.approvalId === approval.approvalId
-              ? { ...record, resolvedChoice, sending, grantThreadId: thread.id, grantSessionId: thread.remoteSessionId } : record;
-            return { ...thread, messages: thread.messages.map(message => ({
-              ...message, pendingApproval: message.pendingApproval && mark(message.pendingApproval),
-              approvalHistory: message.approvalHistory?.map(mark),
-            })) };
+            return {
+              ...thread,
+              messages: thread.messages.map((message) =>
+                settleApprovalInMessage(message, approval.approvalId, (record) =>
+                  record.requestId === approval.requestId && record.runId === approval.runId
+                    ? {
+                        ...record,
+                        resolvedChoice,
+                        sending,
+                        ...(recordGrant
+                          ? { grantThreadId: thread.id, grantSessionId: thread.remoteSessionId }
+                          : { grantThreadId: undefined, grantSessionId: undefined }),
+                      }
+                    : record
+                )
+              ),
+            };
           })
         );
-      // 先把卡片收起来，同一次审批不会被点第二下；服务端拒收时再放出来
-      markResolved(choice, true);
+      // 先标记发送中防止重复点击；确认回执后再归档并弹出队列中的下一张卡片
+      markResolved(choice, true, true);
       try {
-        await invoke("respond_approval", {
+        const ack = await invoke<ApprovalAck | undefined>("respond_approval", {
           runId: approval.runId,
           approvalId: approval.approvalId,
           choice,
           requestId: approval.requestId,
+          ...(include?.length ? { include } : {}),
         });
-        markResolved(choice);
+        if (ack?.alreadyResolved) {
+          markResolved("ended", false, false);
+          showToast(t("approval.alreadyResolved"));
+        } else {
+          markResolved(choice, false, true);
+        }
       } catch (err) {
-        markResolved(undefined);
+        markResolved(undefined, false, false);
         showToast(t("stream.approvalFailed", { error: errorText(err) }));
+      }
+    },
+    [showToast, activeProfileId, t]
+  );
+
+  const handleRespondClarify = useCallback(
+    async (clarify: PendingClarify, answer: string) => {
+      const originId = streamingThreadIdRef.current;
+      if (!originId || clarify.requestId !== activeRequestIdRef.current) return;
+      const patchClarify = (resolved: boolean, sending: boolean) =>
+        setThreads((prev) =>
+          prev.map((thread) =>
+            thread.id !== originId || thread.profileId !== activeProfileId
+              ? thread
+              : {
+                  ...thread,
+                  messages: thread.messages.map((message) =>
+                    settleClarifyInMessage(message, clarify.promptId, (record) =>
+                      record.requestId === clarify.requestId && record.runId === clarify.runId
+                        ? { ...record, resolved, sending }
+                        : record
+                    )
+                  ),
+                }
+          )
+        );
+      patchClarify(false, true);
+      try {
+        const ack = await invoke<ApprovalAck | undefined>("respond_clarify", {
+          requestId: clarify.requestId,
+          runId: clarify.runId,
+          promptId: clarify.promptId,
+          answer,
+        });
+        patchClarify(true, false);
+        if (ack?.alreadyResolved) {
+          showToast(t("approval.alreadyResolved"));
+        }
+      } catch (err) {
+        patchClarify(false, false);
+        showToast(t("clarify.failed", { error: errorText(err) }));
       }
     },
     [showToast, activeProfileId, t]
@@ -275,13 +369,14 @@ export function useStreamController({
     streamingThreadIdRef.current = threadId;
     setActiveRequestId(requestId);
     setStreamingBotId(request.botId);
-    streamSupportsSteer.current = Boolean(connection?.capabilities?.supportsSteer);
+    setCanSteer(false);
     streamingRef.current = true;
     setAdmitted(false);
     let mayChangeSkills = /^\s*\/learn\s/.test(request.prompt);
     let accepted = false;
     pendingTextRef.current = "";
     pendingReasoningRef.current = "";
+    pendingLiveReasoningRef.current = false;
 
     const patchMessage = (
       prev: ChatThread[],
@@ -298,14 +393,24 @@ export function useStreamController({
             }
       );
 
-    const reasoningWindow = thinkingWindow();
-    let thinkingStartedAtMs: number | undefined;
-    let thinkingDurationMs: number | undefined;
-    const freezeThinking = () => {
-      if (thinkingStartedAtMs === undefined || thinkingDurationMs !== undefined) return;
-      const elapsed = Math.max(0, Date.now() - thinkingStartedAtMs);
-      thinkingDurationMs = elapsed;
-      setThreads(prev => patchMessage(prev, m => ({ ...m, thinkingDurationMs: elapsed })));
+    let reasoningWindow = thinkingWindow();
+    let firstThinkingStartedAtMs: number | undefined;
+    let segmentStartMs: number | undefined;
+    let accumulatedThinkingMs = 0;
+    let hadLiveThinking = false;
+
+    const settleThinkingSegment = () => {
+      if (segmentStartMs === undefined) return;
+      accumulatedThinkingMs += Math.max(0, Date.now() - segmentStartMs);
+      segmentStartMs = undefined;
+      setThreads((prev) =>
+        patchMessage(prev, (m) => ({
+          ...m,
+          isThinking: false,
+          thinkingSegmentStartMs: undefined,
+          thinkingDurationMs: accumulatedThinkingMs,
+        }))
+      );
     };
 
     const flushPendingDeltas = () => {
@@ -313,16 +418,28 @@ export function useStreamController({
       rafIdRef.current = null;
       const textChunk = pendingTextRef.current;
       const reasoningChunk = pendingReasoningRef.current;
+      const liveReasoning = pendingLiveReasoningRef.current;
       if (!textChunk && !reasoningChunk) return;
-      const thinkingHeadline = reasoningChunk ? extractLatestThinkingHeadline(reasoningWindow(reasoningChunk)) : null;
+      const extractedHeadline =
+        reasoningChunk && liveReasoning
+          ? extractLatestThinkingHeadline(reasoningWindow(reasoningChunk))
+          : null;
       pendingTextRef.current = "";
       pendingReasoningRef.current = "";
+      pendingLiveReasoningRef.current = false;
       setThreads((prev) =>
         patchMessage(prev, (message) => ({
           ...message,
           queued: false,
           content: message.content + textChunk,
-          thinkingStartedAtMs, thinkingHeadline,
+          ...(firstThinkingStartedAtMs !== undefined && {
+            thinkingStartedAtMs: firstThinkingStartedAtMs,
+          }),
+          isThinking: segmentStartMs !== undefined,
+          thinkingSegmentStartMs: segmentStartMs,
+          ...(hadLiveThinking && { thinkingDurationMs: accumulatedThinkingMs }),
+          thinkingHeadline: textChunk ? null : (extractedHeadline ?? message.thinkingHeadline),
+          ...(textChunk && { thinkingStatus: null, generatingTool: null }),
           reasoning: (message.reasoning || "") + reasoningChunk,
         }))
       );
@@ -350,36 +467,41 @@ export function useStreamController({
     const finish = () => {
       if (settled) return false;
       settled = true;
-      freezeThinking();
+      settleThinkingSegment();
       flushPendingDeltas();
+      setSubmittingState(null);
       if (!options.speaker) releaseStream();
       return true;
     };
 
+    const hasBoundSession = Boolean(request.sessionId || request.previousResponseId);
     const markFailed = (error: unknown) => {
-      const kind = recordDenial(activeProfileId, request.botId ?? "default", error, !accepted);
+      const kind = recordDenial(activeProfileId, request.botId ?? "default", error, !accepted, hasBoundSession);
       // permission_denied 也可来自策略检查。只有续接已有会话时才提供迁移。
-      const readonly = !options.speaker && Boolean(request.sessionId || request.previousResponseId)
-        && ((kind === "readonly_session_409" && (!accepted || !apiFailure(error).code))
+      const readonly = !options.speaker && hasBoundSession
+        && ((kind === "readonly_session_409" && (!accepted || !apiFailure(error).code || apiFailure(error).status === 403))
           || apiFailure(error).code === "session_read_only");
       const errorMessage = failureNotices(t)[kind] ??
         (readonly && !native ? t("stream.denied") : errorText(error));
       failure = errorMessage;
       setThreads((prev) =>
         patchMessage(prev.map(t => t.id === threadId && readonly
-          ? { ...t, readOnly: true } : t), (message) => ({
-          ...message,
-          status: "error",
-          activities: undefined,
-          errorMessage,
-          toolCalls: (message.toolCalls || []).map((call) =>
-            call.status === "running" ? { ...call, status: "done" as const } : call
-          ),
-          pendingApproval:
-            message.pendingApproval && !message.pendingApproval.resolvedChoice
-              ? { ...message.pendingApproval, resolvedChoice: "cancelled" }
-              : message.pendingApproval,
-        }))
+          ? { ...t, readOnly: true } : t), (message) => {
+          const closed = closePendingPrompts(message, "cancelled");
+          return {
+            ...closed,
+            status: "error",
+            isThinking: false,
+            thinkingSegmentStartMs: undefined,
+            thinkingStatus: undefined,
+            generatingTool: undefined,
+            activities: undefined,
+            errorMessage,
+            toolCalls: (closed.toolCalls || []).map((call) =>
+              call.status === "running" ? { ...call, status: "done" as const, unconfirmed: true } : call
+            ),
+          };
+        })
       );
       options.onFailure?.(errorMessage, kind);
       notifyEnd("failed");
@@ -399,6 +521,7 @@ export function useStreamController({
       if (!accepted && ev.type !== "error") {
         accepted = true;
         setAdmitted(true);
+        setSubmittingState(null);
         options.onAccepted?.();
       }
       switch (ev.type) {
@@ -408,6 +531,27 @@ export function useStreamController({
               ...(m.activities ?? []).filter(a => a.name !== ev.name),
               ...(ev.running || ev.failed ? [ev] : []),
             ],
+          })));
+          break;
+        case "thinking_status":
+          setThreads(prev => patchMessage(prev, m => ({
+            ...m, thinkingStatus: ev.text ? ev.text : null,
+          })));
+          break;
+        case "tool_generating":
+          settleThinkingSegment();
+          flushPendingDeltas();
+          setThreads(prev => patchMessage(prev, m => ({
+            ...m, queued: false, generatingTool: ev.name || null, thinkingHeadline: null, thinkingStatus: null,
+          })));
+          break;
+        case "text_replace":
+          settleThinkingSegment();
+          pendingTextRef.current = "";
+          flushPendingDeltas();
+          text = ev.content;
+          setThreads(prev => patchMessage(prev, m => ({
+            ...m, queued: false, content: ev.content, thinkingStatus: null, generatingTool: null,
           })));
           break;
         case "queue_state":
@@ -440,6 +584,11 @@ export function useStreamController({
               sessionId: ev.sessionId, runId: ev.runId,
             };
           }
+          // 必须拿到本轮真实 runId 控制句柄且节点支持插话时才开放插话入口（走 Responses 无 runId 时不开放）
+          const turnCanSteer =
+            Boolean(ev.runId) &&
+            (ev.supportsSteer ?? Boolean(connection?.capabilities?.supportsSteer));
+          setCanSteer(turnCanSteer);
           // 响应 id 和会话 id 只记在消息与对话上。thread.lastResponseId 要等 completed 才提交：
           // 中途按 Esc 或断网时服务端没有落库，拿半截的 response id 续聊会报 400/404。
           setThreads((prev) =>
@@ -467,20 +616,28 @@ export function useStreamController({
           break;
         }
         case "text_delta": {
-          freezeThinking();
+          settleThinkingSegment();
           text += ev.delta;
           pendingTextRef.current += ev.delta;
           scheduleFlush();
           break;
         }
         case "reasoning_delta": {
-          thinkingStartedAtMs ??= Date.now();
+          if (!ev.summaryOnly) {
+            hadLiveThinking = true;
+            firstThinkingStartedAtMs ??= Date.now();
+            if (segmentStartMs === undefined) {
+              segmentStartMs = Date.now();
+              reasoningWindow = thinkingWindow();
+            }
+            pendingLiveReasoningRef.current = true;
+          }
           pendingReasoningRef.current += ev.delta;
           scheduleFlush();
           break;
         }
         case "tool_call_started": {
-          freezeThinking();
+          settleThinkingSegment();
           if (ev.name === "skill_manage") mayChangeSkills = true;
           flushPendingDeltas();
           setThreads((prev) =>
@@ -501,7 +658,13 @@ export function useStreamController({
                   status: "running",
                 });
               }
-              return { ...message, thinkingHeadline: null, toolCalls: list };
+              return {
+                ...message,
+                thinkingHeadline: null,
+                thinkingStatus: null,
+                generatingTool: null,
+                toolCalls: list,
+              };
             })
           );
           break;
@@ -525,7 +688,12 @@ export function useStreamController({
               ...message,
               toolCalls: (message.toolCalls || []).map((call) =>
                 call.callId === ev.callId
-                  ? { ...call, output: ev.output, status: "done" as const }
+                  ? {
+                      ...call,
+                      output: ev.output,
+                      ...(ev.isError ? { isError: true } : {}),
+                      status: "done" as const,
+                    }
                   : call
               ),
             }))
@@ -533,6 +701,7 @@ export function useStreamController({
           break;
         }
         case "approval_requested": {
+          settleThinkingSegment();
           flushPendingDeltas();
           notify({
             kind: "approval", botId: request.botId ?? "default", toolName: ev.toolName,
@@ -540,37 +709,70 @@ export function useStreamController({
           }, noticeTarget);
           setThreads((prev) =>
             patchMessage(prev, (message) =>
-              withRequestedApproval(message, {
-                requestId,
-                runId: ev.runId,
-                approvalId: ev.approvalId,
-                choices: ev.choices,
-                toolName: ev.toolName,
-                commandPreview: ev.commandPreview,
-                detail: ev.detail,
-              })
+              withRequestedApproval(
+                { ...message, generatingTool: null, thinkingStatus: null },
+                {
+                  requestId,
+                  runId: ev.runId,
+                  approvalId: ev.approvalId,
+                  choices: ev.choices,
+                  jobs: ev.jobs,
+                  jobsUnsupported: ev.jobsUnsupported,
+                  toolName: ev.toolName,
+                  commandPreview: ev.commandPreview,
+                  detail: ev.detail,
+                }
+              )
             )
           );
           break;
         }
         case "approval_resolved": {
-          // 回执可能来晚：刚归档的那一条也按它补上结论
-          const settle = (approval: PendingApproval): PendingApproval =>
-            approval.approvalId === ev.approvalId
-              ? {
-                  ...approval,
-                  // 用户自己点的那一下更准确，服务端的回执只在还没记录时才用
-                  resolvedChoice: approval.resolvedChoice || ev.choice,
-                }
-              : approval;
           setThreads((prev) =>
-            patchMessage(prev, (message) => ({
-              ...message,
-              pendingApproval: message.pendingApproval
-                ? settle(message.pendingApproval)
-                : undefined,
-              approvalHistory: message.approvalHistory?.map(settle),
-            }))
+            patchMessage(prev, (message) =>
+              settleApprovalInMessage(message, ev.approvalId, (approval) => ({
+                ...approval,
+                // 用户自己点的那一下更准确，服务端的回执只在还没记录时才用
+                resolvedChoice: approval.resolvedChoice || ev.choice,
+                sending: false,
+              }))
+            )
+          );
+          break;
+        }
+        case "clarify_requested": {
+          settleThinkingSegment();
+          flushPendingDeltas();
+          notify({
+            kind: "approval", botId: request.botId ?? "default", toolName: "clarify",
+            key: JSON.stringify([requestId, ev.runId, ev.promptId]),
+          }, noticeTarget);
+          setThreads((prev) =>
+            patchMessage(prev, (message) =>
+              withRequestedClarify(
+                { ...message, generatingTool: null, thinkingStatus: null },
+                {
+                  requestId,
+                  runId: ev.runId,
+                  promptId: ev.promptId,
+                  question: ev.question,
+                  choices: ev.choices,
+                  multiSelect: ev.multiSelect,
+                }
+              )
+            )
+          );
+          break;
+        }
+        case "clarify_resolved": {
+          setThreads((prev) =>
+            patchMessage(prev, (message) =>
+              settleClarifyInMessage(message, ev.promptId, (clarify) => ({
+                ...clarify,
+                resolved: true,
+                sending: false,
+              }))
+            )
           );
           break;
         }
@@ -591,6 +793,11 @@ export function useStreamController({
         }
         case "completed": {
           if (!finish()) return;
+          const unsavedWarning =
+            ev.warning || (ev.unsaved ? t("message.unsaved") : undefined);
+          if (unsavedWarning && navRef.current.activeThreadId === threadId) {
+            showToast(unsavedWarning);
+          }
           if (!ev.cancelled) notifyEnd(ev.incomplete ? "failed" : "finished");
           if (mayChangeSkills && navRef.current.activeProfileId === activeProfileId &&
               (botForSpace(navRef.current.activeSpaceId) ?? "default") === (request.botId ?? "default")) onSkillsChanged();
@@ -604,6 +811,7 @@ export function useStreamController({
                 sessionId: options.speaker ? null : ev.sessionId,
                 incomplete: ev.incomplete,
                 cancelled: Boolean(ev.cancelled),
+                unsavedWarning,
               });
               // 成员的发言各接各的响应链，这段对话本身不接在任何一位后面
               return options.speaker
@@ -671,8 +879,8 @@ export function useStreamController({
   return {
     activeRequestId: stream.activeRequestId, activeRequestIdRef, streamingBotId: stream.streamingBotId,
     streamingThreadIdRef, admitted: stream.admitted, pendingApprovalRef: stream.pendingApprovalRef,
-    childScope, canSteer: streamSupportsSteer.current,
-    releaseStream, streamTurn, handleSteer, handleCancelStream, handleDecideApproval, handleResolveUnknown,
+    childScope, canSteer: stream.canSteer,
+    releaseStream, streamTurn, handleSteer, handleCancelStream, handleDecideApproval, handleRespondClarify, handleResolveUnknown,
   };
 }
 

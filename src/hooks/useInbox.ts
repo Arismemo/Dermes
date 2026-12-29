@@ -34,7 +34,11 @@ export function useInbox(session: SessionDirectories, stream: StreamState, visib
 
   // Remember only the indicator for a mounted remote preview. Never cache an approval payload or infer write access.
   const [blocked, setBlocked] = useState(() => new Set<string>());
-  const recovered = !!(currentThread?.pausedUnknown || currentThread?.recoveredApprovals?.length);
+  const recovered = !!(
+    currentThread?.pausedUnknown ||
+    currentThread?.recoveredApprovals?.length ||
+    currentThread?.recoveredClarifies?.length
+  );
   const mounted = currentThread?.remoteSessionId && !reading && !readError && !denied
     ? key(activeProfileId, spaceOfThread(currentThread), currentThread.remoteSessionId) : null;
   useLayoutEffect(() => {

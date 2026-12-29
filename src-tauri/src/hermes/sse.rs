@@ -4,7 +4,10 @@
 use super::control::remember_approval_generation;
 use super::health::{concise_error, error_message_of};
 use super::runs::settle_interrupted_run;
-use super::types::{collect_text, first_str, non_empty, ApiFailure, StreamEvent};
+use super::types::{
+    collect_text, first_str, is_private_mutation_tool, non_empty, ApiFailure, ApprovalJob,
+    StreamEvent,
+};
 use crate::config::ProfileConfig;
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures_util::StreamExt;
@@ -109,6 +112,9 @@ pub(super) struct ResponseTracker {
     current_tool_call_id: String,
     has_emitted_text_delta: bool,
     pub(super) emitted_text_buf: String,
+    pub(super) commentary_buf: String,
+    pub(super) final_text_buf: String,
+    pub(super) replay_truncated: bool,
     has_emitted_reasoning_delta: bool,
     /// output_item 的 id 到 call_id 的对应关系：参数增量事件只带 item_id，不带 call_id
     call_ids_by_item: HashMap<String, String>,
@@ -125,6 +131,7 @@ pub(super) struct ResponseTracker {
     private_finished: HashSet<String>,
     compacting: bool,
     approvals_seen: HashSet<String>,
+    clarifies_seen: HashSet<String>,
     last_interim_text: String,
     /// 是否收到过终态事件。流在它之前断开时，这一轮不能当作答完
     pub(super) saw_terminal: bool,
@@ -146,6 +153,8 @@ impl ResponseTracker {
             session_id: self.session_id.clone(),
             incomplete,
             cancelled,
+            warning: None,
+            unsaved: false,
         }
     }
 
@@ -191,18 +200,37 @@ impl ResponseTracker {
         };
 
         let events = match event_type {
-            "hermes.status" if self.run_id.is_none() => {
-                let running = match parsed["kind"].as_str() {
-                    Some("lifecycle") if non_empty(&parsed["text"]).is_some_and(|t| t.starts_with("🗜️ Compacting context — ")) => true,
-                    Some("compacted") => false,
-                    _ => return Step::Continue(vec![]),
-                };
-                if self.compacting == running {
-                    return Step::Continue(vec![]);
-                }
-                self.compacting = running;
-                vec![StreamEvent::Activity { name: "compact".into(), running, failed: false }]
+            "replay.truncated" => {
+                self.replay_truncated = true;
+                Vec::new()
             }
+            "hermes.status" if self.run_id.is_none() => {
+                match parsed["kind"].as_str() {
+                    Some("lifecycle") if non_empty(&parsed["text"]).is_some_and(|t| t.starts_with("🗜️ Compacting context — ")) => {
+                        if self.compacting {
+                            return Step::Continue(vec![]);
+                        }
+                        self.compacting = true;
+                        vec![StreamEvent::Activity { name: "compact".into(), running: true, failed: false }]
+                    }
+                    Some("compacted") => {
+                        if !self.compacting {
+                            return Step::Continue(vec![]);
+                        }
+                        self.compacting = false;
+                        vec![StreamEvent::Activity { name: "compact".into(), running: false, failed: false }]
+                    }
+                    Some("provider_wait" | "retry" | "fallback" | "waiting") => match non_empty(&parsed["text"]) {
+                        Some(text) => vec![StreamEvent::ThinkingStatus { text: text.to_string() }],
+                        None => return Step::Continue(vec![]),
+                    },
+                    _ => return Step::Continue(vec![]),
+                }
+            }
+            "tool.generating" => match first_str(&parsed, &["name", "tool", "tool_name"]) {
+                Some(name) => vec![StreamEvent::ToolGenerating { name: name.to_string() }],
+                None => Vec::new(),
+            },
             "run.queued" | "run.started" => vec![StreamEvent::QueueState { queued: event_type == "run.queued" }],
             "response.created" | "response.in_progress" => {
                 let id = response_id_of(&parsed);
@@ -214,6 +242,7 @@ impl ResponseTracker {
                         response_id: id.to_string(),
                         run_id: None,
                         session_id: self.session_id.clone(),
+                        supports_steer: None,
                     }]
                 }
             }
@@ -226,6 +255,7 @@ impl ResponseTracker {
             | "message.delta" => match first_str(&parsed, &["delta", "text"]) {
                 Some(delta) => {
                     self.has_emitted_text_delta = true;
+                    self.final_text_buf.push_str(delta);
                     vec![StreamEvent::TextDelta {
                         delta: delta.to_string(),
                     }]
@@ -240,23 +270,38 @@ impl ResponseTracker {
                     Vec::new()
                 } else {
                     self.last_interim_text = text.to_string();
-                    vec![StreamEvent::TextDelta {
-                        delta: format!("{text}\n\n"),
-                    }]
+                    let chunk = format!("{text}\n\n");
+                    self.commentary_buf.push_str(&chunk);
+                    vec![StreamEvent::TextDelta { delta: chunk }]
                 }
+            }
+
+            // ---------- 等待提示（非思考正文，严禁拼入 reasoning） ----------
+            "thinking.delta" => {
+                let text = parsed["delta"]
+                    .as_str()
+                    .or_else(|| parsed["text"].as_str())
+                    .unwrap_or_default()
+                    .trim();
+                vec![StreamEvent::ThinkingStatus { text: text.to_string() }]
             }
 
             // ---------- 思考 ----------
             "response.reasoning.delta"
             | "response.reasoning_summary_text.delta"
             | "reasoning.delta"
-            | "thinking.delta"
             | "reasoning.available" => match first_str(&parsed, &["delta", "text"]) {
                 Some(delta) => {
-                    self.has_emitted_reasoning_delta = true;
-                    vec![StreamEvent::ReasoningDelta {
-                        delta: delta.to_string(),
-                    }]
+                    let summary_only = event_type == "reasoning.available";
+                    if summary_only && self.has_emitted_reasoning_delta {
+                        Vec::new()
+                    } else {
+                        self.has_emitted_reasoning_delta = true;
+                        vec![StreamEvent::ReasoningDelta {
+                            delta: delta.to_string(),
+                            summary_only,
+                        }]
+                    }
                 }
                 None => Vec::new(),
             },
@@ -295,12 +340,12 @@ impl ResponseTracker {
                         }
                         self.current_tool_call_id = call_id.clone();
                         let name = item["name"].as_str().unwrap_or("");
-                        if matches!(name, "memory" | "skill_manage") {
+                        if is_private_mutation_tool(name, &item["arguments"], None) {
                             return Step::Continue(self.activity(call_id, name, is_done, false));
                         }
                         vec![StreamEvent::ToolCallStarted {
                             call_id,
-                            name: item["name"].as_str().unwrap_or("").to_string(),
+                            name: name.to_string(),
                             arguments: arguments_text(&item["arguments"]),
                         }]
                     }
@@ -311,12 +356,15 @@ impl ResponseTracker {
                             Vec::new()
                         } else {
                             let call_id = self.call_id_for_output(item, &parsed);
+                            let is_error = item["is_error"].as_bool() == Some(true)
+                                || item["status"].as_str() == Some("failed");
                             if let Some(name) = self.private_calls.get(&call_id).cloned() {
-                                return Step::Continue(self.activity(call_id, &name, true, false));
+                                return Step::Continue(self.activity(call_id, &name, true, is_error));
                             }
                             vec![StreamEvent::ToolCallFinished {
                                 call_id,
                                 output: collect_text(&item["output"]),
+                                is_error,
                             }]
                         }
                     }
@@ -328,7 +376,24 @@ impl ResponseTracker {
                         if summary.is_empty() {
                             Vec::new()
                         } else {
-                            vec![StreamEvent::ReasoningDelta { delta: summary }]
+                            self.has_emitted_reasoning_delta = true;
+                            vec![StreamEvent::ReasoningDelta {
+                                delta: summary,
+                                summary_only: true,
+                            }]
+                        }
+                    }
+                    "message" if is_done && item["phase"].as_str() == Some("commentary") => {
+                        let text = collect_text(&item["content"]);
+                        if text.trim().is_empty()
+                            || self.emitted_text_buf.trim_end().ends_with(text.trim_end())
+                        {
+                            Vec::new()
+                        } else {
+                            self.last_interim_text = text.clone();
+                            let chunk = format!("{text}\n\n");
+                            self.commentary_buf.push_str(&chunk);
+                            vec![StreamEvent::TextDelta { delta: chunk }]
                         }
                     }
                     "message" if is_done && !self.has_emitted_text_delta => {
@@ -336,6 +401,8 @@ impl ResponseTracker {
                         if text.is_empty() {
                             Vec::new()
                         } else {
+                            self.has_emitted_text_delta = true;
+                            self.final_text_buf.push_str(&text);
                             vec![StreamEvent::TextDelta { delta: text }]
                         }
                     }
@@ -349,7 +416,7 @@ impl ResponseTracker {
                 self.run_tool_completed(&parsed)
             }
 
-            // ---------- 高危命令审批 ----------
+            // ---------- 高危命令审批与待澄清请求 ----------
             "approval.request" | "run.waiting_for_approval" | "approval.required" => {
                 self.approval_requested(&parsed)
             }
@@ -361,6 +428,15 @@ impl ResponseTracker {
                     choice: first_str(&parsed, &["choice", "decision"])
                         .unwrap_or("resolved")
                         .to_string(),
+                }]
+            }
+            "clarify.request" => self.clarify_requested(&parsed),
+            "clarify.settled" | "clarify.resolved" | "clarify.responded" => {
+                vec![StreamEvent::ClarifyResolved {
+                    prompt_id: first_str(&parsed, &["prompt_id", "clarify_id", "request_id", "id"])
+                        .unwrap_or_default()
+                        .to_string(),
+                    status: first_str(&parsed, &["status"]).unwrap_or("resolved").to_string(),
                 }]
             }
 
@@ -398,11 +474,53 @@ impl ResponseTracker {
         };
         // 包含真正显示的评注及分隔符，严禁模糊匹配后拼接相似正文。
         for event in &events {
-            if let StreamEvent::TextDelta { delta } = event {
-                self.emitted_text_buf.push_str(delta);
+            match event {
+                StreamEvent::TextDelta { delta } => self.emitted_text_buf.push_str(delta),
+                StreamEvent::TextReplace { content } => self.emitted_text_buf = content.clone(),
+                _ => {}
             }
         }
         Step::Continue(events)
+    }
+
+    pub(super) fn reconcile_final_output(&mut self, output: &str, can_extend_partial: bool) -> Vec<StreamEvent> {
+        if output.is_empty() {
+            return Vec::new();
+        }
+        if !self.has_emitted_text_delta {
+            if output.trim() == self.last_interim_text.trim() {
+                return Vec::new();
+            }
+            self.has_emitted_text_delta = true;
+            self.final_text_buf.push_str(output);
+            self.emitted_text_buf.push_str(output);
+            return vec![StreamEvent::TextDelta {
+                delta: output.to_string(),
+            }];
+        }
+        if !can_extend_partial || output == self.final_text_buf || output == self.emitted_text_buf {
+            return Vec::new();
+        }
+        if let Some(tail) = output
+            .strip_prefix(self.final_text_buf.as_str())
+            .or_else(|| output.strip_prefix(self.emitted_text_buf.as_str()))
+        {
+            if !tail.is_empty() {
+                self.final_text_buf.push_str(tail);
+                self.emitted_text_buf.push_str(tail);
+                return vec![StreamEvent::TextDelta {
+                    delta: tail.to_string(),
+                }];
+            }
+            return Vec::new();
+        }
+        if self.replay_truncated {
+            self.final_text_buf = output.to_string();
+            let content = format!("{}{output}", self.commentary_buf);
+            self.emitted_text_buf = content.clone();
+            return vec![StreamEvent::TextReplace { content }];
+        }
+        Vec::new()
     }
 
     fn resolve_call_id(&self, parsed: &Value) -> String {
@@ -429,18 +547,28 @@ impl ResponseTracker {
             .unwrap_or_else(|| self.resolve_call_id(parsed))
     }
 
-    /// 终态事件：先补上没有以增量下发的那部分正文，再报用量，最后通知前端这一轮结束。
+    /// 终态事件：先补上思考摘要与没有完整以增量下发的正文，再报用量，最后通知前端这一轮结束。
     pub(super) fn terminal_events(&mut self, parsed: &Value, incomplete: bool, include_output: bool) -> Vec<StreamEvent> {
         let mut events = Vec::new();
-        // Runs 的终态自带完整回答。正文没有以增量下发时（或只剩步数用尽后的总结）在这里补上，
-        // 已经作为中途评注出现过的同一段文字不再重复。
-        if include_output && !self.has_emitted_text_delta {
+        if !self.has_emitted_reasoning_delta {
+            if let Some(reasoning) = first_str(parsed, &["reasoning", "last_reasoning"])
+                .or_else(|| non_empty(&parsed["run"]["reasoning"]))
+            {
+                self.has_emitted_reasoning_delta = true;
+                events.push(StreamEvent::ReasoningDelta {
+                    delta: reasoning.to_string(),
+                    summary_only: true,
+                });
+            }
+        }
+        if include_output {
             if let Some(output) = non_empty(&parsed["output"]) {
-                if output.trim() != self.last_interim_text.trim() {
-                    events.push(StreamEvent::TextDelta {
-                        delta: output.to_string(),
-                    });
-                }
+                let can_extend = !incomplete
+                    && parsed["completed"] != false
+                    && parsed["partial"] != true
+                    && parsed["interrupted"] != true
+                    && parsed["error"].is_null();
+                events.extend(self.reconcile_final_output(output, can_extend));
             }
         }
         if let Some(usage) = usage_event(parsed) {
@@ -467,13 +595,15 @@ impl ResponseTracker {
         let name = first_str(parsed, &["tool", "tool_name", "name"])
             .unwrap_or("tool")
             .to_string();
-        if matches!(name.as_str(), "memory" | "skill_manage") {
+        let raw_args = parsed.get("arguments").or_else(|| parsed.get("args")).unwrap_or(&Value::Null);
+        let preview = first_str(parsed, &["preview"]);
+        if is_private_mutation_tool(&name, raw_args, preview) {
             return self.activity(call_id, &name, false, false);
         }
         let arguments = match parsed.get("arguments").or_else(|| parsed.get("args")) {
             Some(Value::String(text)) => text.clone(),
             Some(value @ Value::Object(_)) => value.to_string(),
-            _ => first_str(parsed, &["preview"]).unwrap_or_default().to_string(),
+            _ => preview.unwrap_or_default().to_string(),
         };
         self.run_tools_seen.insert(call_id.clone());
         self.run_open_tool_id = Some(call_id.clone());
@@ -488,16 +618,45 @@ impl ResponseTracker {
         let explicit = run_tool_call_id(parsed);
         let named = first_str(parsed, &["tool", "tool_name", "name"]);
         let tracked = explicit.as_ref().and_then(|id| self.private_calls.get(id)).cloned();
+        let is_error = parsed["error"].as_bool() == Some(true) || parsed["is_error"].as_bool() == Some(true);
         if let Some(name @ ("memory" | "skill_manage")) = tracked.as_deref().or(named) {
-            // 旧网关未带 id 时仅匹配同名调用，不能误结束另一个并发工具。
-            let id = explicit.or_else(|| self.private_calls.iter()
-                .find(|(id, tool)| *tool == name && !self.private_finished.contains(*id))
-                .map(|(id, _)| id.clone()));
-            return match id {
-                Some(id) => self.activity(id, name, true, parsed["error"] == true),
-                None if parsed["error"] == true => vec![StreamEvent::Activity { name: name.into(), running: false, failed: true }],
-                None => vec![],
-            };
+            let open_seen = explicit
+                .as_ref()
+                .is_some_and(|id| self.run_tools_seen.contains(id))
+                || (explicit.is_none()
+                    && self
+                        .run_open_tool_id
+                        .as_ref()
+                        .is_some_and(|id| !self.private_calls.contains_key(id)));
+            if !open_seen {
+                // 旧网关未带 id 时仅匹配同名私密调用，不能误结束另一个并发普通工具。
+                let id = explicit.or_else(|| {
+                    self.private_calls
+                        .iter()
+                        .find(|(id, tool)| *tool == name && !self.private_finished.contains(*id))
+                        .map(|(id, _)| id.clone())
+                });
+                if let Some(id) = id {
+                    return self.activity(id, name, true, is_error);
+                }
+                if self.run_open_tool_id.is_none()
+                    && is_private_mutation_tool(
+                        name,
+                        parsed.get("arguments").or_else(|| parsed.get("args")).unwrap_or(&Value::Null),
+                        first_str(parsed, &["preview"]),
+                    )
+                {
+                    return if is_error {
+                        vec![StreamEvent::Activity {
+                            name: name.into(),
+                            running: false,
+                            failed: true,
+                        }]
+                    } else {
+                        vec![]
+                    };
+                }
+            }
         }
         // 没带 id 的结束事件对应当前最近一个还没结束的工具
         let mut call_id = match run_tool_call_id(parsed) {
@@ -527,6 +686,7 @@ impl ResponseTracker {
         events.push(StreamEvent::ToolCallFinished {
             call_id,
             output: run_tool_output(parsed),
+            is_error,
         });
         events
     }
@@ -544,19 +704,105 @@ impl ResponseTracker {
         if let Some(generation) = parsed["execution_generation"].as_i64() {
             remember_approval_generation(&run_id, &approval_id, generation);
         }
+        let jobs = parse_approval_jobs(&parsed["jobs"]);
+        let jobs_unsupported = jobs.is_some();
+        let choices = if jobs_unsupported {
+            Some(vec!["deny".into()])
+        } else {
+            parse_sse_approval_choices(parsed)
+        };
         vec![StreamEvent::ApprovalRequested {
-            choices: None,
+            choices,
+            jobs,
+            jobs_unsupported,
             run_id,
             approval_id,
-            tool_name: first_str(parsed, &["tool_name", "tool"])
+            tool_name: first_str(parsed, &["tool_name", "tool", "approval_kind"])
+                .filter(|n| *n != "approval")
                 .unwrap_or("terminal")
                 .to_string(),
-            command_preview: first_str(parsed, &["command", "description", "prompt"])
+            command_preview: first_str(parsed, &["command", "path", "host", "description", "prompt"])
                 .unwrap_or_default()
                 .to_string(),
             detail: serde_json::to_string_pretty(parsed).unwrap_or_else(|_| parsed.to_string()),
         }]
     }
+
+    fn clarify_requested(&mut self, parsed: &Value) -> Vec<StreamEvent> {
+        let run_id = self.run_id.clone().unwrap_or_default();
+        let Some(prompt_id) = first_str(parsed, &["prompt_id", "clarify_id", "request_id", "id"]) else {
+            return Vec::new();
+        };
+        if !self.clarifies_seen.insert(prompt_id.to_string()) {
+            return Vec::new();
+        }
+        if let Some(generation) = parsed["execution_generation"].as_i64() {
+            remember_approval_generation(&run_id, prompt_id, generation);
+        }
+        let question = first_str(parsed, &["question", "prompt", "description"])
+            .unwrap_or_default()
+            .to_string();
+        let choices = parsed["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        vec![StreamEvent::ClarifyRequested {
+            run_id,
+            prompt_id: prompt_id.to_string(),
+            question,
+            choices,
+            multi_select: parsed["multi_select"].as_bool() == Some(true),
+        }]
+    }
+}
+
+pub(crate) fn parse_approval_jobs(raw: &Value) -> Option<Vec<ApprovalJob>> {
+    let items = raw.as_array().filter(|a| !a.is_empty())?;
+    let mut jobs = Vec::with_capacity(items.len());
+    for item in items {
+        let index = item["index"].as_i64()?;
+        let name = item["name"].as_str().unwrap_or_default().trim().to_string();
+        let summary = item["summary"].as_str().unwrap_or_default().trim().to_string();
+        jobs.push(ApprovalJob { index, name, summary });
+    }
+    (!jobs.is_empty()).then_some(jobs)
+}
+
+fn parse_sse_approval_choices(parsed: &Value) -> Option<Vec<String>> {
+    if let Some(arr) = parsed["choices"].as_array().filter(|a| !a.is_empty()) {
+        let filtered: Vec<String> = ["once", "session", "always", "deny"]
+            .into_iter()
+            .filter(|&v| arr.iter().any(|c| c == v))
+            .map(str::to_string)
+            .collect();
+        if !filtered.is_empty() {
+            return Some(filtered);
+        }
+    }
+    if !parsed["edit"].is_null() {
+        return Some(vec!["once".into(), "deny".into()]);
+    }
+    let has_flags = parsed.get("allow_session").is_some()
+        || parsed.get("allow_permanent").is_some()
+        || parsed.get("smart_denied").is_some();
+    if !has_flags {
+        return None;
+    }
+    let mut choices = vec!["once".to_string()];
+    let smart_denied = parsed["smart_denied"] == true;
+    if parsed["allow_session"] != false && !smart_denied {
+        choices.push("session".into());
+    }
+    if parsed["allow_permanent"] != false && !smart_denied {
+        choices.push("always".into());
+    }
+    choices.push("deny".into());
+    Some(choices)
 }
 
 fn run_tool_call_id(parsed: &Value) -> Option<String> {
@@ -569,7 +815,7 @@ fn run_tool_output(parsed: &Value) -> String {
     }
     match parsed.get("result").or_else(|| parsed.get("output")) {
         Some(value) if !value.is_null() => collect_text(value),
-        _ if parsed["error"].as_bool() == Some(true) => "工具执行出错".to_string(),
+        _ if parsed["error"].as_bool() == Some(true) || parsed["is_error"].as_bool() == Some(true) => "工具执行出错".to_string(),
         _ => String::new(),
     }
 }

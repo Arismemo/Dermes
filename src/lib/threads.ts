@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatThread, ModelOption, PendingApproval } from "../types.ts";
+import type { ChatMessage, ChatThread, ModelOption, PendingApproval, PendingClarify } from "../types.ts";
 
 /** 会话键的前缀：同一对话的各轮在服务端归到同一个会话名下 */
 const SESSION_KEY_PREFIX = "dermes-";
@@ -74,36 +74,37 @@ export function sanitizeStoredThreads(raw: unknown): ChatThread[] {
     for (const rawMessage of item.messages as unknown[]) {
       if (!isRecord(rawMessage)) continue;
       const message = rawMessage as unknown as ChatMessage;
+      const closed = closePendingPrompts(message, "aborted");
       messages.push({
-        ...message,
-        ...(message.pastedSnippets && { pastedSnippets: Array.isArray(message.pastedSnippets)
-          ? message.pastedSnippets.filter(s => s && typeof s.id === "string" && typeof s.content === "string"
+        ...closed,
+        ...(closed.pastedSnippets && { pastedSnippets: Array.isArray(closed.pastedSnippets)
+          ? closed.pastedSnippets.filter(s => s && typeof s.id === "string" && typeof s.content === "string"
             && typeof s.preview === "string" && Number.isSafeInteger(s.lineCount)).slice(0, 8) : undefined }),
         activities: undefined,
-        ...(message.subagents && { subagents: Array.isArray(message.subagents)
-          ? message.subagents.filter(row => row && typeof row.key === "string" && typeof row.title === "string")
+        ...(closed.isThinking !== undefined && { isThinking: false }),
+        ...(closed.thinkingSegmentStartMs !== undefined && { thinkingSegmentStartMs: undefined }),
+        ...(closed.thinkingStatus !== undefined && { thinkingStatus: undefined }),
+        ...(closed.generatingTool !== undefined && { generatingTool: undefined }),
+        ...(closed.subagents && { subagents: Array.isArray(closed.subagents)
+          ? closed.subagents.filter(row => row && typeof row.key === "string" && typeof row.title === "string")
             .map(row => ({ ...row, verified: false, acceptingSteer: false }))
           : undefined }),
-        status: message.status === "streaming" ? "cancelled" : message.status,
-        ...(Array.isArray(message.steeredNotes) && !message.additions && {
-          additions: message.steeredNotes.map((text, i) => ({ id: "legacy-" + i, text, status: "accepted" as const })),
+        status: closed.status === "streaming" ? "cancelled" : closed.status,
+        ...(Array.isArray(closed.steeredNotes) && !closed.additions && {
+          additions: closed.steeredNotes.map((text, i) => ({ id: "legacy-" + i, text, status: "accepted" as const })),
           steeredNotes: undefined,
         }),
-        ...(Array.isArray(message.additions) && { additions: message.additions.map(a =>
+        ...(Array.isArray(closed.additions) && { additions: closed.additions.map(a =>
           a.status === "pending" ? { ...a, status: "failed" as const, error: "上次关闭时未确认送达" } : a) }),
-        toolCalls: Array.isArray(message.toolCalls)
-          ? message.toolCalls.map((call) =>
+        toolCalls: Array.isArray(closed.toolCalls)
+          ? closed.toolCalls.map((call) =>
               call && typeof call === "object"
                 ? call.status === "running"
                   ? { ...call, status: "done" as const, unconfirmed: true }
                   : call
                 : call
             )
-          : message.toolCalls,
-        pendingApproval:
-          message.pendingApproval && !message.pendingApproval.resolvedChoice
-            ? { ...message.pendingApproval, resolvedChoice: "aborted" }
-            : message.pendingApproval,
+          : closed.toolCalls,
       });
     }
     const stored = item as unknown as ChatThread;
@@ -230,8 +231,9 @@ export function bindServerFork(
 }
 
 /**
- * 这一轮里又来了一条需要审批的操作。还挂在消息上的上一条先归档进 approvalHistory，
- * 同一轮先后出现过多张卡片时，每一条的处理结果都留在轨迹里，不会互相覆盖。
+ * 这一轮里又来了一条需要审批的操作。
+ * - 若当前队首审批已有结论，将其归档进 approvalHistory 并把新审批放到队首；
+ * - 若当前队首审批尚未解决（并发到达多张审批），保留队首待答，将新审批推入 FIFO `approvalQueue`！
  */
 export function withRequestedApproval(
   message: ChatMessage,
@@ -239,14 +241,166 @@ export function withRequestedApproval(
 ): ChatMessage {
   const previous = message.pendingApproval;
   if (!previous) return { ...message, pendingApproval: approval };
+  if (previous.approvalId === approval.approvalId) return message;
+  if ((message.approvalQueue ?? []).some((item) => item.approvalId === approval.approvalId)) {
+    return message;
+  }
+  if (!previous.resolvedChoice) {
+    return {
+      ...message,
+      approvalQueue: [...(message.approvalQueue || []), approval],
+    };
+  }
   return {
     ...message,
-    // 还没记下决定的（服务端自己跳过了这条审批、没发回执）按任务已结束收起，不能悄悄丢掉
-    approvalHistory: [
-      ...(message.approvalHistory || []),
-      previous.resolvedChoice ? previous : { ...previous, resolvedChoice: "ended" },
-    ],
+    approvalHistory: [...(message.approvalHistory || []), previous],
     pendingApproval: approval,
+  };
+}
+
+/**
+ * 结算某条特定审批（来自本端决定或服务端 `approval.settled`）：
+ * - 若命中的是当前队首且 `approvalQueue` 非空：已解决的队首进入 `approvalHistory`，队列下一项晋升为 `pendingApproval`；
+ * - 若命中的是队列中的并发项：将其从队列移除并带结论归档进 `approvalHistory`，队首保持待答；
+ * - 若队列为空：直接更新 `pendingApproval` 或 `approvalHistory` 中的对应记录。
+ */
+export function settleApprovalInMessage(
+  message: ChatMessage,
+  approvalId: string,
+  patch: (record: PendingApproval) => PendingApproval
+): ChatMessage {
+  const head = message.pendingApproval;
+  const queue = message.approvalQueue ?? [];
+  if (head && head.approvalId === approvalId) {
+    const updatedHead = patch(head);
+    if (updatedHead.resolvedChoice && !updatedHead.sending && queue.length > 0) {
+      const [nextHead, ...restQueue] = queue;
+      return {
+        ...message,
+        approvalHistory: [...(message.approvalHistory || []), updatedHead],
+        pendingApproval: nextHead,
+        approvalQueue: restQueue.length > 0 ? restQueue : undefined,
+      };
+    }
+    return {
+      ...message,
+      pendingApproval: updatedHead,
+      ...(message.approvalHistory && {
+        approvalHistory: message.approvalHistory.map((item) =>
+          item.approvalId === approvalId ? patch(item) : item
+        ),
+      }),
+    };
+  }
+  const queueIndex = queue.findIndex((item) => item.approvalId === approvalId);
+  if (queueIndex >= 0) {
+    const updatedQueued = patch(queue[queueIndex]);
+    const restQueue = queue.filter((_, i) => i !== queueIndex);
+    if (updatedQueued.resolvedChoice && !updatedQueued.sending) {
+      return {
+        ...message,
+        approvalHistory: [...(message.approvalHistory || []), updatedQueued],
+        approvalQueue: restQueue.length > 0 ? restQueue : undefined,
+      };
+    }
+    return {
+      ...message,
+      approvalQueue: queue.map((item, i) => (i === queueIndex ? updatedQueued : item)),
+    };
+  }
+  if (!message.approvalHistory) return message;
+  return {
+    ...message,
+    approvalHistory: message.approvalHistory.map((item) =>
+      item.approvalId === approvalId ? patch(item) : item
+    ),
+  };
+}
+
+export function withRequestedClarify(
+  message: ChatMessage,
+  clarify: PendingClarify
+): ChatMessage {
+  const previous = message.pendingClarify;
+  if (!previous || previous.resolved) {
+    return { ...message, pendingClarify: clarify };
+  }
+  if (previous.promptId === clarify.promptId) return message;
+  if ((message.clarifyQueue ?? []).some((item) => item.promptId === clarify.promptId)) {
+    return message;
+  }
+  return {
+    ...message,
+    clarifyQueue: [...(message.clarifyQueue || []), clarify],
+  };
+}
+
+export function settleClarifyInMessage(
+  message: ChatMessage,
+  promptId: string,
+  patch: (record: PendingClarify) => PendingClarify
+): ChatMessage {
+  const head = message.pendingClarify;
+  const queue = message.clarifyQueue ?? [];
+  if (head && head.promptId === promptId) {
+    const updatedHead = patch(head);
+    if (updatedHead.resolved && !updatedHead.sending && queue.length > 0) {
+      const [nextHead, ...restQueue] = queue;
+      return {
+        ...message,
+        pendingClarify: nextHead,
+        clarifyQueue: restQueue.length > 0 ? restQueue : undefined,
+      };
+    }
+    return { ...message, pendingClarify: updatedHead };
+  }
+  const idx = queue.findIndex((item) => item.promptId === promptId);
+  if (idx < 0) return message;
+  const updated = patch(queue[idx]);
+  if (updated.resolved && !updated.sending) {
+    const rest = queue.filter((_, i) => i !== idx);
+    return { ...message, clarifyQueue: rest.length > 0 ? rest : undefined };
+  }
+  return {
+    ...message,
+    clarifyQueue: queue.map((item, i) => (i === idx ? updated : item)),
+  };
+}
+
+export function closePendingPrompts(
+  message: ChatMessage,
+  unresolvedChoice: string
+): ChatMessage {
+  const head = message.pendingApproval
+    ? message.pendingApproval.resolvedChoice
+      ? message.pendingApproval
+      : { ...message.pendingApproval, resolvedChoice: unresolvedChoice, sending: false }
+    : undefined;
+  const queued = Array.isArray(message.approvalQueue) ? message.approvalQueue : [];
+  let nextHistory = message.approvalHistory;
+  let nextPending = head;
+  if (queued.length > 0) {
+    const settledQueued = queued.map((item) =>
+      item.resolvedChoice ? item : { ...item, resolvedChoice: unresolvedChoice, sending: false }
+    );
+    nextHistory = [
+      ...(message.approvalHistory || []),
+      ...(head ? [head] : []),
+      ...settledQueued.slice(0, -1),
+    ];
+    nextPending = settledQueued[settledQueued.length - 1];
+  }
+  return {
+    ...message,
+    ...(nextHistory !== undefined && { approvalHistory: nextHistory }),
+    ...(nextPending !== undefined && { pendingApproval: nextPending }),
+    ...(message.approvalQueue !== undefined && { approvalQueue: undefined }),
+    ...(message.pendingClarify !== undefined && {
+      pendingClarify: message.pendingClarify
+        ? { ...message.pendingClarify, resolved: true, sending: false }
+        : undefined,
+    }),
+    ...(message.clarifyQueue !== undefined && { clarifyQueue: undefined }),
   };
 }
 
@@ -269,6 +423,7 @@ export interface SettledTurn {
   sessionId?: string | null;
   incomplete: boolean;
   cancelled: boolean;
+  unsavedWarning?: string;
 }
 
 /**
@@ -281,21 +436,25 @@ export function settleTurn(thread: ChatThread, turn: SettledTurn): ChatThread {
     message: ChatMessage,
     status: ChatMessage["status"],
     unresolvedChoice: string
-  ): ChatMessage => ({
-    ...message,
-    responseId: turn.responseId || message.responseId,
-    runId: turn.runId || message.runId,
-    status,
-    activities: undefined,
-    errorMessage: undefined,
-    toolCalls: (message.toolCalls || []).map((call) =>
-      call.status === "running" ? { ...call, status: "done" as const, unconfirmed: true } : call
-    ),
-    pendingApproval:
-      message.pendingApproval && !message.pendingApproval.resolvedChoice
-        ? { ...message.pendingApproval, resolvedChoice: unresolvedChoice }
-        : message.pendingApproval,
-  });
+  ): ChatMessage => {
+    const closed = closePendingPrompts(message, unresolvedChoice);
+    return {
+      ...closed,
+      responseId: turn.responseId || closed.responseId,
+      runId: turn.runId || closed.runId,
+      status,
+      activities: undefined,
+      ...(closed.isThinking !== undefined && { isThinking: false }),
+      ...(closed.thinkingSegmentStartMs !== undefined && { thinkingSegmentStartMs: undefined }),
+      ...(closed.thinkingStatus !== undefined && { thinkingStatus: undefined }),
+      ...(closed.generatingTool !== undefined && { generatingTool: undefined }),
+      ...(turn.unsavedWarning && { unsavedWarning: turn.unsavedWarning }),
+      errorMessage: undefined,
+      toolCalls: (closed.toolCalls || []).map((call) =>
+        call.status === "running" ? { ...call, status: "done" as const, unconfirmed: true } : call
+      ),
+    };
+  };
   if (turn.cancelled) {
     return {
       ...thread,
@@ -331,4 +490,16 @@ export function pendingApprovalOf(
   return last.pendingApproval.resolvedChoice
     ? undefined
     : last.pendingApproval;
+}
+
+export function pendingClarifyOf(
+  threads: ChatThread[],
+  threadId: string | null
+): ChatMessage["pendingClarify"] {
+  const thread = threads.find((t) => t.id === threadId);
+  const last = thread?.messages[thread.messages.length - 1];
+  if (!last || last.status !== "streaming" || !last.pendingClarify) {
+    return undefined;
+  }
+  return last.pendingClarify.resolved ? undefined : last.pendingClarify;
 }

@@ -329,15 +329,15 @@ async fn streams_full_tool_flow_and_events_larger_than_128kb() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: "resp_42".into(), run_id: None, session_id: None },
-            StreamEvent::ReasoningDelta { delta: "先看看".into() },
+            StreamEvent::Started { response_id: "resp_42".into(), run_id: None, session_id: None, supports_steer: None },
+            StreamEvent::ReasoningDelta { delta: "先看看".into(), summary_only: false },
             StreamEvent::TextDelta { delta: "你好".into() },
             StreamEvent::ToolCallStarted { call_id: "call_a".into(), name: "terminal".into(), arguments: String::new() },
             StreamEvent::ToolCallArgsDelta { call_id: "call_a".into(), delta: "{\"cmd\":".into() },
             StreamEvent::ToolCallArgsDelta { call_id: "call_a".into(), delta: "\"ls\"}".into() },
             StreamEvent::ToolCallStarted { call_id: "call_a".into(), name: "terminal".into(), arguments: "{\"cmd\":\"ls\"}".into() },
-            StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: big_output.clone() },
-            StreamEvent::Completed { response_id: "resp_42".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
+            StreamEvent::ToolCallFinished { call_id: "call_a".into(), output: big_output.clone(), is_error: false },
+            StreamEvent::Completed { response_id: "resp_42".into(), run_id: None, session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
 
@@ -377,9 +377,9 @@ async fn responses_done_marker_commits_but_bare_eof_does_not() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: "resp_7".into(), run_id: None, session_id: None },
+            StreamEvent::Started { response_id: "resp_7".into(), run_id: None, session_id: None, supports_steer: None },
             StreamEvent::TextDelta { delta: "部分回答".into() },
-            StreamEvent::Completed { response_id: "resp_7".into(), run_id: None, session_id: None, incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: "resp_7".into(), run_id: None, session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
     let body = body_json(&requests(&log)[0]);
@@ -429,9 +429,9 @@ async fn responses_request_carries_images_instructions_model_and_session() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()) },
+            StreamEvent::Started { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()), supports_steer: None },
             StreamEvent::Usage { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
-            StreamEvent::Completed { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()), incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: "resp_img".into(), run_id: None, session_id: Some("sess_img".into()), incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
 
@@ -487,7 +487,7 @@ async fn http_and_stream_failures_are_reported_as_error_events() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: "resp_5".into(), run_id: None, session_id: None },
+            StreamEvent::Started { response_id: "resp_5".into(), run_id: None, session_id: None, supports_steer: None },
             StreamEvent::Error { message: "模型调用超时".into(), status: None, code: Some("server_error".into()) },
         ]
     );
@@ -552,11 +552,13 @@ async fn runs_turn_streams_tools_approval_text_and_usage() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), supports_steer: None },
             StreamEvent::ToolCallStarted { call_id: "call_1".into(), name: "terminal".into(), arguments: "ls -la".into() },
-            StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "a.txt".into() },
+            StreamEvent::ToolCallFinished { call_id: "call_1".into(), output: "a.txt".into(), is_error: false },
             StreamEvent::ApprovalRequested {
-                choices: None,
+                choices: Some(vec!["once".into(), "session".into(), "always".into(), "deny".into()]),
+                jobs: None,
+                jobs_unsupported: false,
                 run_id: "run_abc".into(),
                 approval_id: "ap_1".into(),
                 tool_name: "terminal".into(),
@@ -567,12 +569,12 @@ async fn runs_turn_streams_tools_approval_text_and_usage() {
                 }))),
             },
             StreamEvent::ApprovalResolved { approval_id: "ap_1".into(), choice: "once".into() },
-            StreamEvent::ReasoningDelta { delta: "先想一下".into() },
+            StreamEvent::ReasoningDelta { delta: "先想一下".into(), summary_only: true },
             StreamEvent::TextDelta { delta: "我先清理构建产物。\n\n".into() },
             StreamEvent::TextDelta { delta: "清理完".into() },
             StreamEvent::TextDelta { delta: "了。".into() },
             StreamEvent::Usage { input_tokens: 120, output_tokens: 34, total_tokens: 154 },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
 
@@ -628,9 +630,9 @@ async fn runs_turn_sends_images_as_multimodal_content() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), supports_steer: None },
             StreamEvent::TextDelta { delta: "图里是一只猫。".into() },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
     let body = body_json(&requests(&log)[0]);
@@ -658,8 +660,8 @@ async fn runs_without_session_id_in_create_response_reports_it_from_run_status()
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), supports_steer: None },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true, warning: None, unsaved: false },
         ]
     );
 }
@@ -690,7 +692,7 @@ async fn runs_transport_is_chosen_by_capabilities_config_and_chain() {
     // 能力位说不支持 runs：直接走 Responses
     let (_, emitted, run_id) = run_turn(&base_url, NodeCapabilities::default(), payload("你好", None)).await;
     assert_eq!(run_id, None);
-    assert_eq!(emitted[0], StreamEvent::Started { response_id: "resp_r".into(), run_id: None, session_id: None });
+    assert_eq!(emitted[0], StreamEvent::Started { response_id: "resp_r".into(), run_id: None, session_id: None, supports_steer: None });
     assert_eq!(posted(&log), 0);
 
     // 支持 runs：走 Runs
@@ -701,7 +703,7 @@ async fn runs_transport_is_chosen_by_capabilities_config_and_chain() {
     // 支持 runs，但这条会话带着 previous_response_id：留在 Responses 链上
     let (_, emitted, run_id) = run_turn(&base_url, all_runs(), payload("你好", Some("resp_prev"))).await;
     assert_eq!(run_id, None);
-    assert_eq!(emitted[0], StreamEvent::Started { response_id: "resp_r".into(), run_id: None, session_id: None });
+    assert_eq!(emitted[0], StreamEvent::Started { response_id: "resp_r".into(), run_id: None, session_id: None, supports_steer: None });
     assert_eq!(posted(&log), 1);
 }
 
@@ -897,10 +899,10 @@ async fn runs_budget_exhaustion_completes_as_incomplete() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), supports_steer: None },
             StreamEvent::TextDelta { delta: "做了三步。".into() },
             StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: true, cancelled: false },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: true, cancelled: false, warning: None, unsaved: false },
         ]
     );
 }
@@ -946,10 +948,10 @@ async fn runs_stream_ending_before_the_terminal_event_completes_only_if_the_run_
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()) },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), supports_steer: None },
             StreamEvent::TextDelta { delta: "完整回答。".into() },
             StreamEvent::Usage { input_tokens: 12, output_tokens: 5, total_tokens: 17 },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
     // 断流之后回头查了一次任务状态
@@ -973,10 +975,10 @@ async fn runs_stream_ending_before_the_terminal_event_completes_only_if_the_run_
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, supports_steer: None },
             StreamEvent::TextDelta { delta: "前半句".into() },
             StreamEvent::TextDelta { delta: "，后半句。".into() },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
 }
@@ -987,7 +989,8 @@ async fn early_eof_requires_exact_unicode_prefix_and_success_without_replaying_i
         ("completed", "早\n\n中😀。", "早\n\n中😀。"),
         ("completed", "早\n\n中😀", "早\n\n中😀"),
         ("completed", "早\n\n中", "早\n\n中😀"),
-        ("completed", "中😀。", "早\n\n中😀"),
+        ("completed", "中😀。", "早\n\n中😀。"),
+        ("completed", "晚😀。", "早\n\n中😀"),
         ("completed", "早\n\n中😃。", "早\n\n中😀"),
         ("cancelled", "早\n\n中😀。", "早\n\n中😀"),
         ("failed", "早\n\n中😀。", "早\n\n中😀"),
@@ -1073,7 +1076,7 @@ async fn runs_stream_ending_after_the_run_stopped_reports_its_real_outcome() {
     assert_eq!(result, Ok(()));
     assert_eq!(
         emitted.last(),
-        Some(&StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true })
+        Some(&StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_9".into()), incomplete: false, cancelled: true, warning: None, unsaved: false })
     );
 
     // 任务失败了：报服务端记下的原因，不套断流的文案
@@ -1092,9 +1095,9 @@ async fn runs_stream_ending_after_the_run_stopped_reports_its_real_outcome() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, supports_steer: None },
             StreamEvent::Usage { input_tokens: 900, output_tokens: 400, total_tokens: 1300 },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, incomplete: true, cancelled: false, warning: None, unsaved: false },
         ]
     );
 }
@@ -1127,11 +1130,11 @@ async fn runs_turn_reports_a_late_session_id_on_completed() {
     assert_eq!(
         emitted,
         vec![
-            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None },
+            StreamEvent::Started { response_id: String::new(), run_id: Some("run_abc".into()), session_id: None, supports_steer: None },
             StreamEvent::QueueState { queued: true },
             StreamEvent::QueueState { queued: false },
             StreamEvent::TextDelta { delta: "答完了".into() },
-            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_late".into()), incomplete: false, cancelled: false },
+            StreamEvent::Completed { response_id: String::new(), run_id: Some("run_abc".into()), session_id: Some("sess_late".into()), incomplete: false, cancelled: false, warning: None, unsaved: false },
         ]
     );
 }
@@ -1209,6 +1212,6 @@ async fn responses_stream_ending_with_nothing_received_is_an_error() {
     assert_eq!(result, Ok(()));
     assert_eq!(
         emitted.last(),
-        Some(&StreamEvent::Completed { response_id: "resp_only".into(), run_id: None, session_id: None, incomplete: false, cancelled: false })
+        Some(&StreamEvent::Completed { response_id: "resp_only".into(), run_id: None, session_id: None, incomplete: false, cancelled: false, warning: None, unsaved: false })
     );
 }

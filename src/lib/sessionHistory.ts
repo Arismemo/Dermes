@@ -251,6 +251,7 @@ export function applySessionDetail(thread: ChatThread, result: LoadedSessionDeta
     sessionProvider: detail.provider ?? null,
     pausedUnknown: detail.pausedUnknown ?? null,
     recoveredApprovals: detail.approvals ?? [],
+    ...(detail.clarifies?.length ? { recoveredClarifies: detail.clarifies } : thread.recoveredClarifies !== undefined ? { recoveredClarifies: [] } : {}),
     readOnly: native ? Boolean(detail.readOnly || thread.archived)
       : thread.readOnly || knownReadOnly(thread.source, thread.archived),
     lastResponseId: native || messages !== thread.messages ? null : thread.lastResponseId,

@@ -1,5 +1,5 @@
 import type { ChatThread } from "../types.ts";
-import { pendingApprovalOf } from "./threads.ts";
+import { pendingApprovalOf, pendingClarifyOf } from "./threads.ts";
 import { spaceForBot, spaceOfThread } from "./workspaceNav.ts";
 
 export { spaceOfThread };
@@ -18,7 +18,15 @@ interface State {
 export function evaluateThreadAttention({ thread, streamingThreadId, unreadThreadIds }: State & {
   thread: ChatThread; allThreads?: ChatThread[];
 }): AttentionLevel {
-  if (thread.pausedUnknown || thread.recoveredApprovals?.length || pendingApprovalOf([thread], thread.id)) return "blocked";
+  if (
+    thread.pausedUnknown ||
+    thread.recoveredApprovals?.length ||
+    thread.recoveredClarifies?.length ||
+    pendingApprovalOf([thread], thread.id) ||
+    pendingClarifyOf([thread], thread.id)
+  ) {
+    return "blocked";
+  }
   if (thread.id === streamingThreadId || thread.messages[thread.messages.length - 1]?.status === "streaming") return "running";
   return unreadThreadIds.has(thread.id) ? "unread" : "idle";
 }

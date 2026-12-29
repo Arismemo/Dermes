@@ -5,7 +5,7 @@ import { collaboration } from "../lib/subagents";
 import type { SubagentItem } from "../types";
 import type { ChildScope } from "../lib/subagents";
 import React, { useState } from "react";
-import { ChevronRight, Check, Loader2, Terminal, Users, X } from "lucide-react";
+import { AlertCircle, ChevronRight, Check, Loader2, Terminal, Users, X } from "lucide-react";
 import { PendingApproval, TokenUsage, ToolCallItem } from "../types";
 import { approvalRecordsOf } from "../lib/threads";
 
@@ -17,7 +17,11 @@ interface ExecutionTraceProps {
   reasoning?: string;
   thinkingHeadline?: string | null;
   thinkingStartedAtMs?: number;
+  thinkingSegmentStartMs?: number;
   thinkingDurationMs?: number;
+  isThinking?: boolean;
+  generatingTool?: string | null;
+  blockedByUser?: boolean;
   toolCalls?: ToolCallItem[];
   steeredNotes?: string[];
   usage?: TokenUsage;
@@ -119,7 +123,8 @@ function summarizeArgs(rawArgs: string): string {
 }
 
 export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
-  thinkingHeadline, thinkingStartedAtMs, thinkingDurationMs,
+  thinkingHeadline, thinkingStartedAtMs, thinkingSegmentStartMs, thinkingDurationMs,
+  isThinking, generatingTool, blockedByUser,
   defaultExpanded = false, onOpenContext, subagents, childScope, reasoning,
   toolCalls,
   steeredNotes,
@@ -131,14 +136,19 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   const { t } = useI18n();
   const [listOpen, setListOpen] = useState(defaultExpanded);
   const [closing, setClosing] = useState(false);
-  const thinking = isStreaming && thinkingStartedAtMs != null && thinkingDurationMs == null;
+  const activeSegmentStart = thinkingSegmentStartMs ?? (thinkingDurationMs == null ? thinkingStartedAtMs : undefined);
+  const thinking = Boolean(
+    isStreaming &&
+    (isThinking ?? (thinkingStartedAtMs != null && thinkingDurationMs == null)) &&
+    activeSegmentStart != null
+  );
   const [now, setNow] = useState(Date.now);
   React.useEffect(() => {
     if (!thinking) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [thinking, thinkingStartedAtMs]);
+  }, [thinking, activeSegmentStart]);
   React.useEffect(() => {
     if (!closing) return;
     // transitionend is not emitted when the window is hidden or the transition is interrupted.
@@ -152,12 +162,14 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   const tools = toolCalls || [];
   const steers = steeredNotes || [];
   const hasReasoning = Boolean(reasoning);
+  const preparingTool = isStreaming && generatingTool ? generatingTool : null;
   // 审批有了结论、卡片收起之后，结论留在这里：归档过的那几条加上当前这条
   const decisions = approvalRecordsOf(approvalHistory, approval);
   const hasDecisions = decisions.length > 0;
   if (
     !subagents?.length &&
     !hasReasoning &&
+    !preparingTool &&
     tools.length === 0 &&
     steers.length === 0 &&
     !hasDecisions &&
@@ -167,6 +179,8 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
   }
 
   const runningTool = [...tools].reverse().find((t) => t.status === "running");
+  const activeSubagents = Boolean(isStreaming && subagents?.some((s) => s.status === "running"));
+  const blocked = blockedByUser ?? Boolean(approval && !approval.resolvedChoice);
 
   const toggleToolDetail = (callId: string) => {
     setExpandedToolIds((prev) => ({ ...prev, [callId]: !prev[callId] }));
@@ -189,12 +203,14 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
         ? t("trace.toolRunningArg", { name: runningTool.name, arg: argPreview })
         : t("trace.toolRunning", { name: runningTool.name });
     }
+  } else if (preparingTool) {
+    summaryLabel = t("trace.toolPreparing", { name: preparingTool });
   } else if (isStreaming && hasReasoning && tools.length === 0) {
     summaryLabel = t("trace.thinking");
   } else if (tools.length > 0 && hasReasoning) {
     summaryLabel = t("trace.completed", { count: tools.length });
   } else if (tools.length > 0) {
-    summaryLabel = t("trace.actions", { count:tools.length });
+    summaryLabel = t("trace.actions", { count: tools.length });
   } else if (hasReasoning) {
     summaryLabel = t("trace.reasoning");
   } else if (hasDecisions) {
@@ -203,20 +219,33 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
     summaryLabel = t("trace.history");
   }
 
-  if (thinking || thinkingDurationMs != null) {
-    const seconds = Math.max(0, Math.floor((thinkingDurationMs ?? now - thinkingStartedAtMs!) / 1000));
+  const totalThinkingMs = thinking
+    ? (thinkingDurationMs ?? 0) + Math.max(0, now - activeSegmentStart!)
+    : thinkingDurationMs;
+
+  if (thinking || totalThinkingMs != null) {
+    const seconds = Math.max(0, Math.floor((totalThinkingMs ?? 0) / 1000));
     const clock = t(thinking ? "trace.thinkingLive" : "trace.thought", { n: seconds });
-    summaryLabel = clock + (subagents?.length || runningTool ? " · " + summaryLabel
+    summaryLabel = clock + (subagents?.length || runningTool || preparingTool ? " · " + summaryLabel
       : tools.length ? " · " + t("trace.actions", { count: tools.length }) : "");
   }
-  if (!listOpen && isStreaming && !runningTool) {
-    const headline = thinkingHeadline === undefined && thinking ? extractLatestThinkingHeadline(reasoning) : thinkingHeadline;
-    if (headline) summaryLabel += " · " + headline;
+
+  const waitingNextStep =
+    isStreaming && !blocked && !thinking && !runningTool && !preparingTool && !activeSubagents && tools.length > 0;
+  if (waitingNextStep) {
+    summaryLabel += " · " + t("trace.continuing");
   }
-  if (steers.length) summaryLabel += " · " + t(steers.length === 1 ? "trace.steer" : "trace.steers", { count: steers.length });
+
+  const liveHeadline =
+    !listOpen && isStreaming && !runningTool && !preparingTool
+      ? (thinkingHeadline !== undefined ? thinkingHeadline : (thinking ? extractLatestThinkingHeadline(reasoning) : null))
+      : null;
+  const steersSuffix = steers.length
+    ? " · " + t(steers.length === 1 ? "trace.steer" : "trace.steers", { count: steers.length })
+    : "";
 
   const isActivelyWorking =
-    (isStreaming && subagents?.some(s => s.status === "running")) || Boolean(runningTool) || (isStreaming && hasReasoning && tools.length === 0);
+    activeSubagents || Boolean(runningTool) || Boolean(preparingTool) || (isStreaming && !blocked);
 
   return (
     <div className="mb-2 select-none">
@@ -229,8 +258,8 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
         }}
         className="inline-flex items-center gap-1.5 py-0.5 text-xs text-zinc-400 hover:text-zinc-600 dark:text-zinc-500 dark:hover:text-zinc-300 transition-colors max-w-full"
       >
-        {thinking ? <span className="editor-dot"/> : isActivelyWorking && thinkingDurationMs == null ? (
-          <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
+        {thinking ? <span className="editor-dot shrink-0"/> : isActivelyWorking ? (
+          <Loader2 className="w-3 h-3 text-amber-500 motion-safe:animate-spin shrink-0" />
         ) : (
           <ChevronRight
             className={`w-3.5 h-3.5 shrink-0 transition-transform ${
@@ -238,7 +267,11 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
             }`}
           />
         )}
-        <span data-trace-summary className="min-w-0 truncate font-mono text-[11.5px]">{summaryLabel}</span>
+        <span data-trace-summary className="min-w-0 truncate font-mono text-[11.5px]">
+          {summaryLabel}
+          {liveHeadline && <span key={liveHeadline} className="trace-headline-fade">{" · " + liveHeadline}</span>}
+          {steersSuffix}
+        </span>
       </button>
 
       <div className="trace-collapse-grid" data-expanded={listOpen}
@@ -267,16 +300,20 @@ export const ExecutionTrace: React.FC<ExecutionTraceProps> = ({
                   className="w-full flex items-center gap-1.5 py-0.5 text-left text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors"
                 >
                   {tool.status === "running" ? (
-                    <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
+                    <Loader2 className="w-3 h-3 text-amber-500 motion-safe:animate-spin shrink-0" />
+                  ) : tool.isError ? (
+                    <AlertCircle data-tool-status="error" className="w-3 h-3 text-rose-500 shrink-0" />
+                  ) : tool.unconfirmed ? (
+                    <AlertCircle data-tool-status="unconfirmed" className="w-3 h-3 text-zinc-400 dark:text-zinc-500 shrink-0" />
                   ) : (
-                    <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                    <Check data-tool-status="ok" className="w-3 h-3 text-emerald-500 shrink-0" />
                   )}
                   {handoff ? (
                     <Users className="w-3 h-3 text-indigo-500 shrink-0" />
                   ) : (
                     <Terminal className="w-3 h-3 opacity-60 shrink-0" />
                   )}
-                  <span className="font-mono font-medium shrink-0">
+                  <span className={`font-mono font-medium shrink-0 ${tool.isError ? "text-rose-600 dark:text-rose-400" : ""}`}>
                     {tool.name}
                   </span>
                   {brief && (

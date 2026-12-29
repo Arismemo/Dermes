@@ -49,3 +49,31 @@ test("AC-G07 failure outranks positive markers, ambiguous and truncated output s
   assert.equal(status("# pass 2\n# fail 0"), "passed");
   assert.equal(status("# pass 3\n# fail 1"), "issue");
 });
+
+test("V4A patch headers extract mutated files while failed tools and truncated previews are excluded", () => {
+  const v4aPatch = [
+    "*** Begin Patch",
+    "*** Add File: src/new_feature.ts",
+    "+export const x = 1;",
+    "*** Update File: src/old.ts",
+    "*** Move to: src/renamed.ts",
+    "@@",
+    "-a",
+    "+b",
+    "*** Delete File: src/obsolete.ts",
+    "*** Move File: docs/a.md -> docs/b.md",
+    "*** End Patch",
+  ].join("\n");
+  assert.deepEqual(
+    digest(answer(
+      tool("patch", { patch: v4aPatch }, "Success. Updated files."),
+      { ...tool("write_file", { path: "src/failed_write.ts" }, "ok"), isError: true },
+      { name: "patch", arguments: "*** Update File: src/truncated_preview...", status: "done", output: "ok" },
+      { name: "edit_file", arguments: "path=src/not_json_preview.ts", status: "done", output: "ok" },
+    )),
+    {
+      mutatedFiles: ["src/new_feature.ts", "src/renamed.ts", "src/obsolete.ts", "docs/b.md"],
+      latestVerification: null,
+    }
+  );
+});

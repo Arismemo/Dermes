@@ -19,6 +19,8 @@ pub struct Approval {
     command_preview: String,
     detail: String,
     choices: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jobs: Option<Vec<hermes::ApprovalJob>>,
     #[serde(skip)]
     reverse: Option<Value>,
 }
@@ -31,6 +33,8 @@ impl Approval {
             "prompt_id"
         };
         let approval_id = required(p, key)?.to_owned();
+        let jobs = hermes::parse_approval_jobs(&p["jobs"]);
+        let reverse_blocks_jobs = reverse.is_some() && jobs.is_some();
         let choices = ["once", "session", "always", "deny"]
             .into_iter()
             .filter(|&v| {
@@ -41,8 +45,7 @@ impl Approval {
                 if v == "deny" {
                     return true;
                 }
-                // Multiple scheduled jobs require an explicit index selection that this card cannot collect.
-                if p["jobs"].as_array().is_some_and(|a| !a.is_empty()) {
+                if reverse_blocks_jobs {
                     return false;
                 }
                 match v {
@@ -76,6 +79,7 @@ impl Approval {
             command_preview,
             detail,
             choices,
+            jobs,
             reverse,
         })
     }
@@ -88,6 +92,61 @@ impl Approval {
             command_preview: self.command_preview.clone(),
             detail: self.detail.clone(),
             choices: Some(self.choices.clone()),
+            jobs: self.jobs.clone(),
+            jobs_unsupported: self.reverse.is_some() && self.jobs.is_some(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clarify {
+    prompt_id: String,
+    execution_generation: i64,
+    question: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    choices: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    multi_select: bool,
+}
+
+impl Clarify {
+    fn from_prompt(p: &Value, generation: i64) -> Result<Self, String> {
+        let prompt_id = ["prompt_id", "clarify_id", "request_id"]
+            .iter()
+            .find_map(|k| required(p, k).ok())
+            .ok_or("澄清请求缺少标识")?
+            .to_owned();
+        let question = ["question", "prompt", "description"]
+            .iter()
+            .find_map(|k| required(p, k).ok())
+            .unwrap_or_default()
+            .to_owned();
+        let choices = p["choices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        Ok(Self {
+            prompt_id,
+            execution_generation: generation,
+            question,
+            choices,
+            multi_select: p["multi_select"] == true,
+        })
+    }
+
+    fn event(&self, run: &str) -> StreamEvent {
+        StreamEvent::ClarifyRequested {
+            run_id: run.into(),
+            prompt_id: self.prompt_id.clone(),
+            question: self.question.clone(),
+            choices: self.choices.clone(),
+            multi_select: self.multi_select,
         }
     }
 }
@@ -99,6 +158,8 @@ pub(super) struct ActiveTurn {
     pub(super) generation: Option<i64>,
     pending: HashMap<String, Approval>,
     seen: HashSet<String>,
+    clarifies: HashMap<String, Clarify>,
+    seen_clarifies: HashSet<String>,
 }
 
 impl NativeGatewayTransport {
@@ -176,13 +237,32 @@ impl NativeGatewayTransport {
         Ok(approvals)
     }
 
+    pub(super) fn pending_clarifies(&self, snapshot: &Value) -> Result<Vec<Clarify>, String> {
+        let mut clarifies = vec![];
+        for prompt in snapshot["prompts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["kind"] == "clarify")
+        {
+            let generation = prompt["execution_generation"]
+                .as_i64()
+                .ok_or("澄清请求缺少执行代次")?;
+            if snapshot["execution_generation"] == generation {
+                clarifies.push(Clarify::from_prompt(prompt, generation)?);
+            }
+        }
+        Ok(clarifies)
+    }
+
     pub(crate) async fn recover_approval(
         &self,
         sid: &str,
         id: &str,
         generation: i64,
         choice: &str,
-    ) -> Result<(), String> {
+        include: Option<&[i64]>,
+    ) -> Result<hermes::ApprovalAck, String> {
         let snapshot = self.resume(sid).await?;
         if snapshot["session_id"] != sid || read_only(&snapshot) {
             return Err("审批会话已变化".into());
@@ -203,43 +283,160 @@ impl NativeGatewayTransport {
             .into_iter()
             .find(|a| a.approval_id == id && a.execution_generation == generation)
             .ok_or("审批已失效")?;
-        self.decide(sid, &prompt, choice).await
+        self.decide(sid, &prompt, choice, include).await
     }
 
-    async fn decide(&self, sid: &str, a: &Approval, choice: &str) -> Result<(), String> {
+    async fn decide(
+        &self,
+        sid: &str,
+        a: &Approval,
+        choice: &str,
+        include: Option<&[i64]>,
+    ) -> Result<hermes::ApprovalAck, String> {
         if !a.choices.iter().any(|c| c == choice) {
             return Err("此审批不允许该选项".into());
         }
         if a.reverse.is_some() {
             // A lost/expired reverse RPC is never retried as approval.respond.
-            return self
-                .connection
+            self.connection
                 .answer(sid, &a.approval_id, choice)
-                .map_err(String::from);
+                .map_err(String::from)?;
+            return Ok(hermes::ApprovalAck::default());
         }
-        let result = self
-            .rpc(
-                "approval.respond",
-                json!({"session_id":sid,"prompt_id":a.approval_id,
-            "execution_generation":a.execution_generation,"choice":choice}),
-            )
-            .await?;
-        if result["prompt_id"] != a.approval_id || result["status"] != "resolved" {
-            return Err("审批已失效或已在其他端处理".into());
+        let mut params = json!({
+            "session_id": sid,
+            "prompt_id": a.approval_id,
+            "execution_generation": a.execution_generation,
+            "choice": choice,
+        });
+        if let Some(jobs) = a.jobs.as_ref().filter(|j| !j.is_empty()) {
+            if choice != "deny" {
+                let selected = include
+                    .filter(|s| !s.is_empty())
+                    .ok_or("请至少勾选一项要批准的定时任务")?;
+                for idx in selected {
+                    if !jobs.iter().any(|j| j.index == *idx) {
+                        return Err("勾选的定时任务索引无效".into());
+                    }
+                }
+                let mut clean = selected.to_vec();
+                clean.sort_unstable();
+                clean.dedup();
+                params["include"] = json!(clean);
+            }
         }
-        Ok(())
+        let result = self.rpc("approval.respond", params).await?;
+        if result["prompt_id"] != a.approval_id {
+            return Err("审批回执与请求不匹配".into());
+        }
+        match result["status"].as_str() {
+            Some("resolved") => Ok(hermes::ApprovalAck {
+                already_resolved: false,
+            }),
+            Some("already_resolved") => Ok(hermes::ApprovalAck {
+                already_resolved: true,
+            }),
+            _ => Err("审批已失效或已在其他端处理".into()),
+        }
     }
 
-    pub(crate) async fn approve(&self, run: &str, id: &str, choice: &str) -> Result<(), String> {
+    pub(crate) async fn approve(
+        &self,
+        run: &str,
+        id: &str,
+        choice: &str,
+        include: Option<&[i64]>,
+    ) -> Result<hermes::ApprovalAck, String> {
         let (sid, prompt) = self.with_turn(run, |t| (t.session.clone(), t.pending.remove(id)))?;
         let prompt = prompt.ok_or("审批已处理或已失效")?;
-        let result = self.decide(&sid, &prompt, choice).await;
+        let result = self.decide(&sid, &prompt, choice, include).await;
         if result.is_err() {
             self.with_turn(run, |t| {
                 t.pending.insert(id.into(), prompt);
             })?;
         }
         result
+    }
+
+    async fn decide_clarify(
+        &self,
+        sid: &str,
+        prompt_id: &str,
+        generation: i64,
+        answer: &str,
+    ) -> Result<hermes::ApprovalAck, String> {
+        let result = self
+            .rpc(
+                "clarify.respond",
+                json!({
+                    "session_id": sid,
+                    "prompt_id": prompt_id,
+                    "execution_generation": generation,
+                    "answer": answer,
+                }),
+            )
+            .await?;
+        if result["prompt_id"] != prompt_id {
+            return Err("澄清回执与请求不匹配".into());
+        }
+        match result["status"].as_str() {
+            Some("resolved") => Ok(hermes::ApprovalAck {
+                already_resolved: false,
+            }),
+            Some("already_resolved") => Ok(hermes::ApprovalAck {
+                already_resolved: true,
+            }),
+            _ => Err("澄清请求已失效或已在其他端处理".into()),
+        }
+    }
+
+    pub(crate) async fn clarify(
+        &self,
+        run: &str,
+        id: &str,
+        answer: &str,
+    ) -> Result<hermes::ApprovalAck, String> {
+        let (sid, prompt) = self.with_turn(run, |t| (t.session.clone(), t.clarifies.remove(id)))?;
+        let prompt = prompt.ok_or("澄清请求已处理或已失效")?;
+        let result = self
+            .decide_clarify(&sid, &prompt.prompt_id, prompt.execution_generation, answer)
+            .await;
+        if result.is_err() {
+            self.with_turn(run, |t| {
+                t.clarifies.insert(id.into(), prompt);
+            })?;
+        }
+        result
+    }
+
+    pub(crate) async fn recover_clarify(
+        &self,
+        sid: &str,
+        id: &str,
+        generation: i64,
+        answer: &str,
+    ) -> Result<hermes::ApprovalAck, String> {
+        let snapshot = self.resume(sid).await?;
+        if snapshot["session_id"] != sid || read_only(&snapshot) {
+            return Err("会话状态已变化".into());
+        }
+        if self
+            .connection
+            .dispatch
+            .lock()
+            .unwrap()
+            .sessions
+            .contains_key(sid)
+        {
+            return Err("请通过当前轮次回答澄清问题".into());
+        }
+        let prompt = self
+            .pending_clarifies(&snapshot)?
+            .into_iter()
+            .find(|c| c.prompt_id == id && c.execution_generation == generation)
+            .ok_or("澄清请求已失效")?;
+        self.decide_clarify(sid, &prompt.prompt_id, prompt.execution_generation, answer)
+            .await
     }
 
     async fn submit_params(
@@ -387,8 +584,26 @@ impl NativeGatewayTransport {
         if p.workspace_context.is_some() || p.ssh_refs.is_some() {
             Self::check_workspace_input(&snapshot["info"])?;
         }
+        Self::check_implicit_turn_input(&snapshot["info"], &p)?;
         if p.workspace_context.is_some() && (self.local_home.is_none() || snapshot["info"]["terminal_backend"] != "local") {
             return Err("会话未确认使用本机终端，未发送工作区引用".to_owned().into());
+        }
+        // 续聊非 tui/gui 来源会话时开启会话级思考流，仅作用于当前内存会话，绝不修改磁盘 config.yaml。
+        if p.session_id.is_some()
+            && !matches!(
+                snapshot["info"]["source"].as_str(),
+                Some("tui" | "gui" | "desktop")
+            )
+            && snapshot["info"]["show_reasoning"] != true
+            && !Self::is_managed_session(&snapshot["info"])
+        {
+            let _ = self
+                .connection
+                .call(
+                    "config.set",
+                    json!({"session_id":sid,"key":"reasoning","value":"show","scope":"session"}),
+                )
+                .await;
         }
         // A saved pre-upgrade draft, an unbound Bot Chat or a new session
         // may not have gone through the picker on this session yet.
@@ -449,6 +664,8 @@ impl NativeGatewayTransport {
             generation: receipt["execution_generation"].as_i64(),
             pending: HashMap::new(),
             seen: HashSet::new(),
+            clarifies: HashMap::new(),
+            seen_clarifies: HashSet::new(),
         });
         *slot = Some(id.into());
         drop(slot);
@@ -456,6 +673,7 @@ impl NativeGatewayTransport {
             response_id: String::new(),
             run_id: Some(id.into()),
             session_id: Some(sid.into()),
+            supports_steer: None,
         })?;
         if let Some(event) = resolved {
             emit(event)?;
@@ -591,10 +809,56 @@ impl NativeGatewayTransport {
                         })?;
                     }
                 }
+                "clarify.request" => {
+                    let prompt = Clarify::from_prompt(
+                        body,
+                        generation
+                            .or(current)
+                            .ok_or_else(|| "无法确认澄清请求代次".to_owned())?,
+                    )?;
+                    let event = self.with_turn(id, |t| {
+                        let key = prompt.prompt_id.clone();
+                        if t.seen_clarifies.insert(key.clone()) {
+                            let event = prompt.event(id);
+                            t.clarifies.insert(key, prompt);
+                            return Some(event);
+                        }
+                        None
+                    })?;
+                    if let Some(event) = event {
+                        emit(event)?;
+                    }
+                }
+                "clarify.settled" => {
+                    let key = self.with_turn(id, |t| {
+                        let key = body["prompt_id"].as_str().map(str::to_owned)?;
+                        t.clarifies.remove(&key).map(|_| key)
+                    })?;
+                    if let Some(prompt_id) = key {
+                        let status = body["status"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("resolved");
+                        emit(StreamEvent::ClarifyResolved {
+                            prompt_id,
+                            status: status.into(),
+                        })?;
+                    }
+                }
                 "message.complete" => {
                     for ev in stream.finish(body).map_err(|reason| self.profile.redact(&reason))? {
                         emit(ev)?;
                     }
+                    let unsaved = body["unsaved"].as_bool() == Some(true)
+                        || body["unsaved"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty())
+                        || body["failure_reason"] == "disk_full";
+                    let warning = body["warning"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| body["unsaved"].as_str().filter(|s| !s.trim().is_empty()))
+                        .map(|w| redact_host_paths(&self.profile.redact(w)));
                     emit(StreamEvent::Completed {
                         run_id: Some(id.into()),
                         session_id: Some(sid.into()),
@@ -602,6 +866,8 @@ impl NativeGatewayTransport {
                         incomplete: body["partial"] == true,
                         cancelled: body["status"] == "interrupted"
                             || body["outcome"] == "cancelled",
+                        warning,
+                        unsaved,
                     })?;
                     return Ok(());
                 }
@@ -629,34 +895,41 @@ impl NativeGatewayTransport {
 #[derive(Default)]
 struct Projection {
     session_usage: Option<StreamEvent>,
+    committed_prefix: String,
+    last_interim_text: String,
     segment: String,
     reasoning: String,
+    saw_live_reasoning: bool,
     closed_segment: Option<u64>,
     private: HashMap<String, String>,
     compacting: bool,
 }
 
-fn writing(name: &str, args: &Value) -> bool {
-    let operation = |arg: &Value| {
-        matches!(
-            (name, arg["action"].as_str()),
-            ("memory", Some("add" | "patch" | "remove" | "replace"))
-                | (
-                    "skill_manage",
-                    Some("create" | "edit" | "patch" | "delete" | "write_file" | "remove_file")
-                )
-        )
-    };
-    operation(args)
-        || args["operations"]
-            .as_array()
-            .is_some_and(|ops| ops.iter().any(operation))
+fn redact_host_paths(text: &str) -> String {
+    text.split_whitespace()
+        .map(|tok| {
+            let trimmed = tok.trim_matches(|c: char| matches!(c, '\'' | '"' | '(' | ')' | ',' | ';'));
+            if trimmed.starts_with("/Users/")
+                || trimmed.starts_with("/home/")
+                || trimmed.starts_with("/private/")
+                || trimmed.starts_with("/var/")
+            {
+                "[path]"
+            } else {
+                tok
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Projection {
     fn project(&mut self, kind: &str, p: &Value) -> Result<Vec<StreamEvent>, String> {
         let mut events = vec![];
-        let text = p["text"].as_str().unwrap_or_default();
+        let text = p["text"]
+            .as_str()
+            .or_else(|| p["delta"].as_str())
+            .unwrap_or_default();
         match kind {
             "message.delta" | "message.interim" => {
                 if p["segment"]
@@ -667,12 +940,28 @@ impl Projection {
                     return Ok(events);
                 }
                 if kind == "message.interim" {
+                    let before = events.len();
                     if p["already_streamed"] != true {
                         self.tail(text, &mut events);
+                    }
+                    let added_tail = events[before..]
+                        .iter()
+                        .filter_map(|e| match e {
+                            StreamEvent::TextDelta { delta } => Some(delta.as_str()),
+                            _ => None,
+                        })
+                        .collect::<String>();
+                    let sealed = format!("{}{}", self.segment, added_tail);
+                    if !sealed.trim().is_empty() {
+                        self.last_interim_text = sealed.clone();
+                    } else if !text.trim().is_empty() {
+                        self.last_interim_text = text.to_owned();
                     }
                     events.push(StreamEvent::TextDelta {
                         delta: "\n\n".into(),
                     });
+                    self.committed_prefix.push_str(&sealed);
+                    self.committed_prefix.push_str("\n\n");
                     self.segment.clear();
                     self.closed_segment = p["segment"].as_u64();
                 } else if !text.is_empty() {
@@ -689,36 +978,65 @@ impl Projection {
                     events.push(StreamEvent::TextDelta { delta: text.into() });
                 }
             }
-            "reasoning.delta" | "thinking.delta" | "reasoning.available" => {
+            "thinking.delta" => {
+                events.push(StreamEvent::ThinkingStatus {
+                    text: text.trim().into(),
+                });
+            }
+            "reasoning.delta" | "reasoning.available" => {
+                let summary_only = kind == "reasoning.available";
                 if !text.is_empty()
-                    && (kind != "reasoning.available" || !self.reasoning.ends_with(text))
+                    && (!summary_only || (!self.saw_live_reasoning && !self.reasoning.ends_with(text)))
                 {
+                    if !summary_only {
+                        self.saw_live_reasoning = true;
+                    }
                     self.reasoning.push_str(text);
-                    events.push(StreamEvent::ReasoningDelta { delta: text.into() });
+                    events.push(StreamEvent::ReasoningDelta {
+                        delta: text.into(),
+                        summary_only,
+                    });
+                }
+            }
+            "tool.generating" => {
+                if let Some(name) = p["name"]
+                    .as_str()
+                    .or_else(|| p["tool"].as_str())
+                    .or_else(|| p["tool_name"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    events.push(StreamEvent::ToolGenerating { name: name.into() });
                 }
             }
             "tool.start" | "tool.complete" => {
                 let id = required(p, "tool_id")?.to_owned();
                 let name = required(p, "name")?.to_owned();
+                let is_error = p["is_error"] == true
+                    || p["result"]["success"] == false
+                    || p["result"]["error"].as_bool() == Some(true)
+                    || p["result"]["error"].is_string();
                 if matches!(name.as_str(), "memory" | "skill_manage") {
-                    if kind == "tool.start" && writing(&name, &p["args"]) {
+                    if kind == "tool.start"
+                        && hermes::is_private_mutation_tool(&name, &p["args"], p["preview"].as_str())
+                    {
                         self.private.insert(id, name.clone());
                         events.push(StreamEvent::Activity {
                             name,
                             running: true,
                             failed: false,
                         });
+                        return Ok(events);
                     } else if kind == "tool.complete" && self.private.remove(&id).is_some() {
-                        let failed = p["result"]["success"] == false
-                            || p["result"]["error"].as_bool() == Some(true)
-                            || p["result"]["error"].is_string();
                         events.push(StreamEvent::Activity {
                             running: self.private.values().any(|n| n == &name),
                             name,
-                            failed,
+                            failed: is_error,
                         });
+                        return Ok(events);
                     }
-                } else if kind == "tool.start" {
+                }
+                if kind == "tool.start" {
                     let arguments = p["args_text"]
                         .as_str()
                         .map(str::to_owned)
@@ -738,6 +1056,7 @@ impl Projection {
                     events.push(StreamEvent::ToolCallFinished {
                         call_id: id,
                         output,
+                        is_error,
                     });
                 }
             }
@@ -761,6 +1080,12 @@ impl Projection {
                         running,
                         failed: false,
                     });
+                } else if let Some(msg) = p["text"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .filter(|_| matches!(p["kind"].as_str(), Some("provider_wait" | "retry" | "fallback" | "waiting")))
+                {
+                    events.push(StreamEvent::ThinkingStatus { text: msg.into() });
                 }
             }
             "error" => return Err(p["message"].as_str().unwrap_or("会话执行失败").into()),
@@ -795,12 +1120,43 @@ impl Projection {
                 .unwrap_or("此轮执行失败")
                 .into());
         }
-        if p["response_reused"] != true {
-            self.tail(p["text"].as_str().unwrap_or_default(), &mut events);
+        let full = p["text"].as_str().unwrap_or_default();
+        if p["response_reused"] == true || p["response_previewed"] == true {
+            if self.committed_prefix.is_empty() && self.segment.is_empty() && !full.is_empty() {
+                events.push(StreamEvent::TextDelta { delta: full.into() });
+            }
+        } else if p["response_transformed"] == true && !full.is_empty() {
+            if let Some(tail) = full
+                .strip_prefix(&self.segment)
+                .filter(|_| !self.segment.is_empty() || self.committed_prefix.is_empty())
+            {
+                if !tail.is_empty() {
+                    events.push(StreamEvent::TextDelta { delta: tail.into() });
+                }
+            } else {
+                let content = if !self.segment.is_empty() {
+                    format!("{}{full}", self.committed_prefix)
+                } else if !self.last_interim_text.is_empty()
+                    && self.committed_prefix.trim_end() == self.last_interim_text.trim_end()
+                {
+                    full.to_owned()
+                } else {
+                    format!("{}{full}", self.committed_prefix)
+                };
+                events.push(StreamEvent::TextReplace { content });
+            }
+        } else if !(self.segment.is_empty()
+            && !self.last_interim_text.is_empty()
+            && full.trim() == self.last_interim_text.trim())
+        {
+            self.tail(full, &mut events);
         }
         if self.reasoning.is_empty() {
             if let Ok(text) = required(p, "reasoning") {
-                events.push(StreamEvent::ReasoningDelta { delta: text.into() });
+                events.push(StreamEvent::ReasoningDelta {
+                    delta: text.into(),
+                    summary_only: true,
+                });
             }
         }
         if let Some(usage) = session_usage(&p["usage"])

@@ -140,11 +140,12 @@ export function useSessionDirectories({
   }, [cacheDirectory]);
 
   // 明确拒绝也可能来自消息、绑定或创建接口。失效在途列表，不能让旧成功结果解除熔断。
-  const recordDenial = useCallback((profileId: string, botId: string, error: unknown, submitted = false) => {
+  const recordDenial = useCallback((profileId: string, botId: string, error: unknown, submitted = false, hasBoundSession = false) => {
     const { status, code, message } = apiFailure(error);
-    const kind = classifyApiFailure(status, code, message, botId !== "default");
-    // 单条消息/会话不存在不代表整个分身未路由。
-    const denial = status === 401 || status === 403 ? "unauthorized"
+    const kind = classifyApiFailure(status, code, message, botId !== "default", hasBoundSession);
+    // 单条会话级只读（如 403 session_read_only 或续聊单会话 permission_denied）不锁死整个分身空间。
+    const isSessionLevelReadonly = kind === "readonly_session_409";
+    const denial = !isSessionLevelReadonly && (status === 401 || status === 403) ? "unauthorized"
       : submitted && kind === "bot_unrouted" && (!code || code === "profile_unknown") ? "unrouted" : null;
     if (denial) {
       const key = scopeKey(profileId, botId, "");
@@ -461,7 +462,11 @@ export function useSessionDirectories({
   const remoteChanged = currentThread && !reading && !activeRequestId &&
     currentThread.messages.some(m => !m.id.startsWith("rm_")) &&
     remoteTime > Math.max(currentThread.updatedAt, lastSync.current.get(currentThread.id) ?? 0) + 1000;
-  const blockedByRecovery = Boolean(currentThread?.pausedUnknown || currentThread?.recoveredApprovals?.length);
+  const blockedByRecovery = Boolean(
+    currentThread?.pausedUnknown ||
+    currentThread?.recoveredApprovals?.length ||
+    currentThread?.recoveredClarifies?.length
+  );
   const syncRemote = () => {
     if (!currentThread) return;
     lastSync.current.set(currentThread.id, remoteTime);

@@ -414,12 +414,35 @@ impl BackendTransport {
         run: &str,
         id: Option<&str>,
         choice: &str,
-    ) -> Result<(), String> {
+        include: Option<&[i64]>,
+    ) -> Result<hermes::ApprovalAck, String> {
         match self {
-            Self::Gateway(g) => g.approve(run, id.ok_or("缺少审批标识")?, choice).await,
+            Self::Gateway(g) => {
+                g.approve(run, id.ok_or("缺少审批标识")?, choice, include)
+                    .await
+            }
+            Self::Api(a) => {
+                if include.is_some_and(|s| !s.is_empty()) && choice != "deny" {
+                    return Err("当前 HTTP 连接不支持勾选批准批量定时任务".into());
+                }
+                let _lease = state.tunnel.lock().await.acquire(&a.profile).await?;
+                hermes::respond_run_approval_with_ack(&a.client, &a.profile, run, id, choice).await
+            }
+        }
+    }
+
+    pub async fn clarify(
+        &self,
+        state: &AppState,
+        run: &str,
+        prompt_id: &str,
+        answer: &str,
+    ) -> Result<hermes::ApprovalAck, String> {
+        match self {
+            Self::Gateway(g) => g.clarify(run, prompt_id, answer).await,
             Self::Api(a) => {
                 let _lease = state.tunnel.lock().await.acquire(&a.profile).await?;
-                hermes::respond_run_approval(&a.client, &a.profile, run, id, choice).await
+                hermes::respond_run_clarify(&a.client, &a.profile, run, prompt_id, answer).await
             }
         }
     }
@@ -523,10 +546,24 @@ impl BackendTransport {
         id: &str,
         generation: i64,
         choice: &str,
-    ) -> Result<(), String> {
+        include: Option<&[i64]>,
+    ) -> Result<hermes::ApprovalAck, String> {
         match self {
-            Self::Gateway(g) => g.recover_approval(session, id, generation, choice).await,
+            Self::Gateway(g) => g.recover_approval(session, id, generation, choice, include).await,
             Self::Api(_) => Err("当前连接不支持恢复审批".into()),
+        }
+    }
+
+    pub async fn recover_clarify(
+        &self,
+        session: &str,
+        id: &str,
+        generation: i64,
+        answer: &str,
+    ) -> Result<hermes::ApprovalAck, String> {
+        match self {
+            Self::Gateway(g) => g.recover_clarify(session, id, generation, answer).await,
+            Self::Api(_) => Err("当前连接不支持恢复澄清请求".into()),
         }
     }
 
@@ -909,7 +946,7 @@ mod tests {
         task.abort();
         route.steer(&run, "test").await.unwrap();
         route
-            .approve(&state, "run_1", Some("ap_1"), "once")
+            .approve(&state, "run_1", Some("ap_1"), "once", None)
             .await
             .unwrap();
         route.stop("run_1").await.unwrap();

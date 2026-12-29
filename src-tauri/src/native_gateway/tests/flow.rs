@@ -169,11 +169,11 @@ async fn gate6_authorized_bot_desk_admission_approval_steer_esc_and_explicit_unl
         "req-7"
     );
     assert!(active
-        .approve(&f.app, &run, Some("req-7"), "always")
+        .approve(&f.app, &run, Some("req-7"), "always", None)
         .await
         .is_err());
     active
-        .approve(&f.app, &run, Some("req-7"), "once")
+        .approve(&f.app, &run, Some("req-7"), "once", None)
         .await
         .unwrap();
     assert_eq!(
@@ -181,7 +181,7 @@ async fn gate6_authorized_bot_desk_admission_approval_steer_esc_and_explicit_unl
         json!({"jsonrpc":"2.0","id":"srq-7","result":{"choice":"once"}})
     );
     assert!(active
-        .approve(&f.app, &run, Some("req-7"), "once")
+        .approve(&f.app, &run, Some("req-7"), "once", None)
         .await
         .is_err());
     send(
@@ -194,7 +194,7 @@ async fn gate6_authorized_bot_desk_admission_approval_steer_esc_and_explicit_unl
     .await;
     assert_eq!(next(&mut rx, "approval_requested").await["approvalId"], "q");
     let (answer, params) = tokio::join!(
-        active.approve(&f.app, &run, Some("q"), "deny"),
+        active.approve(&f.app, &run, Some("q"), "deny", None),
         reply(
             &mut ws,
             "approval.respond",
@@ -467,7 +467,7 @@ async fn roster_main_chat_model_recovery_and_fenced_compression() {
     });
     assert_eq!(detail.unwrap().approvals.len(), 1);
     let (answer, ()) = tokio::join!(
-        route.recover_approval("desk", "pending", 11, "once"),
+        route.recover_approval("desk", "pending", 11, "once", None),
         async {
             reply(&mut ws, "session.resume", live).await;
             reply(&mut ws, "approval.pending", pending).await;
@@ -1286,4 +1286,153 @@ async fn zero_tool_rewrite_requires_an_empty_toolset_before_admission() {
         silent(&mut ws).await;
     });
     assert!(outcome.unwrap_err().message.contains("禁用工具"));
+}
+
+#[tokio::test]
+async fn cross_source_resume_enables_session_reasoning_and_handles_protocol_lifecycle() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let profile = native.meta()["profile_id"].clone();
+    let route = BackendTransport::Gateway(native);
+    let mut cli_snap = snapshot();
+    cli_snap["info"]["source"] = json!("cli");
+
+    let (tx, mut rx) = channel();
+    let (outcome, ()) = tokio::join!(
+        route.execute(payload(Some("desk")), Default::default(), tx),
+        async {
+            reply(&mut ws, "session.resume", cli_snap).await;
+            let cfg_req = read(&mut ws).await;
+            assert_eq!(cfg_req["method"], "config.set");
+            assert_eq!(
+                cfg_req["params"],
+                json!({"session_id":"desk","key":"reasoning","value":"show","scope":"session"})
+            );
+            // 即使服务端策略拒绝 config.set，也不阻塞后续发消息
+            send(&mut ws, json!({"jsonrpc":"2.0","id":cfg_req["id"],"error":{"code":4003,"message":"policy"}})).await;
+            reply(&mut ws, "prompt.submit", receipt(&profile, "started")).await;
+
+            let started = next(&mut rx, "started").await;
+            assert_eq!(started["runId"], "a-1");
+
+            send(&mut ws, event("thinking.delta", json!({"delta":"(・ω・)"}))).await;
+            assert_eq!(next(&mut rx, "thinking_status").await["text"], "(・ω・)");
+
+            send(&mut ws, event("tool.generating", json!({"name":"patch"}))).await;
+            assert_eq!(next(&mut rx, "tool_generating").await["name"], "patch");
+
+            send(&mut ws, event("tool.start", json!({"tool_id":"c_err","name":"patch","args_text":"{}"}))).await;
+            assert_eq!(next(&mut rx, "tool_call_started").await["callId"], "c_err");
+
+            send(&mut ws, event("tool.complete", json!({"tool_id":"c_err","name":"patch","result_text":"bad hunk","is_error":true}))).await;
+            let finished = next(&mut rx, "tool_call_finished").await;
+            assert_eq!(finished["callId"], "c_err");
+            assert_eq!(finished["isError"], json!(true));
+
+            send(&mut ws, event("approval.request", json!({
+                "prompt_id":"ap_jobs",
+                "tool_name":"cronjob",
+                "description":"批量创建定时任务",
+                "choices":["once","deny"],
+                "jobs":[
+                    {"index":1,"name":"晨报","schedule":"0 9 * * *","prompt":"汇总"},
+                    {"index":2,"name":"晚报","schedule":"0 18 * * *","prompt":"复盘"}
+                ]
+            }))).await;
+            let ap_ev = next(&mut rx, "approval_requested").await;
+            assert_eq!(ap_ev["approvalId"], "ap_jobs");
+            assert_eq!(ap_ev["jobs"][0]["name"], "晨报");
+
+            let (ack, ap_params) = tokio::join!(
+                route.approve(&f.app, "a-1", Some("ap_jobs"), "once", Some(&[1])),
+                reply(&mut ws, "approval.respond", json!({"prompt_id":"ap_jobs","status":"already_resolved"}))
+            );
+            assert!(ack.unwrap().already_resolved);
+            assert_eq!(
+                ap_params,
+                json!({"session_id":"desk","execution_generation":12,"prompt_id":"ap_jobs","choice":"once","include":[1]})
+            );
+
+            send(&mut ws, event("clarify.request", json!({
+                "prompt_id":"cl_1",
+                "question":"输出哪种格式？",
+                "choices":["JSON","YAML"]
+            }))).await;
+            let cl_ev = next(&mut rx, "clarify_requested").await;
+            assert_eq!(cl_ev["promptId"], "cl_1");
+            assert_eq!(cl_ev["question"], "输出哪种格式？");
+
+            let (cl_res, cl_params) = tokio::join!(
+                route.clarify(&f.app, "a-1", "cl_1", "JSON"),
+                reply(&mut ws, "clarify.respond", json!({"prompt_id":"cl_1","status":"resolved"}))
+            );
+            cl_res.unwrap();
+            assert_eq!(
+                cl_params,
+                json!({"session_id":"desk","execution_generation":12,"prompt_id":"cl_1","answer":"JSON"})
+            );
+
+            // 另一端已处理的待澄清请求通过 clarify.settled 主动收起
+            send(&mut ws, event("clarify.request", json!({
+                "prompt_id":"cl_ext",
+                "question":"外部终端回答的问题"
+            }))).await;
+            assert_eq!(next(&mut rx, "clarify_requested").await["promptId"], "cl_ext");
+            send(&mut ws, event("clarify.settled", json!({"prompt_id":"cl_ext","status":"answered"}))).await;
+            assert_eq!(next(&mut rx, "clarify_resolved").await["status"], "answered");
+
+            send(&mut ws, event("message.delta", json!({"delta":"草稿输出"}))).await;
+            assert_eq!(next(&mut rx, "text_delta").await["delta"], "草稿输出");
+
+            send(&mut ws, event("message.complete", json!({
+                "status":"complete",
+                "text":"转换后的最终文本",
+                "response_transformed":true,
+                "unsaved":true,
+                "warning":"disk quota warning at /Users/test/private.db"
+            }))).await;
+        }
+    );
+    outcome.unwrap();
+
+    assert_eq!(next(&mut rx, "text_replace").await["content"], "转换后的最终文本");
+    let completed = next(&mut rx, "completed").await;
+    assert_eq!(completed["unsaved"], json!(true));
+    assert!(completed["warning"].is_string());
+    assert!(!completed["warning"].as_str().unwrap().contains("/Users/test"), "warning 必须经过路径脱敏");
+}
+
+#[tokio::test]
+async fn managed_session_rejects_implicit_history_skill_or_cwd_before_submit() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let mut snap = snapshot();
+    snap["info"]["launch_request"] = json!({"safe_mode":true});
+
+    let mut with_history = payload(None);
+    with_history.conversation_history = vec![
+        crate::hermes::ConversationTurn { role: "user".into(), content: "hi".into() },
+        crate::hermes::ConversationTurn { role: "assistant".into(), content: "hello".into() },
+    ];
+    let mut with_skill = payload(Some("desk"));
+    with_skill.skill_hint = Some("audit".into());
+    let mut with_cwd = payload(Some("desk"));
+    with_cwd.working_dir = Some("/tmp".into());
+
+    for (method, draft) in [
+        ("session.create", with_history),
+        ("session.resume", with_skill),
+        ("session.resume", with_cwd),
+    ] {
+        let (tx, mut rx) = channel();
+        let (res, _) = tokio::join!(
+            native.execute(draft, Default::default(), tx),
+            reply(&mut ws, method, snap.clone())
+        );
+        let err = res.unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("managed_context_unsupported"));
+        assert!(err.message.contains("托管会话") && err.message.contains("原草稿已保留"), "{}", err.message);
+        assert!(rx.try_recv().is_err());
+        silent(&mut ws).await;
+    }
 }
