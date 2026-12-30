@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.3.1 - 2026-12-30
+
+### Added
+
+- Bring provider and model management into the fourth tab of the 780px two-column settings center (Doc 31). Open the same tab from existing provider shortcuts and commands.
+- Show scheduled task notifications as cards. Separate schedules from run sessions in the sidebar and show the next run, status and failure details in the routines inspector.
+
+### Changed
+
+- Refresh sessions, routines and Inbox when background Gateway events arrive.
+- Offer a second confirmation to allow the Fake-IP range `198.18.0.0/16` in a writable local profile only for blocked monitor links from trusted sources.
+
+### Fixed
+
+- Keep other sessions usable when a named profile reports storage error 4001. Show a read-only cached preview when available and explain how to preview a repair.
+- Reset Gateway-reported session model overrides even when the client has no local override.
+
 ## 1.3.0 - 2026-12-30
 
 ### Added

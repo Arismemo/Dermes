@@ -1,3 +1,4 @@
+import { remoteModelOverride, shouldSwitchModel } from "../lib/sessionRecovery";
 import type { Translator } from "../lib/i18n";
 import { useEffect, useMemo, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -44,16 +45,23 @@ export function useSessionCompute({
   const activeModelOverride = useMemo(() => normalizeModelOverride(draft.modelOverride, models), [draft.modelOverride, models]);
   const computeScope = scopeKey(activeProfileId, activeBotId, "");
   const sessionModel = currentThread?.sessionModel !== "hermes-agent" ? currentThread?.sessionModel : null;
-  const runtimeModel = sessionModel || catalog?.runtimeModel || (activeBotId === "default" ? connection?.activeModel : null);
-  const runtimeProvider = sessionModel ? currentThread?.sessionProvider : catalog?.runtimeProvider;
-  const [baseCompute, compute] = useMemo(() => {
-    const params = { t, activeProfile, activeBot, explicitDefault: botsWorkspace?.isLocalGateway, models, activeModelFromHealth: runtimeModel, runtimeProvider };
+  const runtimeModel = catalog?.runtimeModel || (activeBotId === "default" ? connection?.activeModel : null);
+  const runtimeProvider = catalog?.runtimeProvider;
+  const [baseCompute, compute, snapshotOverride] = useMemo(() => {
+    const params = { t, activeProfile, activeBot, explicitDefault: botsWorkspace?.isLocalGateway, models,
+      activeModelFromHealth: runtimeModel, runtimeProvider };
     const base = resolveEffectiveCompute({ ...params, sessionModelOverride: null, sessionReasoningEffort: null });
-    const selected = draft.modelOverride || draft.reasoningEffort ? resolveEffectiveCompute({ ...params,
-      sessionModelOverride: activeModelOverride,
-      sessionReasoningEffort: draft.reasoningEffort, effortSource: draft.effortSource }) : base;
-    return [base, selected];
-  }, [t, activeProfile, activeBot, botsWorkspace?.isLocalGateway, models, runtimeModel, runtimeProvider, activeModelOverride, draft.reasoningEffort, draft.effortSource]);
+    const snapshot = native && currentThread?.remoteSessionId
+      ? remoteModelOverride(sessionModel, currentThread.sessionProvider, base.modelId, base.provider) : null;
+    const selected = resolveEffectiveCompute({ ...params,
+      activeModelFromHealth: native ? runtimeModel : sessionModel || runtimeModel,
+      sessionModelOverride: activeModelOverride ?? snapshot,
+      sessionReasoningEffort: draft.reasoningEffort, effortSource: draft.effortSource });
+    // A route seen on the server is for display. Never pin it into the next prompt.
+    if (snapshot && !activeModelOverride) selected.requestModel = null;
+    return [base, selected, snapshot] as const;
+  }, [t, activeProfile, activeBot, botsWorkspace?.isLocalGateway, models, runtimeModel, runtimeProvider, native,
+    currentThread?.remoteSessionId, sessionModel, currentThread?.sessionProvider, activeModelOverride, draft.reasoningEffort, draft.effortSource]);
   const checkingCompute = !catalog && Boolean(draft.reasoningEffort || ((activeBotId !== "default" || botsWorkspace?.isLocalGateway) && activeBot?.model) || activeBot?.reasoningEffort ||
     activeProfile?.reasoningEffort || activeProfile?.model && activeProfile.model !== "hermes-agent");
   useEffect(() => {
@@ -84,7 +92,7 @@ export function useSessionCompute({
     const declared = selected && findCatalogModel(models, selected.provider, selected.id);
     const valid = level && effortsForModel(declared).includes(level) ? level : null;
     const remote = native && !round && currentThread?.remoteSessionId;
-    if (remote && (model || (!effortOnly && activeModelOverride))) {
+    if (remote && shouldSwitchModel(model, effortOnly, activeModelOverride, snapshotOverride)) {
       if (sendPendingRef.current || activeRequestIdRef.current || restoring.current || reading ||
           readError || currentThread?.readOnly || blockedByRecovery || !connection?.ok) {
         showToast(t("session.modelUnavailable"));
@@ -98,6 +106,7 @@ export function useSessionCompute({
           profileId: activeProfileId, botId: activeBotId, sessionId: remote,
           requestId: newRequestId(), model: model?.id ?? null, provider: model?.provider || null,
         });
+        if (!route?.model?.trim()) throw new Error(t("session.modelUnavailable"));
         if (origin !== selection.current || draftSlotKeyOf(navRef.current) !== draftKey) return;
         const accept = (t: ChatThread) => t.id === activeThreadId && t.remoteSessionId === remote
           ? { ...t, sessionModel: route.model, sessionProvider: route.provider } : t;

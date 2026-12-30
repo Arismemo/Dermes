@@ -1,3 +1,4 @@
+import type { ProxyScope } from "./CronDiagnostics";
 import { ImageViewer } from "./ImageLightboxModal";
 import { useI18n } from "../lib/i18n";
 import { nextDetachedOnUserScroll, shouldDisengageOnWheel } from "../lib/streamScroll";
@@ -11,6 +12,7 @@ import { MessageItem, type ReviewActions } from "./MessageItem";
 import { useFadeScrollbar } from "./ThreadScroll";
 
 interface MessageListProps {
+  proxyScope?: ProxyScope;
   review?: ReviewActions & { onQuote: (text: string) => void };
   /** 指向滚动容器，页内查找用它限定范围 */
   scrollRef?: React.RefObject<HTMLDivElement | null>;
@@ -36,7 +38,7 @@ interface MessageListProps {
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
-  messages, sendOrigin, review, variants, autoExpandTrace, scrollRef, artifactScope,
+  messages, proxyScope, sendOrigin, review, variants, autoExpandTrace, scrollRef, artifactScope,
   onDecideApproval, onRespondClarify,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
@@ -101,7 +103,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   }, []);
 
   const lastMsg = messages[messages.length - 1];
-  const sent = lastMsg?.status === "streaming" && messages[messages.length - 2]?.role === "user"
+  const sent = lastMsg?.status === "streaming" && messages[messages.length - 2]?.role === "user" &&
+    messages[messages.length - 2].presentation !== "notice"
     ? lastMsg.id : null;
   React.useLayoutEffect(() => {
     const el = containerRef.current;
@@ -167,7 +170,8 @@ export const MessageList: React.FC<MessageListProps> = ({
             ...notesUntil(msg.createdAt),
             <MessageItem review={msg.role === "assistant" ? review : undefined} autoExpandTrace={autoExpandTrace}
               key={msg.id}
-              message={msg} index={index} variants={msg.role === "user" ? variants : undefined}
+              proxyScope={msg.presentation === "notice" ? proxyScope : undefined}
+              message={msg} index={index} variants={msg.role === "user" && msg.presentation !== "notice" ? variants : undefined}
               artifactScope={artifactScope}
               onResize={keepPosition}
               childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}

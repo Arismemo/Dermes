@@ -3,52 +3,63 @@ import type { InspectorEntry } from "../components/AgentInspectorModal";
 import type { SettingsTab } from "../components/SettingsModal";
 import type { StudioOrigin } from "../lib/providerStudio";
 
-export interface ProviderStudioSession {
+export interface UnifiedSettingsSession {
+  tab: SettingsTab;
   botId: string;
   origin: StudioOrigin;
   returnInspector?: InspectorEntry;
-  returnSettingsTab?: SettingsTab;
 }
 
 interface RelayArgs {
   activeBotId: string;
   setPaletteOpen: (open: boolean) => void;
   openPalette: (query?: string, mode?: "root" | "compute") => void;
-  setSettingsOpen: (open: boolean) => void;
-  setSettingsTab: (tab: SettingsTab) => void;
   setInspector: (entry: InspectorEntry | null) => void;
   setSidebarPeekOpen: (open: boolean) => void;
   focusComposer: () => void;
 }
 
 /**
- * Coordinates single-layer modal transitions between CommandPalette (⌘M / ⌘K),
- * AgentInspectorModal (⌘I), SettingsModal (⌘,), and ProviderStudioModal (/providers)
+ * Coordinates single-layer transitions into the unified SettingsModal (⌘,)
+ * from CommandPalette (⌘M / ⌘K), AgentInspectorModal (⌘I) and slash commands (/providers, /settings)
  * so at most one <dialog open> exists at any moment.
  */
 export function useProviderStudioRelay({
   activeBotId,
   setPaletteOpen,
   openPalette,
-  setSettingsOpen,
-  setSettingsTab,
   setInspector,
   setSidebarPeekOpen,
   focusComposer,
 }: RelayArgs) {
-  const [providerStudio, setProviderStudio] = useState<ProviderStudioSession | null>(null);
+  const [settingsSession, setSettingsSession] = useState<UnifiedSettingsSession | null>(null);
 
   const closeOtherSurfaces = useCallback(() => {
     setPaletteOpen(false);
-    setSettingsOpen(false);
     setInspector(null);
     setSidebarPeekOpen(false);
-  }, [setPaletteOpen, setSettingsOpen, setInspector, setSidebarPeekOpen]);
+  }, [setPaletteOpen, setInspector, setSidebarPeekOpen]);
+
+  const openSettingsTab = useCallback(
+    (tab: SettingsTab = "appearance") => {
+      closeOtherSurfaces();
+      setSettingsSession({
+        tab,
+        botId: activeBotId,
+        origin: "direct",
+      });
+    },
+    [activeBotId, closeOtherSurfaces]
+  );
 
   const openFromPalette = useCallback(
     (origin: "direct" | "compute" = "direct") => {
       closeOtherSurfaces();
-      setProviderStudio({ botId: activeBotId, origin });
+      setSettingsSession({
+        tab: "providers",
+        botId: activeBotId,
+        origin,
+      });
     },
     [activeBotId, closeOtherSurfaces]
   );
@@ -60,7 +71,8 @@ export function useProviderStudioRelay({
   const openProvidersFromInspector = useCallback(
     (botId: string, tab: InspectorEntry["tab"] = "identity") => {
       closeOtherSurfaces();
-      setProviderStudio({
+      setSettingsSession({
+        tab: "providers",
         botId,
         origin: "inspector",
         returnInspector: { tab, botId },
@@ -69,56 +81,41 @@ export function useProviderStudioRelay({
     [closeOtherSurfaces]
   );
 
-  const openProvidersFromSettings = useCallback(
-    (tab: SettingsTab = "nodes") => {
-      closeOtherSurfaces();
-      setProviderStudio({
-        botId: activeBotId,
-        origin: "settings",
-        returnSettingsTab: tab,
-      });
-    },
-    [activeBotId, closeOtherSurfaces]
-  );
-
-  const dismissProviders = useCallback(() => {
-    setProviderStudio(null);
-    focusComposer();
-  }, [focusComposer]);
+  const closeSettings = useCallback(() => {
+    setSettingsSession(null);
+  }, []);
 
   const returnToOrigin = useCallback(() => {
-    if (!providerStudio) return;
-    const current = providerStudio;
-    setProviderStudio(null);
+    if (!settingsSession) return;
+    const current = settingsSession;
+    setSettingsSession(null);
     if (current.origin === "compute") {
       openPalette("", "compute");
     } else if (current.origin === "inspector") {
       setInspector(current.returnInspector ?? { tab: "identity", botId: current.botId });
-    } else if (current.origin === "settings") {
-      setSettingsTab(current.returnSettingsTab ?? "nodes");
-      setSettingsOpen(true);
     } else {
       focusComposer();
     }
-  }, [providerStudio, openPalette, setInspector, setSettingsTab, setSettingsOpen, focusComposer]);
+  }, [settingsSession, openPalette, setInspector, focusComposer]);
 
-  const escapeFromStageA = useCallback(() => {
-    if (!providerStudio) return;
-    if (providerStudio.origin === "inspector" || providerStudio.origin === "settings") {
+  const escapeSettingsRoot = useCallback(() => {
+    if (!settingsSession) return;
+    if (settingsSession.origin === "inspector") {
       returnToOrigin();
     } else {
-      dismissProviders();
+      setSettingsSession(null);
     }
-  }, [providerStudio, returnToOrigin, dismissProviders]);
+  }, [settingsSession, returnToOrigin]);
 
   return {
-    providerStudio,
+    settingsSession,
+    settingsOpen: Boolean(settingsSession),
+    openSettingsTab,
     openFromPalette,
     openProvidersDirect,
     openProvidersFromInspector,
-    openProvidersFromSettings,
+    closeSettings,
     returnToOrigin,
-    escapeFromStageA,
-    dismissProviders,
+    escapeSettingsRoot,
   };
 }

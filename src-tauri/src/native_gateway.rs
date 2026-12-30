@@ -11,7 +11,7 @@ use crate::bots;
 use crate::config::ProfileConfig;
 use crate::tunnel::GatewaySsh;
 use crate::AppState;
-pub(crate) use business::{LoadedSessionDetail, PausedUnknown};
+pub(crate) use business::{LoadedSessionDetail, PausedUnknown, SessionFailure};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -62,7 +62,9 @@ impl ConnectError {
 use ConnectError::{Absent, Refused};
 
 /// 所有节点共享退出信号，包含已被配置替换、但仍有活动轮次持有的旧连接。
+type ChangeSink = Arc<dyn Fn(Value) + Send + Sync>;
 pub(crate) struct GatewayRuntime {
+    pub(crate) changes: OnceLock<ChangeSink>,
     exit: watch::Sender<bool>,
     pub(crate) turns: tokio::sync::RwLock<()>,
     #[cfg(test)]
@@ -72,6 +74,7 @@ pub(crate) struct GatewayRuntime {
 impl Default for GatewayRuntime {
     fn default() -> Self {
         Self {
+            changes: OnceLock::new(),
             exit: watch::channel(false).0,
             turns: Default::default(),
             #[cfg(test)]
@@ -354,6 +357,7 @@ type Reply = Result<Value, RpcError>;
 
 #[derive(Default)]
 struct Dispatch {
+    recent_changes: std::collections::VecDeque<String>,
     next: u64,
     closed: bool,
     calls: HashMap<u64, oneshot::Sender<Reply>>,
@@ -399,6 +403,7 @@ pub(crate) struct GatewayConnection {
     stop: watch::Sender<bool>,
     pub(crate) runtime_meta: OnceLock<Value>,
     pub(crate) capabilities: OnceLock<Value>,
+    changes: OnceLock<(String, watch::Sender<u64>)>,
     last_used: Mutex<Instant>,
 }
 
@@ -514,11 +519,58 @@ impl GatewayConnection {
         self.respond(json!({"jsonrpc":"2.0","id":id,"result":{"choice":choice}}))
     }
 
+    // A bounded watch channel coalesces bursts, including a final change during the delay.
+    // The slot belongs to the configuration snapshot. Never emit from a replaced connection.
+    fn watch_changes(self: &Arc<Self>, slot: Weak<Slot>, profile: String, bot: String, emit: ChangeSink) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, mut rx) = watch::channel(0u64);
+        if self.changes.set((bot.clone(), tx)).is_err() { return; }
+        let connection = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut before = 0;
+            while rx.changed().await.is_ok() {
+                sleep(Duration::from_millis(300)).await;
+                let bits = *rx.borrow_and_update();
+                let Some(owner) = slot.upgrade() else { break };
+                let current = owner.lock().await;
+                let Some(conn) = current.as_ref() else { break };
+                if !Weak::ptr_eq(&connection, &Arc::downgrade(conn)) || !conn.live() { break; }
+                emit(json!({"profileId":profile,"botId":bot,"generation":generation,
+                    "cron": bits >> 32 != before >> 32, "sessions": bits as u32 != before as u32}));
+                before = bits;
+            }
+        });
+    }
+
     fn receive(&self, frame: Value) {
         let mut state = self.dispatch.lock().unwrap();
         let params = frame.get("params").unwrap_or(&frame);
         let session = params["session_id"].as_str().unwrap_or_default();
         let id = frame.get("id").filter(|id| !id.is_null());
+        if session.is_empty() && id.is_none() {
+            let kind = params["type"].as_str().or_else(|| frame["method"].as_str());
+            if matches!(kind, Some("cron.changed" | "sessions.changed")) {
+                if let Some((bot, changes)) = self.changes.get() {
+                    let payload = params.get("payload").unwrap_or(params);
+                    if let Some(profiles) = payload["profiles"].as_array() {
+                        if !profiles.is_empty() && !profiles.iter().any(|v| v.as_str() == Some(bot)) {
+                            return;
+                        }
+                    }
+                    if let Some(id) = payload["broadcast_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 128) {
+                        let key = format!("{}:{id}", kind.unwrap_or_default());
+                        if state.recent_changes.contains(&key) { return; }
+                        if state.recent_changes.len() >= 64 { state.recent_changes.pop_front(); }
+                        state.recent_changes.push_back(key);
+                    }
+                    let delta = if kind == Some("cron.changed") { 1 << 32 } else { 1 };
+                    changes.send_modify(|v| *v = v.wrapping_add(delta));
+                }
+                return;
+            }
+        }
         match (id, frame["method"].as_str()) {
             (Some(id), None) => {
                 if let Some(tx) = id.as_u64().and_then(|id| state.calls.remove(&id)) {
@@ -591,6 +643,7 @@ impl GatewayConnection {
             review: Default::default(),
             runtime_meta: OnceLock::new(),
             capabilities: OnceLock::new(),
+            changes: OnceLock::new(),
             last_used: Mutex::new(Instant::now()),
         });
         // 只保留弱引用。配置切换后最后一个使用者离开时，即使没有新帧也能退出。
@@ -886,6 +939,9 @@ impl GatewayPool {
             return Err(Refused(CLOSED));
         }
         *current = Some(connection.clone());
+        if let Some(emit) = app.gateway.changes.get() {
+            connection.watch_changes(Arc::downgrade(&slot), profile.id.clone(), bot.into(), emit.clone());
+        }
         if bot != "default" {
             tokio::spawn(Self::evict(
                 Arc::downgrade(&slot),

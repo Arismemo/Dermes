@@ -34,6 +34,7 @@ SUITES = [
     "session_browser.py",
     "compute_browser.py",
     "model_switch_browser.py",
+    "cron_browser.py",
     "skills_browser.py",
     "context_refs_browser.py",
     "rollback_browser.py",

@@ -10,6 +10,8 @@ export interface NoticeTarget {
   profileId: string;
   spaceId: string;
   threadId: string;
+  /** Local navigation only. Never forwarded to the system notification. */
+  inbox?: { botId: string; sessionId: string; deliveredAt: number };
 }
 
 export type NotifyBackground = (event: NoticeEvent, target: NoticeTarget) => void;
@@ -43,6 +45,7 @@ export function useBackgroundNotices(mode: NotificationMode, t: ReturnType<typeo
 
   const notify = useCallback<NotifyBackground>((event, from) => {
     if (!inBackground()) return;
+    // Always use the localized allow-list projection, including for unattended deliveries.
     const notice = noticeFor(latest.current.mode, event, latest.current.t);
     if (!notice) return;
     if (event.kind === "approval") {

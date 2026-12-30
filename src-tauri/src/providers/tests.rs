@@ -308,3 +308,50 @@ fn delete_custom_cleans_unshared_dedicated_key_and_preserves_shared_key() {
     // gw-b's dedicated key would be PROVIDER_GW_B_API_KEY, so PROVIDER_GW_A_API_KEY is treated as custom/shared and kept.
     assert_eq!(d.get(".env"), "PROVIDER_GW_A_API_KEY=shared-val\n");
 }
+
+#[test]
+fn fake_ip_update_is_scoped_private_idempotent_and_preserves_other_settings() {
+    use super::fake_ip::allow_in;
+    let d = Sandbox::new();
+    fs::create_dir_all(d.0.join("profiles/coder")).unwrap();
+    let file = "profiles/coder/config.yaml";
+    d.put(file, "# keep\nunknown: {list: [1, two]}\nsecurity:\n  other: false\n  fake_ip_ranges: [198.19.0.0/16]\n");
+    let first = allow_in(&d.0, "coder").unwrap();
+    assert!(first.changed && !first.already_configured);
+    let stored = d.get(file);
+    assert!(stored.starts_with("# keep\nunknown: {list: [1, two]}"));
+    assert!(!stored.contains("allow_private_urls"));
+    let parsed: Y = serde_yaml_ng::from_str(&stored).unwrap();
+    assert_eq!(parsed["security"]["other"].as_bool(), Some(false));
+    assert_eq!(parsed["security"]["fake_ip_ranges"][0].as_str(), Some("198.19.0.0/16"));
+    assert_eq!(parsed["security"]["fake_ip_ranges"][1].as_str(), Some("198.18.0.0/16"));
+    assert_eq!(fs::metadata(d.0.join(file)).unwrap().permissions().mode() & 0o777, 0o600);
+    let again = allow_in(&d.0, "coder").unwrap();
+    assert!(!again.changed && again.already_configured);
+    assert_eq!(d.get(file), stored);
+    assert!(!d.0.join("config.yaml").exists());
+    d.put("config.yaml", "security: {fake_ip_ranges: 198.18.0.0/15}\n");
+    assert!(!allow_in(&d.0, "default").unwrap().changed);
+    d.put("config.yaml", "security: {allow_private_urls: false}\n");
+    assert!(allow_in(&d.0, "default").unwrap().changed);
+    assert!(d.get("config.yaml").contains("allow_private_urls: false"));
+}
+
+#[test]
+fn fake_ip_update_rejects_invalid_paths_links_and_broken_yaml() {
+    use super::fake_ip::allow_in;
+    let d = Sandbox::new();
+    for bot in ["..", "../default", "a/b", " default", ""] {
+        assert!(allow_in(&d.0, bot).is_err());
+    }
+    for raw in ["bad: [", "security: true", "security: {fake_ip_ranges: 1}"] {
+        d.put("config.yaml", raw);
+        assert!(allow_in(&d.0, "default").is_err());
+        assert_eq!(d.get("config.yaml"), raw);
+    }
+    fs::remove_file(d.0.join("config.yaml")).unwrap();
+    d.put("other", "security: {}");
+    symlink("other", d.0.join("config.yaml")).unwrap();
+    assert!(allow_in(&d.0, "default").is_err());
+    assert_eq!(d.get("other"), "security: {}");
+}

@@ -194,7 +194,7 @@ export function buildRoundtablePrompt(
 
   const transcript = recentMessages
     .slice(-10)
-    .filter((m) => m.content.trim().length > 0)
+    .filter((m) => m.presentation !== "notice" && m.content.trim().length > 0)
     .map((m) => {
       if (m.role === "user") return `[User]: ${m.content}`;
       const tag = m.authorBotId

@@ -71,6 +71,10 @@ export function serializeThreadToMarkdown(
     "---",
   ];
   for (const m of thread.messages) {
+    if (m.presentation === "notice") {
+      out.push("### " + t(m.producer === "cron" ? "cron.source" : "cron.system"), body(m.content, locale), "---");
+      continue;
+    }
     if (m.role === "user") {
       out.push(m.steer ? t("export.userSteerHeading") : t("export.userHeading"));
       const refs = m.contextRefs?.filter(r => !isSecretRelativePath(r));

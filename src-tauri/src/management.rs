@@ -54,9 +54,26 @@ pub struct RemoteSessionSummary {
     pub updated_at_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDisplay {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notification_category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub producer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_row_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteMessageItem {
+    #[serde(flatten)]
+    pub display: MessageDisplay,
     pub id: String,
     /// "user" | "assistant"
     pub role: String,
@@ -78,9 +95,18 @@ pub struct WorkspaceCatalog {
     pub remote_sessions: Vec<RemoteSessionSummary>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CronJobItem {
+    pub state: String,
+    pub enabled: bool,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub last_delivery_error: Option<String>,
+    pub last_fire_error: Option<String>,
+    pub next_run_at: Option<String>,
+    pub deliver: Option<String>,
+    pub timezone: Option<String>,
     pub id: String,
     pub name: String,
     pub schedule: String,
@@ -322,6 +348,41 @@ fn message_text(value: &Value) -> String {
     }
 }
 
+// Only project display semantics. Admission identities and prompt mirrors never leave Rust.
+fn message_display(item: &Value) -> MessageDisplay {
+    let meta = &item["display_metadata"];
+    let kind = item["display_kind"].as_str();
+    let internal = kind == Some("internal_notification");
+    let declared = meta["presentation"].as_str();
+    let note = meta["completion_note"].as_array().and_then(|a| a.first());
+    let identity = note.and_then(Value::as_str).and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let producer = identity.as_ref().and_then(|v| v[0].as_str())
+        .or_else(|| meta["producer"].as_str())
+        .filter(|name| matches!(*name, "completion" | "watch_match" | "watch_disabled" |
+            "heartbeat" | "async_delegation" | "hook_wake" | "kanban-wake" | "cron"));
+    let diagnostic = meta["notification_category"] == "diagnostic";
+    let notice = item["role"] == "user" && declared != Some("user") && kind != Some("steer")
+        && (declared == Some("notice") || internal
+            || matches!(kind, Some("process_complete" | "async_delegation_complete")));
+    let category = if diagnostic { Some("diagnostic") }
+        else if declared == Some("notice") || !internal || producer.is_some() || note.is_some()
+            || meta["notification_category"] == "result" { Some("result") }
+        else { None }; // Legacy, HTTP or truncated internal row: neutral, unattributed.
+    MessageDisplay {
+        remote_row_id: match &item["id"] {
+            Value::String(id) if !id.trim().is_empty() => Some(id.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        },
+        display_kind: kind.filter(|k| matches!(*k, "internal_notification" | "steer" |
+            "process_complete" | "async_delegation_complete" | "failed_turn")).map(str::to_owned),
+        presentation: if notice { Some("notice".into()) }
+            else { declared.filter(|s| *s == "user").map(str::to_owned) },
+        notification_category: category.filter(|_| notice).map(str::to_owned),
+        producer: producer.filter(|_| notice).map(str::to_owned),
+    }
+}
+
 pub(crate) fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
     let Some(items) = extract_array(value, &["messages", "data", "items"]) else {
         return Vec::new();
@@ -339,13 +400,10 @@ pub(crate) fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
             if content.trim().is_empty() {
                 return None;
             }
-            let id = match &item["id"] {
-                Value::String(text) if !text.is_empty() => text.clone(),
-                Value::Number(number) => number.to_string(),
-                _ => format!("msg_{index}"),
-            };
+            let display = message_display(item);
             Some(RemoteMessageItem {
-                id,
+                id: display.remote_row_id.clone().unwrap_or_else(|| format!("msg_{index}")),
+                display,
                 role: role.to_string(),
                 content,
                 steer: item["display_kind"] == "steer",
@@ -355,6 +413,34 @@ pub(crate) fn parse_messages(value: &Value) -> Vec<RemoteMessageItem> {
             })
         })
         .collect()
+}
+
+pub(crate) fn cron_error(value: &Value) -> Option<String> {
+    if value.is_null() || value == false || value == "" { return None; }
+    let text = value.as_str().unwrap_or_default().to_ascii_lowercase();
+    Some(if text.contains("monitor_url blocked: private/internal or unsafe destination") { "monitor_blocked" }
+        else if text.contains("blocked") || text.contains("unsafe url") { "blocked" }
+        else if text.contains("timeout") || text.contains("timed out") { "timeout" }
+        else if text.contains("credential") || text.contains("unauthorized") { "credentials" }
+        else if text.contains("not found") { "missing" }
+        else if text.contains("script") { "script" }
+        else { "failed" }.to_owned())
+}
+
+fn job_time(v: &Value) -> Option<String> {
+    non_empty(v).map(str::to_owned).or_else(|| v.as_number().map(ToString::to_string))
+}
+
+pub(crate) fn checked_jobs(value: &Value) -> Result<Vec<CronJobItem>, String> {
+    let rows = value["jobs"].as_array().ok_or("invalid_jobs")?;
+    let jobs = parse_jobs(value);
+    let mut seen = std::collections::HashSet::new();
+    if !value["error"].is_null() || value["success"] == false || jobs.len() != rows.len()
+        || jobs.iter().any(|j| j.id.trim().is_empty() || !seen.insert(&j.id))
+        || rows.iter().any(|row| !row["enabled"].is_null() && !row["enabled"].is_boolean()) {
+        return Err("invalid_jobs".into());
+    }
+    Ok(jobs)
 }
 
 pub(crate) fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
@@ -383,13 +469,24 @@ pub(crate) fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
                                 Some("paused") | Some("disabled")
                             )
                         });
+                    let state = first_str(item, &["state", "status"])
+                        .unwrap_or(if paused { "paused" } else { "scheduled" });
                     Some(CronJobItem {
+                        enabled: item["enabled"].as_bool().unwrap_or(!paused),
+                        state: state.into(),
+                        last_status: non_empty(&item["last_status"]).map(str::to_owned),
+                        last_error: cron_error(&item["last_error"]),
+                        last_delivery_error: cron_error(&item["last_delivery_error"]),
+                        last_fire_error: cron_error(&item["last_fire_error"]),
+                        next_run_at: job_time(&item["next_run_at"]),
+                        deliver: non_empty(&item["deliver"]).map(str::to_owned),
+                        timezone: non_empty(&item["timezone"]).map(str::to_owned),
                         name: first_str(item, &["name"])
-                            .map(|name| if name.starts_with("[bot:") { name.to_string() } else { clip(name, 28) })
+                            .map(str::to_owned)
                             .filter(|name| !name.is_empty())
                             .unwrap_or_else(|| {
                                 if prompt.is_empty() {
-                                    "未命名任务".to_string()
+                                    id.clone()
                                 } else {
                                     clip(&prompt, 24)
                                 }
@@ -400,7 +497,7 @@ pub(crate) fn parse_jobs(value: &Value) -> Vec<CronJobItem> {
                         id,
                         schedule,
                         prompt,
-                        paused,
+                        paused: paused && state != "completed",
                     })
                 })
                 .collect()
@@ -694,19 +791,17 @@ pub async fn list_cron_jobs(client: &Client, profile: &ProfileConfig) -> Result<
         return Err("当前节点没有启用定时任务接口".to_string());
     }
     if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &profile.redact(&detail)));
+        return Err(format!("cron_http_{}", status.as_u16()));
     }
-    Ok(parse_jobs(&response.json::<Value>().await.unwrap_or(Value::Null)))
+    checked_jobs(&response.json::<Value>().await.map_err(|_| "invalid_jobs")?)
 }
 
 pub async fn create_cron_job(
-    client: &Client,
-    profile: &ProfileConfig,
-    name: String,
-    schedule: String,
-    prompt: String,
+    client: &Client, profile: &ProfileConfig, name: String, schedule: String, prompt: String,
+    deliver: Option<&str>,
 ) -> Result<(), String> {
+    let mut body = json!({ "name": name.trim(), "schedule": schedule.trim(), "prompt": prompt.trim() });
+    if let Some(target) = deliver { body["deliver"] = json!(target); }
     if name.trim().is_empty() || schedule.trim().is_empty() {
         return Err("任务名称和 Cron 表达式都不能为空".to_string());
     }
@@ -715,7 +810,7 @@ pub async fn create_cron_job(
         profile,
         Method::POST,
         "/api/jobs",
-        Some(&json!({ "name": name.trim(), "schedule": schedule.trim(), "prompt": prompt.trim() })),
+        Some(&body),
     )
     .await?;
     let status = response.status();
@@ -723,8 +818,11 @@ pub async fn create_cron_job(
         return Err("当前服务端版本不支持管理定时任务".to_string());
     }
     if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &profile.redact(&detail)));
+        return Err(format!("cron_http_{}", status.as_u16()));
+    }
+    let reply = response.json::<Value>().await.map_err(|_| "invalid_jobs")?;
+    if non_empty(&reply["job"]["id"]).is_none() || !reply["error"].is_null() {
+        return Err("invalid_jobs".into());
     }
     Ok(())
 }
@@ -802,6 +900,7 @@ pub async fn control_cron_job(
         "delete" => (Method::DELETE, ""),
         other => return Err(format!("不支持的任务操作: {other}")),
     };
+    if matches!(job_id.trim(), "" | "." | "..") { return Err("invalid_jobs".into()); }
     let mut path = format!("/api/jobs/{}", encode_path(job_id));
     if !suffix.is_empty() {
         path.push('/');
@@ -809,16 +908,20 @@ pub async fn control_cron_job(
     }
     let response = request(client, profile, method, &path, None).await?;
     let status = response.status();
+    let value = response.json::<Value>().await.unwrap_or(Value::Null);
     if is_unsupported(status) {
-        // 删除时 404 说明任务已经不在了，目的同样达到
-        if action == "delete" && status.as_u16() == 404 {
+        if action == "delete" && status.as_u16() == 404 && value == json!({"error":"Job not found"}) {
             return Ok(());
         }
         return Err("当前服务端版本不支持管理定时任务".to_string());
     }
     if !status.is_success() {
-        let detail = response.text().await.unwrap_or_default();
-        return Err(describe_http_failure(status, &profile.redact(&detail)));
+        return Err(format!("cron_http_{}", status.as_u16()));
+    }
+    let confirmed = if action == "delete" { value == json!({"ok": true}) }
+        else { value["job"]["id"] == job_id };
+    if !confirmed || !value["error"].is_null() || value["success"] == false {
+        return Err("invalid_jobs".into());
     }
     Ok(())
 }
@@ -1118,16 +1221,79 @@ mod tests {
         assert_eq!(
             parse_messages(&real),
             vec![
-                RemoteMessageItem { id: "1".into(), role: "user".into(), content: "看看这个目录".into(), steer: false, created_at_ms: 1798290095500 },
-                RemoteMessageItem { id: "2".into(), role: "assistant".into(), content: "一共两个文件。".into(), steer: false, created_at_ms: 1798290100000 },
-                RemoteMessageItem { id: "msg_6".into(), role: "user".into(), content: "没有 id 的消息".into(), steer: false, created_at_ms: 0 },
-                RemoteMessageItem { id: "8".into(), role: "assistant".into(), content: "对象形态".into(), steer: false, created_at_ms: 1700000000000 },
+                RemoteMessageItem { display: MessageDisplay { remote_row_id: Some("1".into()), ..Default::default() }, id: "1".into(), role: "user".into(), content: "看看这个目录".into(), steer: false, created_at_ms: 1798290095500 },
+                RemoteMessageItem { display: MessageDisplay { remote_row_id: Some("2".into()), ..Default::default() }, id: "2".into(), role: "assistant".into(), content: "一共两个文件。".into(), steer: false, created_at_ms: 1798290100000 },
+                RemoteMessageItem { display: Default::default(), id: "msg_6".into(), role: "user".into(), content: "没有 id 的消息".into(), steer: false, created_at_ms: 0 },
+                RemoteMessageItem { display: MessageDisplay { remote_row_id: Some("8".into()), ..Default::default() }, id: "8".into(), role: "assistant".into(), content: "对象形态".into(), steer: false, created_at_ms: 1700000000000 },
             ]
         );
         assert!(parse_messages(&json!([{"role":"assistant","content":"secret","display_kind":"hidden"}])).is_empty());
         // 裸数组
         assert_eq!(parse_messages(&json!([{ "id": "m", "role": "user", "content": "hi" }]))[0].id, "m");
         assert!(parse_messages(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn message_display_projects_only_public_fields_and_preserves_explicit_people() {
+        let rows = parse_messages(&json!([
+            {"role":"user","content":"private","display_kind":"hidden"},
+            {"role":"user","content":"⚠️","id":80,"display_kind":"internal_notification",
+             "display_metadata":{"presentation":"notice","completion_note":["[\"cron\",\"private\"]"],
+              "notification_category":"diagnostic","completion_admission":"private"}},
+            {"role":"user","content":"⚠️","display_kind":"internal_notification","display_metadata":{"presentation":"user"}},
+            {"role":"user","content":"⚠️","display_kind":"internal_notification","truncated":true},
+            {"role":"user","content":"⚠️","display_kind":"steer","display_metadata":{"presentation":"notice"}},
+            {"role":"user","content":"⚠️","display_kind":"process_complete"},
+            {"role":"user","content":"⚠️","display_kind":"async_delegation_complete"},
+            {"role":"user","content":"⚠️","source":"cron"},
+            {"role":"user","content":"⚠️","display_kind":"internal_notification","display_metadata":{"producer":"private"}}
+        ]));
+        let v = serde_json::to_value(rows).unwrap();
+        assert_eq!(v[0]["remoteRowId"], "80");
+        assert_eq!(v[0]["producer"], "cron");
+        assert_eq!(v[0]["notificationCategory"], "diagnostic");
+        assert_eq!(v[1]["presentation"], "user");
+        assert_eq!(v[2]["presentation"], "notice");
+        assert!(v[2]["producer"].is_null() && v[2]["notificationCategory"].is_null());
+        assert!(v[3]["steer"] == true && v[3]["presentation"].is_null());
+        assert_eq!(v[4]["presentation"], "notice");
+        assert_eq!(v[5]["presentation"], "notice");
+        assert!(v[6]["presentation"].is_null());
+        assert!(!v.to_string().contains("private"));
+    }
+
+    #[test]
+    fn job_lifecycle_is_independent_of_execution_and_delivery() {
+        assert_eq!(cron_error(&json!("monitor_url blocked: private/internal or unsafe destination https://private")).as_deref(), Some("monitor_blocked"));
+        let jobs = checked_jobs(&json!({"jobs":[{"job_id":"job","enabled":false,"state":"completed",
+          "last_status":"error","last_error":"blocked https://private","last_delivery_error":"timeout /private",
+          "last_fire_error":"private","deliver":"inbox","timezone":"Asia/Shanghai",
+          "last_run_at":123,"next_run_at":1230000000000u64}]})).unwrap();
+        let j = &jobs[0];
+        assert!(!j.paused && !j.enabled);
+        assert_eq!(j.state, "completed");
+        assert_eq!(j.last_status.as_deref(), Some("error"));
+        assert_eq!(j.last_error.as_deref(), Some("blocked"));
+        assert_eq!(j.last_delivery_error.as_deref(), Some("timeout"));
+        assert_eq!(j.last_fire_error.as_deref(), Some("failed"));
+        assert_eq!(j.deliver.as_deref(), Some("inbox"));
+        assert_eq!(j.timezone.as_deref(), Some("Asia/Shanghai"));
+        assert_eq!(j.last_run_at.as_deref(), Some("123"));
+        assert_eq!(j.next_run_at.as_deref(), Some("1230000000000"));
+        assert!(!serde_json::to_string(j).unwrap().contains("private"));
+    }
+
+    #[tokio::test]
+    async fn http_jobs_reject_malformed_lists_and_ambiguous_delete_responses() {
+        for body in ["{", "{}", r#"{"jobs":{}}"#, r#"{"jobs":[{}]}"#, r#"{"jobs":[{"id":"x"},{"id":"x"}]}"#] {
+            let (url, _) = spawn_mock(move |_,_,_,_| json_reply(200, body)).await;
+            assert!(list_cron_jobs(&Client::new(), &profile(&url)).await.is_err());
+        }
+        for (status, body) in [(404, "{}"), (404, r#"{"error":"Profile not found"}"#),
+            (200, "{}"), (200, r#"{"ok":true,"removed_job":{"id":"wrong"}}"#), (200, r#"{"ok":false}"#)] {
+            let (url, _) = spawn_mock(move |_,_,_,_| json_reply(status, body)).await;
+            assert!(control_cron_job(&Client::new(), &profile(&url), "job", "delete").await.is_err());
+        }
     }
 
     #[test]
@@ -1146,23 +1312,27 @@ mod tests {
             CronJobItem {
                 id: "686db22b8c31".into(), name: "飞书工作跟踪日报".into(), schedule: "0 10 * * *".into(), prompt: String::new(),
                 paused: true, last_run_at: Some("2026-12-15T12:39:40+08:00".into()),
+                state: "paused".into(), enabled: false, ..Default::default()
             },
             CronJobItem {
                 id: "job_2".into(), name: "巡检".into(), schedule: "*/30 * * * *".into(), prompt: "检查服务是否正常".into(),
                 paused: false, last_run_at: Some("2026-12-26T09:00:00Z".into()),
+                state: "scheduled".into(), enabled: true, ..Default::default()
             },
             CronJobItem {
                 id: "job_3".into(), name: "每天九点汇总一下昨天的进展和今天的计划".into(), schedule: "0 9 * * *".into(),
                 prompt: "每天九点汇总一下昨天的进展和今天的计划".into(), paused: false, last_run_at: None,
+                state: "scheduled".into(), enabled: true, ..Default::default()
             },
             CronJobItem {
                 id: "job_4".into(), name: "只有 id 没有名字".into(), schedule: "0 8 * * *".into(), prompt: "只有 id 没有名字".into(),
                 paused: true, last_run_at: None,
+                state: "paused".into(), enabled: false, ..Default::default()
             },
         ]);
         // 没有名字、也没有指令的任务
         let unnamed = parse_jobs(&json!({ "data": [ { "id": "x", "schedule": "0 0 * * *" } ] }));
-        assert_eq!(unnamed[0].name, "未命名任务");
+        assert_eq!(unnamed[0].name, "x");
         assert!(parse_jobs(&json!({ "jobs": [] })).is_empty());
         assert!(parse_jobs(&Value::Null).is_empty());
     }
@@ -1208,13 +1378,14 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(&CronJobItem {
-                id: "j".into(), name: "n".into(), schedule: "0 9 * * *".into(), prompt: "p".into(), paused: true, last_run_at: None,
+                id: "j".into(), name: "n".into(), schedule: "0 9 * * *".into(), prompt: "p".into(), paused: true, last_run_at: None, state: "paused".into(), ..Default::default()
             })
             .unwrap(),
-            json!({ "id": "j", "name": "n", "schedule": "0 9 * * *", "prompt": "p", "paused": true, "lastRunAt": null })
+            json!({ "id": "j", "name": "n", "schedule": "0 9 * * *", "prompt": "p", "paused": true, "lastRunAt": null, "state":"paused","enabled":false, "lastStatus":null,"lastError":null,"lastDeliveryError":null,"lastFireError":null,"nextRunAt":null,"deliver":null,"timezone":null })
         );
         assert_eq!(
             serde_json::to_value(RemoteMessageItem {
+                display: Default::default(),
                 id: "1".into(), role: "user".into(), content: "c".into(), steer: false, created_at_ms: 5,
             })
             .unwrap(),
@@ -1320,6 +1491,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_history_never_guesses_a_producer_from_user_text_or_display_kind() {
+        let (url, _) = spawn_mock(|_, path, _, _| {
+            assert_eq!(path, "/api/sessions/cli/messages");
+            json_reply(200, r#"{"data":[
+                {"role":"user","id":80,"display_kind":"internal_notification","content":"⚠️ same"},
+                {"role":"user","id":81,"content":"⚠️ same"},
+                {"role":"user","id":82,"display_kind":"hidden","content":"hidden"},
+                {"role":"user","id":83,"display_kind":"steer","content":"more"}
+            ]}"#)
+        }).await;
+        let rows = fetch_session_messages(&Client::new(), &profile(&url), "cli").await.unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].display.presentation.as_deref(), Some("notice"));
+        assert_eq!(rows[0].display.remote_row_id.as_deref(), Some("80"));
+        assert_eq!(rows[0].display.producer, None);
+        assert_eq!(rows[0].display.notification_category, None);
+        assert_eq!(rows[1].display.presentation, None);
+        assert!(rows[2].steer);
+    }
+
+    #[tokio::test]
     async fn session_errors_do_not_retry_on_the_base_node() {
         for status in [401, 404, 500, 200] {
             let (url, log) = spawn_mock(move |_, _, _, _| json_reply(status, "{}")).await;
@@ -1347,7 +1539,7 @@ mod tests {
         let messages = fetch_session_messages(&Client::new(), &profile(&base_url), "abc/x").await;
         assert_eq!(
             messages.unwrap(),
-            vec![RemoteMessageItem { id: "1".into(), role: "user".into(), content: "hi".into(), steer: false, created_at_ms: 10000 }]
+            vec![RemoteMessageItem { display: MessageDisplay { remote_row_id: Some("1".into()), ..Default::default() }, id: "1".into(), role: "user".into(), content: "hi".into(), steer: false, created_at_ms: 10000 }]
         );
         assert_eq!(log.lock().unwrap()[0].1, "/api/sessions/abc%2Fx/messages");
 
@@ -1528,8 +1720,8 @@ mod tests {
             match (method, path) {
                 ("POST", "/api/jobs") => json_reply(200, "{\"job\":{\"id\":\"new_1\"}}"),
                 ("POST", "/api/jobs/new_1/run") => json_reply(200, "{\"job\":{\"id\":\"new_1\"}}"),
-                ("POST", "/api/jobs/new_1/pause") => json_reply(200, "{}"),
-                ("POST", "/api/jobs/new_1/resume") => json_reply(200, "{}"),
+                ("POST", "/api/jobs/new_1/pause") => json_reply(200, r#"{"job":{"id":"new_1"}}"#),
+                ("POST", "/api/jobs/new_1/resume") => json_reply(200, r#"{"job":{"id":"new_1"}}"#),
                 ("DELETE", "/api/jobs/new_1") => json_reply(200, "{\"ok\":true}"),
                 _ => json_reply(404, "{}"),
             }
@@ -1538,7 +1730,7 @@ mod tests {
         let client = Client::new();
         let node = profile(&base_url);
 
-        create_cron_job(&client, &node, " 巡检 ".into(), " */30 * * * * ".into(), " 检查服务 ".into())
+        create_cron_job(&client, &node, " 巡检 ".into(), " */30 * * * * ".into(), " 检查服务 ".into(), None)
             .await
             .unwrap();
         assert_eq!(
@@ -1569,11 +1761,11 @@ mod tests {
         );
         // 名称或表达式为空
         assert_eq!(
-            create_cron_job(&client, &node, "  ".into(), "0 9 * * *".into(), "p".into()).await,
+            create_cron_job(&client, &node, "  ".into(), "0 9 * * *".into(), "p".into(), None).await,
             Err("任务名称和 Cron 表达式都不能为空".to_string())
         );
         assert_eq!(
-            create_cron_job(&client, &node, "n".into(), "  ".into(), "p".into()).await,
+            create_cron_job(&client, &node, "n".into(), "  ".into(), "p".into(), None).await,
             Err("任务名称和 Cron 表达式都不能为空".to_string())
         );
     }
@@ -1586,7 +1778,7 @@ mod tests {
         let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(501, "{\"error\":\"Cron module not available\"}")).await;
         let node = profile(&base_url);
         assert_eq!(
-            create_cron_job(&client, &node, "n".into(), "0 9 * * *".into(), "p".into()).await,
+            create_cron_job(&client, &node, "n".into(), "0 9 * * *".into(), "p".into(), None).await,
             Err("当前服务端版本不支持管理定时任务".to_string())
         );
         for action in ["run", "pause", "resume"] {
@@ -1614,17 +1806,17 @@ mod tests {
         let (base_url, _) = spawn_mock(|_, _, _, _| json_reply(400, "{\"error\":\"Invalid cron expression\"}")).await;
         let node = profile(&base_url);
         assert_eq!(
-            create_cron_job(&client, &node, "n".into(), "every day".into(), "p".into()).await,
-            Err("Hermes 返回 HTTP 400: Invalid cron expression".to_string())
+            create_cron_job(&client, &node, "n".into(), "every day".into(), "p".into(), None).await,
+            Err("cron_http_400".to_string())
         );
         assert_eq!(
             control_cron_job(&client, &node, "ghost", "run").await,
-            Err("Hermes 返回 HTTP 400: Invalid cron expression".to_string())
+            Err("cron_http_400".to_string())
         );
 
         // 没有服务在听
         let closed = crate::test_support::unique_port();
-        let err = create_cron_job(&client, &profile(&format!("http://127.0.0.1:{closed}")), "n".into(), "0 9 * * *".into(), "p".into())
+        let err = create_cron_job(&client, &profile(&format!("http://127.0.0.1:{closed}")), "n".into(), "0 9 * * *".into(), "p".into(), None)
             .await
             .unwrap_err();
         assert!(err.starts_with("请求 /api/jobs 失败: 无法连接"), "{err}");

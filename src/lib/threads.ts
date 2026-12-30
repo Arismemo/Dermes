@@ -35,6 +35,9 @@ export function normalizeModelOverride(raw: unknown, models: ModelOption[] = [])
   return { id, provider, label };
 }
 
+export const isAutomatic = (thread: ChatThread) =>
+  /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "");
+
 export function knownReadOnly(source?: string, archived?: boolean) {
   const origin = typeof source === "string" ? source.trim().toLowerCase() : "";
   return Boolean(archived || (origin && !["api_server", "api", "bot_room"].includes(origin)));
@@ -74,7 +77,9 @@ export function sanitizeStoredThreads(raw: unknown, t: Translator = defaultTrans
     const messages: ChatMessage[] = [];
     for (const rawMessage of item.messages as unknown[]) {
       if (!isRecord(rawMessage)) continue;
-      const message = rawMessage as unknown as ChatMessage;
+      const { display_metadata: _, displayMetadata: __, ...safe } = rawMessage;
+      const message = safe as unknown as ChatMessage;
+      if (message.displayKind === "hidden") continue;
       const closed = closePendingPrompts(message, "aborted");
       messages.push({
         ...closed,
@@ -131,7 +136,7 @@ export function sanitizeStoredThreads(raw: unknown, t: Translator = defaultTrans
 export function historyTurnsOf(messages: ChatMessage[]): HistoryTurn[] {
   const turns: HistoryTurn[] = [];
   for (const message of messages) {
-    if (!message.content.trim()) continue;
+    if (!message.content.trim() || message.presentation === "notice") continue;
     if (message.role === "user") {
       // 附件正文没有跟过来，至少让模型知道当时带过哪些文件
       const note =

@@ -85,17 +85,24 @@ export function reconcileThreadsAfterDegradedFallback({
       continue;
     }
     if ((mirror.updatedAt ?? 0) >= (disk.updatedAt ?? 0)) {
+      // A fallback mirror can predate a shard's display upgrade even at the same timestamp.
+      const notices = new Map(disk.messages.filter(m => m.presentation === "notice" && m.remoteRowId)
+        .map(m => [m.remoteRowId, m]));
       const diskImagesByMsg = new Map(
         disk.messages.filter((m) => m.images?.length).map((m) => [m.id, m.images])
       );
-      const hydratedMirror: ChatThread = diskImagesByMsg.size
+      const hydratedMirror: ChatThread = diskImagesByMsg.size || notices.size
         ? {
             ...mirror,
-            messages: mirror.messages.map((m) =>
-              !m.images?.length && diskImagesByMsg.has(m.id)
-                ? { ...m, images: diskImagesByMsg.get(m.id) }
-                : m
-            ),
+            messages: mirror.messages.map(m => {
+              const note = m.remoteRowId && notices.get(m.remoteRowId);
+              const images = m.images?.length ? m.images : diskImagesByMsg.get(m.id);
+              if (note && !m.presentation && m.role === note.role && !m.steer) {
+                const { presentation, notificationCategory, displayKind, producer } = note;
+                return { ...m, images, presentation, notificationCategory, displayKind, producer };
+              }
+              return images === m.images ? m : { ...m, images };
+            }),
           }
         : mirror;
       resultById.set(mirror.id, hydratedMirror);

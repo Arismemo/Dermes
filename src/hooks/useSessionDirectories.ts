@@ -1,3 +1,5 @@
+import { failedPreview, refusalText, sessionRefusal } from "../lib/sessionRecovery";
+import { useGatewayChanges } from "./useGatewayChanges";
 import type { ProvidersWorkspaceState } from "../lib/providerStudio";
 import type { Translator } from "../lib/i18n";
 import { sameThread } from "../lib/turnVariants";
@@ -28,17 +30,21 @@ export function useSessionSnapshot() {
   // 服务端浏览态不写入本地消息库。仅在用户发送时把快照纳入对话。
   const [preview, setPreview] = useState<ChatThread | null>(null);
   const [reading, setReading] = useState(false);
+  const [mounted, setMounted] = useState<string | null>(null);
+  const [mountReason, setMountReason] = useState<string | null>(null);
   const [readError, setReadError] = useState("");
   const selection = useRef(0);
   const restoreLanding = useRef(false);
   const remembered = useRef(new Map<string, ChatThread>());
   const clearSnapshot = useCallback(() => {
     setPreview(null);
+    setMounted(null);
     setReading(false);
+    setMountReason(null);
     setReadError("");
   }, []);
   return {
-    preview, setPreview, reading, setReading, readError, setReadError, selection, restoreLanding, remembered,
+    mountReason, setMountReason, mounted, setMounted, preview, setPreview, reading, setReading, readError, setReadError, selection, restoreLanding, remembered,
     clearSnapshot,
   };
 }
@@ -71,7 +77,7 @@ export function useSessionDirectories({
   const scopedBotId = botForSpace(activeSpaceId) ?? "default";
   const round = activeSpaceId === "roundtables";
   const {
-    preview, setPreview, reading, setReading, setReadError, selection, restoreLanding, remembered,
+    preview, setPreview, reading, setReading, setMountReason, setReadError, selection, restoreLanding, remembered,
   } = snapshot;
   const {
     activeRequestId, activeRequestIdRef, streamingRef, streamingThreadIdRef, sendPendingRef, roundtableRef, restoring,
@@ -156,7 +162,9 @@ export function useSessionDirectories({
       });
       if (!stale()) cacheDirectory(key, mergePage(previous, page, offset, botId, translator.current));
     } catch (err) {
-      if (!stale()) cacheDirectory(key, directoryFailure(previous, "error", offset, botId, errorText(err), translator.current));
+      const refusal = sessionRefusal(err, profileId, botId);
+      const message = refusal ? refusalText(refusal, translator.current) : errorText(err);
+      if (!stale()) cacheDirectory(key, directoryFailure(previous, "error", offset, botId, message, translator.current));
     }
   }, [cacheDirectory]);
 
@@ -204,7 +212,7 @@ export function useSessionDirectories({
     if (connection?.ok) void loadPage(activeProfileId, "default");
   }, [activeProfileId, connection?.ok, connection?.activeTransport, revision, loadPage]);
   useEffect(() => {
-    if (connection?.ok && !round && scopedBotId !== "default" && !directoryRef.current[scope]?.status) {
+    if (connection?.ok && !round && scopedBotId !== "default" && (native || !directoryRef.current[scope]?.status)) {
       void loadPage(activeProfileId, scopedBotId);
     }
   }, [activeProfileId, scopedBotId, scope, round, connection?.ok, connection?.activeTransport, loadPage]);
@@ -214,36 +222,57 @@ export function useSessionDirectories({
   }, [revision]);
 
   // 同步历史只能替换当前快照。后台刷新不派发任何导航事件。
-  const readThread = useCallback((thread: ChatThread) => {
+  const readThread = useCallback((thread: ChatThread, background = false) => {
     const { profileId, remoteSessionId: sessionId } = thread;
     const botId = thread.botId ?? "default";
     if (profileId !== navRef.current.activeProfileId || navRef.current.activeThreadId !== thread.id ||
         streamingThreadIdRef.current === thread.id) return;
     const seq = ++selection.current;
-    setRollbackOpen(false);
+    if (!background) setRollbackOpen(false);
     if (!sessionId && !thread.isCanonicalBotChat) return;
     if (sessionId && !thread.isCanonicalBotChat) {
       remembered.current.set(scopeKey(profileId, botId, ""), { ...thread, messages: [] });
     }
+    snapshot.setMounted(null);
     setPreview(thread);
     const key = scopeKey(profileId, botId, "");
     if (!sessionId || accessDenied(directoryRef.current[key])) { setReading(false); return; }
+    setMountReason(null);
     setReadError("");
     setReading(true);
     invoke<LoadedSessionDetail | RemoteMessageItem[]>("load_remote_session", { profileId, botId, sessionId })
       .then(items => {
         if (seq !== selection.current || streamingThreadIdRef.current === thread.id) return;
         if (accessDenied(directoryRef.current[key])) return;
-        const sync = (t: ChatThread) => applySessionDetail(t, items);
-        setPreview(prev => prev?.id === thread.id && prev.remoteSessionId === sessionId ? sync(prev) : prev);
-        if (thread.isCanonicalBotChat || thread.messages.some(m => m.additions?.length)) {
-          setThreads(prev => prev.map(t => t.id === thread.id && t.remoteSessionId === sessionId &&
-            t.messages === thread.messages ? sync(t) : t));
-        }
+        const next = applySessionDetail(thread, items);
+        snapshot.setMounted(scopeKey(profileId, botId, Array.isArray(items) ? sessionId : items.sessionId || sessionId));
+        setPreview(prev => prev?.id === thread.id && prev.remoteSessionId === sessionId ? next : prev);
+        // Update only existing shards. Browsing a remote-only row must not create a local copy.
+        setThreads(prev => prev.map(t => {
+          if (!sameThread(t, thread) || t.remoteSessionId !== sessionId || t.messages !== thread.messages) return t;
+          return t.isCanonicalBotChat || t.messages.some(m => m.additions?.length) ||
+            next.messages.some(m => m.presentation === "notice") ? {
+              ...t, messages: next.messages, lastResponseId: next.lastResponseId,
+              remoteSessionId: next.remoteSessionId, sessionModel: next.sessionModel, sessionProvider: next.sessionProvider,
+            } : t;
+        }));
       })
       .catch(err => {
         if (seq !== selection.current) return;
-        recordDenial(profileId, botId, err);
+        const refusal = sessionRefusal(err, profileId, botId);
+        const cached = failedPreview(thread, err);
+        if (refusal && cached && !accessDenied(directoryRef.current[key])) {
+          setPreview(cached);
+          setMountReason(refusal.reason);
+          setReadError(refusalText(refusal, translator.current));
+          // Pin a roster-only canonical binding even if a later list omits it.
+          if (thread.isCanonicalBotChat) setThreads(prev => {
+            const { thread: main, nextThreads } = ensureCanonicalBotThread(prev, profileId, { id: botId });
+            return nextThreads.map(t => t.id === main.id && !t.remoteSessionId ? { ...t, remoteSessionId: sessionId } : t);
+          });
+          return;
+        }
+        recordDenial(profileId, botId, err, false, true);
         if (!accessDenied(directoryRef.current[key])) setReadError(errorText(err));
       })
       .finally(() => { if (seq === selection.current) setReading(false); });
@@ -310,7 +339,7 @@ export function useSessionDirectories({
       const profileId = navRef.current.activeProfileId;
       const key = scopeKey(profileId, botId, "");
       const entry = directoryRef.current[key];
-      if (accessDenied(entry)) return Promise.reject(entry.error);
+      if (accessDenied(entry) || entry?.status === "error") return Promise.reject(entry.error);
       // 同一位分身的绑定不并发：两个请求都查不到会话的话，会建出两个 "Bot Chat"
       const inFlight = botChatBindsRef.current.get(key);
       if (inFlight) return inFlight;
@@ -411,19 +440,19 @@ export function useSessionDirectories({
       }
       pendingFocusRefreshRef.current = false;
       // 活动轮次仍由原连接处理。刷新下一轮的通道，但不覆盖流中的历史。
-      if (!streamingRef.current) refreshSessions();
+      if (!native && !streamingRef.current) refreshSessions();
       void refreshHealth(true);
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshHealth, inspectorRef, modalBlockingRef]);
+  }, [refreshHealth, inspectorRef, modalBlockingRef, native]);
 
   useEffect(() => {
     if (modalBlockingRefresh || Boolean(inspectorRef.current) || !pendingFocusRefreshRef.current) return;
     pendingFocusRefreshRef.current = false;
-    if (!streamingRef.current) refreshSessions();
+    if (!native && !streamingRef.current) refreshSessions();
     void refreshHealth(true);
-  }, [modalBlockingRefresh, refreshHealth, inspectorRef]);
+  }, [modalBlockingRefresh, refreshHealth, inspectorRef, native]);
 
   function profilesChanged(next: BootstrapState, id: string) {
     onBootstrap(next);
@@ -489,11 +518,18 @@ export function useSessionDirectories({
   useEffect(() => {
     const syncMirror = () => {
       if (inspectorRef.current || restoring.current || denied || !currentThread?.remoteSessionId || streamingRef.current || reading || sendPendingRef.current) return;
-      if (currentThread.messages.every(m => m.id.startsWith("rm_"))) readThread(currentThread);
+      if (!native && currentThread.messages.every(m => m.id.startsWith("rm_"))) readThread(currentThread);
     };
     window.addEventListener("focus", syncMirror);
     return () => window.removeEventListener("focus", syncMirror);
-  }, [currentThread, denied, reading, readThread]);
+  }, [currentThread, denied, reading, readThread, native]);
+  const gatewayRevision = useGatewayChanges(activeProfileId, scopedBotId,
+    native && !!connection?.ok && !round && !denied, !!activeRequestId || reading, () => {
+      if (streamingRef.current || sendPendingRef.current || restoring.current) return false;
+      void loadPage(activeProfileId, scopedBotId);
+      if (currentThread?.remoteSessionId && !snapshot.readError) readThread(currentThread, true);
+      return true;
+    });
   const remoteTime = listing?.rows.find(r => r.id === currentRow?.remoteSessionId)?.updatedAtMs ?? 0;
   const remoteChanged = currentThread && !reading && !activeRequestId &&
     currentThread.messages.some(m => !m.id.startsWith("rm_")) &&
@@ -514,7 +550,7 @@ export function useSessionDirectories({
     connection, native, checkingHealth, switchingProfileRef, botsWorkspace, setBotsWorkspace, bots, botsRef,
     catalog, models, refreshProviders, scope, directories, directoryRef, listing, denied, reservations,
     localThreads, visibleThreads, rows, main, currentThread, currentMessages, blockedByRecovery,
-    remoteChanged, syncRemote,
+    gatewayRevision, remoteChanged, syncRemote,
     loadPage, readThread, openThread, bindBotChat, recordDenial,
     refreshBots, refreshHealth, refreshSessions, profilesChanged, handleBotDeleted,
   };

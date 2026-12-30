@@ -79,7 +79,7 @@ export function completedPairs(messages: ChatMessage[]) {
   const pairs: [ChatMessage, ChatMessage][] = [];
   let question: ChatMessage | undefined;
   for (const m of messages) {
-    if (m.steer) continue;
+    if (m.steer || m.presentation === "notice") continue;
     const visible = m.status === "done" && m.content.trim();
     if (m.role === "user") question = visible ? m : undefined;
     else {

@@ -28,7 +28,7 @@ export function sameGroup(a: ChatThread, b: ChatThread) {
 export function editableTurn(thread: ChatThread, index: number) {
   const msg = thread.messages[index], answer = thread.messages[index + 1];
   return !thread.participantBotIds && !thread.archived && !thread.readOnly && !thread.pausedUnknown &&
-    !thread.recoveredApprovals?.length && msg?.role === "user" && msg.status === "done" && !msg.steer &&
+    !thread.recoveredApprovals?.length && msg?.role === "user" && msg.presentation !== "notice" && msg.status === "done" && !msg.steer &&
     answer?.role === "assistant" && answer.status === "done";
 }
 
@@ -61,14 +61,14 @@ export function getTurnVariantCarousel(
   userMessageIndex: number
 ): TurnVariantCarousel | null {
   const targetMsg = currentThread.messages[userMessageIndex];
-  if (!targetMsg || targetMsg.role !== "user") return null;
+  if (!targetMsg || targetMsg.role !== "user" || targetMsg.presentation === "notice") return null;
 
   if (!currentThread.branchGroupId) return null;
   const siblings = allProfileThreads.filter(
     (t) =>
       sameGroup(t, currentThread) &&
       t.messages.length > userMessageIndex &&
-      t.messages[userMessageIndex].role === "user" &&
+      t.messages[userMessageIndex].role === "user" && t.messages[userMessageIndex].presentation !== "notice" &&
       sharesMessagePrefix(currentThread.messages, t.messages, userMessageIndex)
   );
 

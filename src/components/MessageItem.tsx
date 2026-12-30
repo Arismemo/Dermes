@@ -1,3 +1,4 @@
+import { MonitorHelp, isBlockedMonitor, type ProxyScope } from "./CronDiagnostics";
 import { InspectableImage } from "./ImageLightboxModal";
 import { isAnnotatablePlanMessage, type PlanAnnotationItem } from "../lib/structuredFeedback";
 import { PlanAnnotationPopover } from "./PlanAnnotationPopover";
@@ -34,6 +35,7 @@ export interface ReviewActions {
   onAnnotate: (item: PlanAnnotationItem) => void;
 }
 interface MessageItemProps {
+  proxyScope?: ProxyScope;
   review?: ReviewActions;
   artifactScope?: ArtifactScope | null;
   onResize?: () => void;
@@ -56,7 +58,7 @@ interface MessageItemProps {
 }
 
 export const MessageItem: React.FC<MessageItemProps> = React.memo(
-  ({ message, review, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onRespondClarify, onForkFromHere, onContinueIncomplete }) => {
+  ({ message, proxyScope, review, variants, index, artifactScope, onResize, autoExpandTrace, childScope, onOpenContext, onRollback, onLearnFromMessage, onDecideApproval, onRespondClarify, onForkFromHere, onContinueIncomplete }) => {
     const { t, locale } = useI18n();
     const walkthrough = React.useMemo(() => extractWalkthroughDigest(message), [message]);
     const rollback = onRollback && fileTurn(message);
@@ -67,6 +69,23 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     };
+
+    if (message.presentation === "notice") {
+      const diagnostic = message.notificationCategory === "diagnostic";
+      return <aside data-message-id={message.id} data-notice={message.notificationCategory ?? "neutral"}
+        className={"my-3 max-w-[92%] rounded-xl border px-4 py-3 text-[13px] " +
+          (diagnostic ? "border-amber-500/25 bg-amber-500/[.06]" : "border-zinc-500/15 bg-zinc-500/[.04]")}>
+        <header className="flex items-center gap-2 text-xs mb-1.5 text-zinc-600 dark:text-zinc-300">
+          {diagnostic && <AlertCircle size={14} className="text-amber-600 dark:text-amber-400"/>}
+          {t(message.producer === "cron" ? "cron.source" : "cron.system")}
+          {message.notificationCategory && <span>· {t(diagnostic ? "cron.diagnostic" : "cron.result")}</span>}
+          {!!message.createdAt && <time className="ml-auto tabular-nums">{new Date(message.createdAt).toLocaleString(locale)}</time>}
+        </header>
+        <div className="selectable-text whitespace-pre-wrap break-words">{message.content}</div>
+        {diagnostic && message.producer === "cron" && isBlockedMonitor(message.content) &&
+          <MonitorHelp scope={proxyScope}/>}
+      </aside>;
+    }
 
     if (message.role === "user") {
       return (
