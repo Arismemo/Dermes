@@ -88,6 +88,7 @@ export function buildSlashCatalog({ isGateway, botCount, isCanonicalBotChat, ski
     { command: "/new", group: "control", aliases: ["reset"], title: t(isCanonicalBotChat ? "slash.reset" : "slash.new"),
       shortcut: isCanonicalBotChat ? undefined : "⌘N" },
     { command: "/settings", group: "control", aliases: ["prefs"], title: t("slash.settings"), shortcut: "⌘," },
+    { command: "/providers", group: "control", aliases: ["provider"], title: t("providers.title") },
     { command: "/theme", group: "control", aliases: ["appearance"], title: t("slash.theme"), argPlaceholder: THEME_ARG_PLACEHOLDER },
     { command: "/rollback", group: "workspace", aliases: ["checkpoint", "restore", "undo"], title: t("slash.rollback"), disabledReason },
     { command: "/ctx", group: "workspace", aliases: ["context", "tokens"], title: t("slash.ctx") },

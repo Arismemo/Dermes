@@ -1,6 +1,7 @@
 //! Per-profile skill management. Capabilities come from the pinned transport, never the webview.
 mod cli;
-mod files;
+pub(crate) use cli::remote_python;
+pub(crate) mod files;
 #[cfg(test)]
 pub(crate) mod tests;
 

@@ -66,7 +66,7 @@ pub(super) fn directory(path: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn profile(root: &Path, bot: &str) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn profile(root: &Path, bot: &str) -> Result<(PathBuf, PathBuf)> {
     let root = match root.parent().filter(|p| p.ends_with("profiles")) {
         Some(p) => p.parent().ok_or(UNSAFE)?,
         None => root,
@@ -275,7 +275,7 @@ fn options() -> OpenOptions {
     opts
 }
 
-pub(super) fn read(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     if !checked(path)? {
         return Ok(None);
     }
@@ -304,6 +304,10 @@ pub(super) fn temporary(dir: &Path) -> PathBuf {
 }
 
 pub(super) fn atomic(path: &Path, old: Option<&str>, text: &str) -> Result<()> {
+    publish(path, old, text, false)
+}
+
+pub(crate) fn publish(path: &Path, old: Option<&str>, text: &str, private: bool) -> Result<()> {
     if text.len() as u64 > LIMIT {
         return Err("文件超过 2 MiB".into());
     }
@@ -326,7 +330,7 @@ pub(super) fn atomic(path: &Path, old: Option<&str>, text: &str) -> Result<()> {
             {
                 return Err(UNSAFE.into());
             }
-            f.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777))
+            f.set_permissions(fs::Permissions::from_mode(if private { 0o600 } else { meta.mode() & 0o777 }))
                 .map_err(|_| UNSAFE)?;
         }
         f.write_all(text.as_bytes())

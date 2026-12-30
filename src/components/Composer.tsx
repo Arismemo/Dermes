@@ -78,6 +78,7 @@ export interface ComposerProps {
   onNotify: (text: string) => void;
   sendKeyMode?: SendKeyMode;
   themeState?: SlashThemeState;
+  onOpenProviders?: () => void;
   onOpenSettings?: () => void;
   onCycleTheme?: (mode?: ThemeCommandMode) => void;
   onOpenCommandPalette: (query: string) => void;
@@ -127,7 +128,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSteer,
   onCancel,
   onNotify,
-  onOpenCommandPalette, sendKeyMode = "enter", themeState, onOpenSettings, onCycleTheme,
+  onOpenCommandPalette, sendKeyMode = "enter", themeState, onOpenProviders, onOpenSettings, onCycleTheme,
   focusVersion, onOpenSkills, onOpenRoutines, onOpenMemory,
   onOpenIdentity,
   onOpenRoundtable,
@@ -359,6 +360,9 @@ export const Composer: React.FC<ComposerProps> = ({
       case "plan-toggle":
       case "plan-off":
         update(d => ({ ...d, planMode: command.kind === "plan-toggle" && !d.planMode }));
+        break;
+      case "providers":
+        onOpenProviders?.();
         break;
       case "settings":
         onOpenSettings?.();

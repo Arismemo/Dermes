@@ -25,12 +25,13 @@ type Props = {
   onRefreshBots: () => Promise<void>;
   onNotify: (text: string) => void;
   onOpenSkills: () => void;
+  onOpenProviders?: () => void;
   onOpenMain: () => void;
 };
 
 // The inspector remounts this panel on deliberate identity changes, never on a roster refresh.
 export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex, onCreated,
-  onCancelCreate, onDeleted, onRefreshBots, onNotify, onOpenSkills, onOpenMain }: Props) {
+  onCancelCreate, onDeleted, onRefreshBots, onNotify, onOpenSkills, onOpenProviders, onOpenMain }: Props) {
   const { t } = useI18n();
   const profileId = activeProfile.id;
   const creating = !bot;
@@ -56,6 +57,9 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
     dirty, busy: saving, back: creating ? onCancelCreate : undefined,
     cancelConfirmation: confirming ? () => setConfirming(false) : undefined,
   });
+
+  const manage = !creating && onOpenProviders && <button type="button" data-provider-entry
+    className="text-[11px] hover:underline shrink-0" onClick={onOpenProviders}>{t("providers.manageShort")}</button>;
 
   useEffect(() => {
     if (!local) return;
@@ -145,6 +149,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
 
   if (!local) return <div className="p-5 space-y-3">
     <h3 className="font-medium">{bot?.name} · @{bot?.id}</h3>
+    {manage}
     <p>{bot?.description}</p>
     <p>{[bot?.provider, bot?.model, bot?.reasoningEffort].filter(Boolean).join(" / ") || t("identity.inherit")}</p>
     <p className="text-zinc-500">{t("identity.remote")}</p>
@@ -211,8 +216,10 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
                 {providers.map(name => <option key={name}>{name}</option>)}
               </select>
             </label>}
-            <label className="flex-1 min-w-0">
-              <span className={labelClass}>{t("identity.model")}</span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-baseline justify-between gap-1">
+                <span className={labelClass}>{t("identity.model")}</span>{manage}
+              </div>
               <select aria-label={t("identity.model")} value={modelInput ? modelKeyOf(provider, modelInput) : ""}
                 className={inputClass} onChange={e => {
                   const model = choices.find(m => keyOf(m) === e.target.value);
@@ -226,7 +233,7 @@ export function IdentityTab({ profile: activeProfile, bot, local, offerMultiplex
                   {m.provider && !provider ? m.provider + " / " : ""}{m.label}{m.id !== m.label ? " · " + m.id : ""}
                 </option>)}
               </select>
-            </label>
+            </div>
             {levels.length > 0 && <label className="w-[24%]">
               <span className={labelClass}>{t("identity.reasoning")}</span>
               <select aria-label={t("identity.reasoning")} className={inputClass} value={level}

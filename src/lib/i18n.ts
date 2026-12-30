@@ -1,3 +1,4 @@
+import { PROVIDERS } from "./strings/providers.ts";
 import { CORE_UI } from "./strings/coreUi.ts";
 import { LEARN } from "./strings/learn.ts";
 import { AGENTIC } from "./strings/agentic.ts";
@@ -172,6 +173,7 @@ const zhLabels = {
 export const ZH_CN = {
   ...NATIVE_EVENTS.zh,
   ...KEYCHAIN.zh,
+  ...PROVIDERS.zh,
   ...UPDATES.zh,
   ...EDITORIAL.zh,
   ...LEARN.zh,
@@ -382,6 +384,7 @@ type Dictionary = Record<TranslationKey, string>;
 export const EN_US: Dictionary = {
   ...NATIVE_EVENTS.en,
   ...KEYCHAIN.en,
+  ...PROVIDERS.en,
   ...UPDATES.en,
   ...EDITORIAL.en,
   ...LEARN.en,
@@ -736,6 +739,7 @@ export const EN_US: Dictionary = {
 export const JA_JP: Dictionary = {
   ...NATIVE_EVENTS.ja,
   ...KEYCHAIN.ja,
+  ...PROVIDERS.ja,
   ...UPDATES.ja,
   ...EDITORIAL.ja,
   ...LEARN.ja,

@@ -177,7 +177,7 @@ mod tests {
                 api_key: "secret-key".into(),
                 provider: None,
                 reasoning_effort: None,
-                reasoning_models: vec![],
+                reasoning_models: vec![], custom_models: vec![],
                 bot_keys: Default::default(),
                 credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                 model: "mock".into(),

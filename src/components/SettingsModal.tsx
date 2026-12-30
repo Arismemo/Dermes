@@ -30,6 +30,7 @@ interface Props {
   onSelectProfile: (id: string) => void;
   onRefreshHealth: () => void;
   onProfilesChanged: (next: BootstrapState, id: string) => void;
+  onOpenProviders?: () => void;
   onOpenConfigInEditor: () => void;
 }
 
@@ -45,7 +46,7 @@ const shortcuts: [string, TranslationKey][] = [
 
 export function SettingsModal({ initialTab = "appearance", onClose, preferences: prefs, systemLocale, onUpdatePreferences: update,
   profiles, activeProfileId, connection, checkingHealth, isStreaming, isLocalGateway, onSelectProfile,
-  onRefreshHealth, onProfilesChanged, onOpenConfigInEditor }: Props) {
+  onRefreshHealth, onProfilesChanged, onOpenProviders, onOpenConfigInEditor }: Props) {
   const { t, locale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -225,6 +226,8 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
               </div>;
             })}</div>
             <div className="flex flex-wrap justify-between gap-2 pt-3 border-t border-zinc-500/15">
+              {onOpenProviders && <button data-provider-entry disabled={busy} className="hover:underline"
+                onClick={() => { onClose(); onOpenProviders(); }}>{t("providers.title")}</button>}
               <button className="inline-flex items-center gap-1 hover:underline" onClick={onOpenConfigInEditor}>
                 <ExternalLink size={14}/>{t("settings.advanced.openToml")}
               </button>

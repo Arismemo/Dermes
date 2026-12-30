@@ -1009,7 +1009,7 @@ JSON"#
                 name: "Mock".into(),
                 base_url: "http://127.0.0.1:0".into(),
                 api_key: String::new(),
-                provider: None, reasoning_effort: None, reasoning_models: vec![],
+                provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
                 bot_keys: Default::default(),
                 credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                 model: "mock".into(),

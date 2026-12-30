@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.3.0 - 2026-12-30
+
+### Added
+
+- Manage built-in keys and custom providers for each local or SSH Gateway agent from the model picker, agent inspector, node settings, command palette or `/providers`.
+- Preview Chat Completions, Responses and Anthropic Messages endpoints. Search the probed model list, select a shortlist, enter private IDs, and set context lengths and reasoning support.
+- Register client-side models on HTTP-only nodes and refresh the model picker immediately after saving.
+
+### Changed
+
+- Store provider keys in private `.env` files and expose only key status and variable names. Test saved credentials without retyping them and reject redirects.
+- Migrate edited legacy providers while retaining advanced routing options. Warn when a model has fewer than 64,000 context tokens.
+
+### Fixed
+
+- Keep settings and inspector heights stable, remove session source abbreviations and include theme options and enabled skills in slash completion. Support reading linked skill directories.
+
 ## 1.2.0 - 2026-12-30
 
 ### Added

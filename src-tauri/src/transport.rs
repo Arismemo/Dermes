@@ -647,7 +647,7 @@ mod tests {
             name: "One".into(),
             base_url: "http://127.0.0.1:8642".into(),
             api_key: "node-test".into(),
-            provider: None, reasoning_effort: None, reasoning_models: vec![],
+            provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
             bot_keys: [("coder".into(), "bot-test".into())].into(),
             credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: "test".into(),

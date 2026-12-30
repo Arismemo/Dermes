@@ -32,6 +32,7 @@ import { SidebarMotion } from "./components/SidebarMotion";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
 import { Composer, type ComposerProps } from "./components/Composer";
+import { ProviderStudioModal } from "./components/ProviderStudioModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { NoticeJump } from "./components/NoticeJump";
 import { RoundtableModal } from "./components/RoundtableModal";
@@ -72,6 +73,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const [sidebarPeekOpen, setSidebarPeekOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [rollbackOpen, setRollbackOpen] = useState(false);
+  const [providerBot, setProviderBot] = useState<string>();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<"root" | "compute">("root");
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -133,7 +135,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   }, []);
   const session = useSessionDirectories({
     t: i18n.t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef,
-    modalBlockingRefresh: Boolean(inspector) || settingsOpen,
+    modalBlockingRefresh: Boolean(inspector || providerBot) || settingsOpen,
     showToast, clearToast, setRollbackOpen,
     onBootstrap: applyBootstrap, onProfileReset: () => setSkillRevision(v => v + 1),
   });
@@ -185,6 +187,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     setPaletteOpen(true);
   }, []);
 
+  const openProviders = () => setProviderBot(activeBotId);
   const openCompute = (query = "") => openPalette(query, "compute");
 
   const activeBot =
@@ -368,7 +371,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
       ? extractSessionGrantedTools(currentMessages, currentThread.id, sessionId) : [],
     focusVersion, onOpenSkills: openSkills,
     pressure, onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
-    onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode, themeState: preferences,
+    onOpenProviders: openProviders, onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode, themeState: preferences,
     visible: showChat && !dialogOpen, isGateway: native,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId) || Boolean(stream.submittingState),
@@ -603,7 +606,9 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
           return result;
         } : undefined} />}
       {shortcutsOpen && <ShortcutSheetModal close={() => setShortcutsOpen(false)}/>}
-      {settingsOpen && <SettingsModal initialTab={settingsTab}
+      {providerBot && <ProviderStudioModal key={activeProfileId} profileId={activeProfileId} initialBot={providerBot}
+        bots={bots} onClose={() => setProviderBot(undefined)} onCatalogInvalidated={session.refreshProviders}/>}
+      {settingsOpen && <SettingsModal onOpenProviders={openProviders} initialTab={settingsTab}
         preferences={preferences} onUpdatePreferences={updatePreferences}
         systemLocale={resolveUiLocale("system", systemLocale)}
         onClose={() => setSettingsOpen(false)}
@@ -613,7 +618,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
         onSelectProfile={handleSelectProfile} onRefreshHealth={() => void refreshHealth()}
         onProfilesChanged={session.profilesChanged} onOpenConfigInEditor={handleOpenConfig}
       />}
-      <CommandPalette onTogglePlan={canPlan ? togglePlan : undefined} onOpenSettings={openSettings} onCycleTheme={cycleTheme}
+      <CommandPalette onOpenProviders={openProviders} onTogglePlan={canPlan ? togglePlan : undefined} onOpenSettings={openSettings} onCycleTheme={cycleTheme}
         onOpenContext={openContext} onExport={exportChat}
         onRollback={canRollback ? openRollback : undefined}
         onOpenSkills={openSkills}
@@ -650,7 +655,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
         onOpenConfig={handleOpenConfig}
       />
 
-      {inspector && activeProfile && <AgentInspectorModal key={activeProfileId}
+      {inspector && activeProfile && <AgentInspectorModal onOpenProviders={setProviderBot} key={activeProfileId}
         initial={inspector} profile={activeProfile} scope={skillScope} bots={bots} jobsAvailable={jobsAvailable}
         local={!!botsWorkspace?.isLocalGateway} multiplex={!!botsWorkspace?.multiplexEnabled}
         onClose={() => setInspector(null)} onChanged={refreshSkills} onInsert={insertSkill}

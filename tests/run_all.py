@@ -27,6 +27,8 @@ SUITES = [
     "test_docs.py",
     "test_render_homebrew_cask.py",
     "skills_ssh.py",
+    "providers_ssh.py",
+    "providers_browser.py",
     "security_browser.py",
     "workspace_browser.py",
     "session_browser.py",

@@ -117,6 +117,7 @@ export function skillHintOf(
 
 export type SlashCommand =
   | { kind: "plan-toggle" | "plan-off" }
+  | { kind: "providers" }
   | { kind: "settings" }
   | { kind: "theme"; mode?: import("./preferences.ts").ThemeCommandMode }
   | { kind: "cwd"; path: string }
@@ -152,6 +153,7 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (!rest.length && command === "/plan") return { kind: "plan-toggle" };
   if (!rest.length && command === "/fast") return { kind: "plan-off" };
   if (!rest.length && (command === "/settings" || command === "/prefs")) return { kind: "settings" };
+  if (!rest.length && (command === "/provider" || command === "/providers")) return { kind: "providers" };
   if (command === "/theme") {
     if (!rest.length) return { kind: "theme" };
     const mode = rest[0].toLowerCase();

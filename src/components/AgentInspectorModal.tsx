@@ -29,6 +29,7 @@ interface Props {
   onRefreshBots: () => Promise<void>;
   onCreated: (bot: BotSummary) => void;
   onDeleted: (id: string) => void;
+  onOpenProviders?: (id: string) => void;
   onOpenMain: (id: string) => void;
 }
 
@@ -36,7 +37,7 @@ const chip = "rounded-lg px-2.5 py-1.5 shrink-0 flex items-center gap-1.5 hover:
 const useModalLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailable, local, multiplex,
-  onClose, onChanged, onInsert, onNotify, onRefreshBots, onCreated, onDeleted, onOpenMain }: Props) {
+  onClose, onChanged, onInsert, onNotify, onRefreshBots, onCreated, onDeleted, onOpenProviders, onOpenMain }: Props) {
   const [tab, setTab] = useState(initial.tab);
   const [id, setId] = useState(scope.botId);
   const [creating, setCreating] = useState(!!initial.creating && local);
@@ -141,7 +142,8 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
         </div>
         <InspectorContext.Provider value={{state, request}}>
           <div role="tabpanel" className="flex-1 min-h-0 overflow-auto" key={JSON.stringify([profile.id,profile.baseUrl,id,creating,tab])}>
-            {tab === "identity" && (bot || creating ? <IdentityTab profile={profile} local={local} bot={creating ? undefined : bot}
+            {tab === "identity" && (bot || creating ? <IdentityTab profile={profile}
+              onOpenProviders={onOpenProviders && (() => request(() => { onClose(); onOpenProviders(id); }))} local={local} bot={creating ? undefined : bot}
               offerMultiplex={local && bots.length > 1 && !multiplex} onRefreshBots={onRefreshBots}
               onNotify={onNotify} onCancelCreate={() => setCreating(false)} onOpenSkills={() => setTab("skills")}
               onOpenMain={() => onOpenMain(id)} onCreated={b => { onCreated(b); select(b.id); }}
