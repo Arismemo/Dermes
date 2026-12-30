@@ -81,7 +81,7 @@ interface CommandPaletteProps {
   /** 传空字符串表示恢复默认 */
   onSetWorkingDir: (dir: string) => void;
   onRefreshHealth: () => void;
-  onOpenProviders?: () => void;
+  onOpenProviders?: (origin?: "direct" | "compute") => void;
   onOpenSettings?: () => void;
   onCycleTheme?: (mode?: ThemeCommandMode) => void;
   onOpenConfig: () => void;
@@ -499,7 +499,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     const studio: PaletteAction = {
       id: "open-providers", label: t("providers.manageEntry"), hint: "/providers", icon: <Server size={16}/>,
-      run: () => { onClose(); onOpenProviders?.(); },
+      run: () => { onClose(); onOpenProviders?.("direct"); },
     };
     if (slash?.kind === "providers") return [studio];
     const settings: PaletteAction = {
@@ -798,7 +798,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               <div className="py-6 text-center text-xs text-zinc-400">
                 {computeMode && !models.length && onOpenProviders
                   ? <button data-provider-entry className="text-zinc-700 dark:text-zinc-200 hover:underline"
-                      onClick={() => { onClose(); onOpenProviders(); }}>{t("providers.first")}</button>
+                      onClick={() => onOpenProviders("compute")}>{t("providers.first")}</button>
                   : t("lens.empty")}
               </div>
             ) : (
@@ -874,7 +874,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
         {computeMode && !!models.length && onOpenProviders && <button data-provider-entry
           className="shrink-0 flex items-center gap-2 px-4 py-2 border-t border-zinc-500/15 text-xs hover:bg-zinc-500/10"
-          onClick={() => { onClose(); onOpenProviders(); }}>
+          onClick={() => onOpenProviders("compute")}>
           <Plus size={14}/>{t("providers.manageEntry")}<span className="ml-auto text-zinc-500">/providers</span>
         </button>}
         {/* 底部内聚诊断栏：平时零打扰，按需一眼看清节点健康度 */}

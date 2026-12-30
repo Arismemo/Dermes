@@ -190,8 +190,9 @@ async fn probe_hydrates_saved_secret_and_rejects_redirects_bad_auth_and_limits()
     );
     e.editing = true;
     let result = probe::run(&d.load(), &e).await.unwrap();
-    assert_eq!(result.len(), 2);
-    assert_eq!(result[0], model("a"));
+    assert_eq!(result.models.len(), 2);
+    assert_eq!(result.models[0], model("a"));
+    assert!(result.latency_ms < 8_000);
     e.base_url = "https://other.example".into();
     assert_eq!(probe::run(&d.load(), &e).await.unwrap_err(), "origin");
     e.api_mode = "chat_completions".into();
@@ -270,4 +271,40 @@ fn new_slug_never_inherits_orphaned_credentials_or_clobbers_unrelated_yaml() {
     d.put(".env", "PROVIDER_AI_ROUTER_API_KEY=orphan\n");
     assert_eq!(d.load().change(&edit()), Err("conflict"));
     assert_eq!(d.get("config.yaml"), original);
+}
+
+#[test]
+fn delete_custom_cleans_unshared_dedicated_key_and_preserves_shared_key() {
+    let d = Sandbox::new();
+    d.put(".env", "# header\nKEEP_OTHER=1\n");
+    let mut e1 = edit();
+    e1.id = "solo-gw".into();
+    e1.name = "Solo".into();
+    e1.api_key = "solo-secret".into();
+    d.load().change(&e1).unwrap();
+    assert!(d.get(".env").contains("PROVIDER_SOLO_GW_API_KEY=solo-secret\n"));
+
+    let mut del_solo = Edit {
+        action: "delete_custom".into(),
+        id: "solo-gw".into(),
+        editing: true,
+        ..Default::default()
+    };
+    d.load().change(&del_solo).unwrap();
+    assert_eq!(d.get(".env"), "# header\nKEEP_OTHER=1\n");
+    assert!(d.load().list("default").custom_providers.is_empty());
+
+    // Shared key_env across two custom providers must NOT be removed when deleting one of them.
+    d.put(
+        "config.yaml",
+        "providers:\n  gw-a:\n    name: A\n    base_url: https://example.com/v1\n    key_env: PROVIDER_GW_A_API_KEY\n    models: {m1: {}}\n  gw-b:\n    name: B\n    base_url: https://example.com/v1\n    key_env: PROVIDER_GW_A_API_KEY\n    models: {m2: {}}\n",
+    );
+    d.put(".env", "PROVIDER_GW_A_API_KEY=shared-val\n");
+    del_solo.id = "gw-a".into();
+    d.load().change(&del_solo).unwrap();
+    assert_eq!(d.get(".env"), "PROVIDER_GW_A_API_KEY=shared-val\n");
+    del_solo.id = "gw-b".into();
+    d.load().change(&del_solo).unwrap();
+    // gw-b's dedicated key would be PROVIDER_GW_B_API_KEY, so PROVIDER_GW_A_API_KEY is treated as custom/shared and kept.
+    assert_eq!(d.get(".env"), "PROVIDER_GW_A_API_KEY=shared-val\n");
 }

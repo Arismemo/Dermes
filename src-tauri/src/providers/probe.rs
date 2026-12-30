@@ -1,5 +1,5 @@
 use super::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 pub(super) fn base(raw: &str) -> Result<String> {
@@ -35,7 +35,7 @@ pub(super) fn same_origin(row: &Y, url: &str) -> Result<()> {
     }
     Ok(())
 }
-pub(super) async fn run(store: &Store, e: &Edit) -> Result<Vec<ConfiguredModelEntry>> {
+pub(super) async fn run(store: &Store, e: &Edit) -> Result<ProbeModelsResult> {
     e.validate()?;
     let mut base = base(&e.base_url)?;
     if !regex::Regex::new(r"(?i)/v\d+(beta\d*)?$")
@@ -67,6 +67,7 @@ pub(super) async fn run(store: &Store, e: &Edit) -> Result<Vec<ConfiguredModelEn
     } else if !key.is_empty() {
         req = req.bearer_auth(&key)
     }
+    let started = Instant::now();
     let mut response = req.send().await.map_err(|_| "network")?;
     match response.status().as_u16() {
         200..=299 => (),
@@ -89,6 +90,7 @@ pub(super) async fn run(store: &Store, e: &Edit) -> Result<Vec<ConfiguredModelEn
         }
         body.extend_from_slice(&bytes)
     }
+    let latency_ms = started.elapsed().as_millis() as u64;
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "response")?;
     let mut found = BTreeMap::new();
     for m in value["data"].as_array().ok_or("response")? {
@@ -114,5 +116,8 @@ pub(super) async fn run(store: &Store, e: &Edit) -> Result<Vec<ConfiguredModelEn
                         .is_some_and(|a| !a.is_empty()),
             });
     }
-    Ok(found.into_values().collect())
+    Ok(ProbeModelsResult {
+        latency_ms,
+        models: found.into_values().collect(),
+    })
 }

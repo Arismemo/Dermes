@@ -7,6 +7,7 @@ import re
 import signal
 import stat
 import tempfile
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -145,10 +146,12 @@ def probe(url, mode, key, fresh):
         raise Error("network")
     signal.signal(signal.SIGALRM, timeout)
     signal.alarm(8)
+    started = time.monotonic()
     try:
         req = Request(url + "/models", headers=headers)
         with build_opener(NoRedirect()).open(req, timeout=8) as res:
             data = res.read(LIMIT + 1)
+        latency_ms = int((time.monotonic() - started) * 1000)
     except HTTPError as exc:
         if exc.code in (401, 403):
             raise Error("missing" if not key else "newRejected" if fresh else "savedRejected")
@@ -174,7 +177,7 @@ def probe(url, mode, key, fresh):
         found.setdefault(mid, dict(id=mid, contextLength=n if type(n) is int and n > 0 else None,
                                    supportsReasoning=bool(item.get("reasoning") or item.get("supports_reasoning")
                                                           or item.get("supported_reasoning_levels"))))
-    return [found[k] for k in sorted(found)]
+    return dict(latencyMs=latency_ms, models=[found[k] for k in sorted(found)])
 
 
 def slug_of(row):
@@ -311,6 +314,14 @@ def main(req):
             cfg["model"].update(default=default, provider=slug, api_mode=mode, base_url=url)
     else:
         require(action == "delete_custom" and editing, "invalid")
+        dedicated_key = "PROVIDER_" + slug.upper().replace("-", "_") + "_API_KEY"
+        current_key = credential(slug, row, env)[0]
+        other_rows = {s: v for s, v in rows.items() if s != slug}
+        if (current_key == dedicated_key
+                and dedicated_key in env
+                and all(b["keyEnv"] != dedicated_key for b in builtins.values())
+                and all(credential(s, v, env)[0] != dedicated_key for s, v in other_rows.items())):
+            pending = patch(original, dedicated_key, "")
         modern.pop(slug, None)
     if legacy:
         cfg["custom_providers"] = [v for v in legacy if slug_of(v) != slug]

@@ -13,7 +13,7 @@ import { RoutinesTab } from "./inspector/RoutinesTab";
 
 const tabs = ["identity", "skills", "memory", "routines"] as const;
 type Tab = typeof tabs[number];
-export type InspectorEntry = { tab: Tab; entry?: SkillEntry; creating?: boolean };
+export type InspectorEntry = { tab: Tab; entry?: SkillEntry; creating?: boolean; botId?: string };
 interface Props {
   initial: InspectorEntry;
   profile: ProfilePublic;
@@ -29,7 +29,7 @@ interface Props {
   onRefreshBots: () => Promise<void>;
   onCreated: (bot: BotSummary) => void;
   onDeleted: (id: string) => void;
-  onOpenProviders?: (id: string) => void;
+  onOpenProviders?: (id: string, tab: Tab) => void;
   onOpenMain: (id: string) => void;
 }
 
@@ -39,7 +39,7 @@ const useModalLayoutEffect = typeof window === "undefined" ? useEffect : useLayo
 export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailable, local, multiplex,
   onClose, onChanged, onInsert, onNotify, onRefreshBots, onCreated, onDeleted, onOpenProviders, onOpenMain }: Props) {
   const [tab, setTab] = useState(initial.tab);
-  const [id, setId] = useState(scope.botId);
+  const [id, setId] = useState(initial.botId ?? scope.botId);
   const [creating, setCreating] = useState(!!initial.creating && local);
   const [skillCount, setSkillCount] = useState<number>();
   const [routineCount, setRoutineCount] = useState<number>();
@@ -143,7 +143,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
         <InspectorContext.Provider value={{state, request}}>
           <div role="tabpanel" className="flex-1 min-h-0 overflow-auto" key={JSON.stringify([profile.id,profile.baseUrl,id,creating,tab])}>
             {tab === "identity" && (bot || creating ? <IdentityTab profile={profile}
-              onOpenProviders={onOpenProviders && (() => request(() => { onClose(); onOpenProviders(id); }))} local={local} bot={creating ? undefined : bot}
+              onOpenProviders={onOpenProviders && (() => request(() => onOpenProviders(id, tab)))} local={local} bot={creating ? undefined : bot}
               offerMultiplex={local && bots.length > 1 && !multiplex} onRefreshBots={onRefreshBots}
               onNotify={onNotify} onCancelCreate={() => setCreating(false)} onOpenSkills={() => setTab("skills")}
               onOpenMain={() => onOpenMain(id)} onCreated={b => { onCreated(b); select(b.id); }}

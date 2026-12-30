@@ -101,6 +101,12 @@ pub struct ConfiguredModelEntry {
     #[serde(alias = "supports_reasoning")]
     pub supports_reasoning: bool,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeModelsResult {
+    pub latency_ms: u64,
+    pub models: Vec<ConfiguredModelEntry>,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuiltinProviderStatus {
@@ -593,6 +599,20 @@ impl Store {
                 model["base_url"] = probe::base(&e.base_url)?.into();
             }
         } else if e.action == "delete_custom" && e.editing {
+            let dedicated_key = format!(
+                "PROVIDER_{}_API_KEY",
+                e.id.to_ascii_uppercase().replace('-', "_")
+            );
+            let current_key = credential(&e.id, &row, &self.env).0;
+            if current_key == dedicated_key
+                && self.env.contains_key(&dedicated_key)
+                && !BUILTIN_PROVIDERS.iter().any(|b| b.key_env == dedicated_key)
+                && !entries.iter().any(|(other_id, (other_v, _))| {
+                    credential(other_id, other_v, &self.env).0 == dedicated_key
+                })
+            {
+                secret = Some((dedicated_key, String::new()));
+            }
             if let Some(p) = self.doc["providers"].as_mapping_mut() {
                 p.remove(e.id.as_str());
             }
@@ -903,7 +923,7 @@ pub(crate) async fn probe_provider_endpoint(
     route: String,
     edit: Edit,
     state: State<'_, Arc<AppState>>,
-) -> Result<Vec<ConfiguredModelEntry>> {
+) -> Result<ProbeModelsResult> {
     let (p, target) = bind(&state, &profile_id, &bot_id).await?;
     if route_id(&p) != route {
         return Err(SCOPE);

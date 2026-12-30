@@ -1,52 +1,39 @@
 import type { TranslationKey } from "./i18n.ts";
+
 export type ProviderApiMode =
   | "chat_completions"
   | "codex_responses"
   | "anthropic_messages";
+
+export type StudioOrigin = "direct" | "compute" | "inspector" | "settings";
+
 export interface CustomEndpointPreset {
   id: string;
   labelKey: TranslationKey;
+  category: "gateway" | "local";
+  defaultName: string;
   defaultSlug: string;
   baseUrl: string;
   apiMode: ProviderApiMode;
   optionalKey: boolean;
 }
+
 export const ENDPOINT_PRESETS: readonly CustomEndpointPreset[] = [
   {
     id: "oneapi",
     labelKey: "providers.preset.oneapi",
+    category: "gateway",
+    defaultName: "OneAPI / NewAPI",
     defaultSlug: "oneapi",
     baseUrl: "https://api.example.com/v1",
     apiMode: "chat_completions",
     optionalKey: false,
   },
   {
-    id: "ollama",
-    labelKey: "providers.preset.ollama",
-    defaultSlug: "ollama-local",
-    baseUrl: "http://127.0.0.1:11434/v1",
-    apiMode: "chat_completions",
-    optionalKey: true,
-  },
-  {
-    id: "lmstudio",
-    labelKey: "providers.preset.lmstudio",
-    defaultSlug: "lmstudio-local",
-    baseUrl: "http://127.0.0.1:1234/v1",
-    apiMode: "chat_completions",
-    optionalKey: true,
-  },
-  {
-    id: "vllm",
-    labelKey: "providers.preset.vllm",
-    defaultSlug: "vllm-server",
-    baseUrl: "http://127.0.0.1:8000/v1",
-    apiMode: "chat_completions",
-    optionalKey: true,
-  },
-  {
     id: "responses",
     labelKey: "providers.preset.responses",
+    category: "gateway",
+    defaultName: "Responses Gateway",
     defaultSlug: "responses-gw",
     baseUrl: "https://api.openai.com/v1",
     apiMode: "codex_responses",
@@ -55,12 +42,45 @@ export const ENDPOINT_PRESETS: readonly CustomEndpointPreset[] = [
   {
     id: "anthropic-proxy",
     labelKey: "providers.preset.anthropic",
+    category: "gateway",
+    defaultName: "Claude Compatible Proxy",
     defaultSlug: "claude-proxy",
     baseUrl: "https://api.anthropic.com",
     apiMode: "anthropic_messages",
     optionalKey: false,
   },
+  {
+    id: "ollama",
+    labelKey: "providers.preset.ollama",
+    category: "local",
+    defaultName: "Ollama",
+    defaultSlug: "ollama-local",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    apiMode: "chat_completions",
+    optionalKey: true,
+  },
+  {
+    id: "lmstudio",
+    labelKey: "providers.preset.lmstudio",
+    category: "local",
+    defaultName: "LM Studio",
+    defaultSlug: "lmstudio-local",
+    baseUrl: "http://127.0.0.1:1234/v1",
+    apiMode: "chat_completions",
+    optionalKey: true,
+  },
+  {
+    id: "vllm",
+    labelKey: "providers.preset.vllm",
+    category: "local",
+    defaultName: "vLLM / SGLang",
+    defaultSlug: "vllm-server",
+    baseUrl: "http://127.0.0.1:8000/v1",
+    apiMode: "chat_completions",
+    optionalKey: true,
+  },
 ] as const;
+
 const RESERVED_PROVIDER_IDS = new Set([
   "auto",
   "default",
@@ -78,11 +98,8 @@ const RESERVED_PROVIDER_IDS = new Set([
   "nous",
   "portal",
 ]);
-/**
- * 清洗用户粘贴的 Base URL：
- * - 去除首尾空白和多余尾斜杠；
- * - 若用户误将完整接口路径（如 `.../v1/chat/completions`、`.../v1/responses`、`.../v1/messages`、`.../v1/models`）贴入，自动剥离尾部动作段，防止出现 `/v1/chat/completions/chat/completions`！
- */
+
+/** 自动剥离用户粘贴 Base URL 时误带的 /chat/completions、/responses、/messages、/models 尾部路径 */
 export function normalizeProviderBaseUrl(raw: string): string {
   let cleaned = raw.trim().replace(/\/+$/, "");
   for (const suffix of [
@@ -98,9 +115,8 @@ export function normalizeProviderBaseUrl(raw: string): string {
   }
   return cleaned;
 }
-/**
- * 生成实时请求路径预览，帮助用户一眼发现是否漏写或多写了 `/v1`
- */
+
+/** 生成单行实时请求路径预览，直观暴露漏写或多写 /v1 的问题 */
 export function previewResolvedEndpoint(
   rawBaseUrl: string,
   apiMode: ProviderApiMode
@@ -116,9 +132,8 @@ export function previewResolvedEndpoint(
   }
   return `${base}/v1/${route}`;
 }
-/**
- * 当用户未手动填渠道代号时，从显示名称或 Base URL 域名自动推导合法的 `providers.<slug>` 代号（借鉴上游 #38975）
- */
+
+/** 从渠道名称或 Base URL 域名自动推导合法的 providers.<slug> 代号，免去普通用户手填英文 ID */
 export function deriveProviderSlug(name: string, baseUrl: string): string {
   const fromName = name
     .trim()
@@ -145,6 +160,7 @@ export function deriveProviderSlug(name: string, baseUrl: string): string {
   }
   return candidate;
 }
+
 export function validateProviderSlug(raw: string): TranslationKey | null {
   const s = raw.trim();
   if (!/^[a-z0-9][a-z0-9_-]{1,47}$/.test(s)) {
@@ -155,6 +171,24 @@ export function validateProviderSlug(raw: string): TranslationKey | null {
   }
   return null;
 }
+
+/** 对探测与已选模型排序：首选模型排第一，已勾选模型永远置顶，其余按字母序排列 */
+export function sortCandidateModels<T extends { id: string }>(
+  items: readonly T[],
+  selectedIds: ReadonlySet<string>,
+  primaryId?: string | null
+): T[] {
+  return [...items].sort((a, b) => {
+    const aPrimary = a.id === primaryId ? 1 : 0;
+    const bPrimary = b.id === primaryId ? 1 : 0;
+    if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+    const aSel = selectedIds.has(a.id) ? 1 : 0;
+    const bSel = selectedIds.has(b.id) ? 1 : 0;
+    if (aSel !== bSel) return bSel - aSel;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 /** Hermes 工具调用要求上下文窗口至少 64,000 tokens，低于此值时给出非阻断式琥珀色温和预警 */
 export function isBelowRecommendedContextLength(
   contextLength?: number | null
@@ -172,6 +206,12 @@ export interface ConfiguredModel {
   contextLength?: number;
   supportsReasoning?: boolean;
 }
+
+export interface ProbeModelsResult {
+  latencyMs: number;
+  models: ConfiguredModel[];
+}
+
 export interface ProviderStatus {
   id: string;
   name: string;
@@ -179,6 +219,7 @@ export interface ProviderStatus {
   hasKey: boolean;
   optionalKey?: boolean;
 }
+
 export interface CustomProvider extends ProviderStatus {
   apiMode: ProviderApiMode;
   baseUrl: string;
@@ -186,10 +227,13 @@ export interface CustomProvider extends ProviderStatus {
   discoverModels: boolean;
   models: ConfiguredModel[];
 }
+
 export interface ProvidersWorkspaceState {
   capability: "local" | "ssh" | "http_client_only";
   botId: string;
   route: string;
+  activeProvider?: string | null;
+  activeModel?: string | null;
   builtins: ProviderStatus[];
   customProviders: CustomProvider[];
   clientCustomModels: ConfiguredModel[];
@@ -199,7 +243,9 @@ export function validBaseUrl(raw: string) {
   try {
     const url = new URL(raw);
     return /^https?:\/\//.test(raw) && !/[\\?#\s]/.test(raw) && !url.username && !url.password;
-  } catch { return false; }
+  } catch {
+    return false;
+  }
 }
 
 export function mergeProbe(previous: ConfiguredModel[], discovered: ConfiguredModel[]) {
@@ -211,10 +257,23 @@ export function mergeProbe(previous: ConfiguredModel[], discovered: ConfiguredMo
 export function providerError(error: unknown): TranslationKey {
   const code = String(error);
   switch (code) {
-    case "config": case "invalid": case "scope": case "conflict": case "partial":
-    case "origin": case "url": case "network": case "response": case "redirect":
-    case "tooLarge": case "missing": case "savedRejected": case "newRejected": case "ssh":
+    case "config":
+    case "invalid":
+    case "scope":
+    case "conflict":
+    case "partial":
+    case "origin":
+    case "url":
+    case "network":
+    case "response":
+    case "redirect":
+    case "tooLarge":
+    case "missing":
+    case "savedRejected":
+    case "newRejected":
+    case "ssh":
       return `providers.error.${code}`;
-    default: return "providers.error.config";
+    default:
+      return "providers.error.config";
   }
 }

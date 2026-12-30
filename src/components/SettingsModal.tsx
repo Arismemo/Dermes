@@ -30,7 +30,7 @@ interface Props {
   onSelectProfile: (id: string) => void;
   onRefreshHealth: () => void;
   onProfilesChanged: (next: BootstrapState, id: string) => void;
-  onOpenProviders?: () => void;
+  onOpenProviders?: (tab: SettingsTab) => void;
   onOpenConfigInEditor: () => void;
 }
 
@@ -226,8 +226,8 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
               </div>;
             })}</div>
             <div className="flex flex-wrap justify-between gap-2 pt-3 border-t border-zinc-500/15">
-              {onOpenProviders && <button data-provider-entry disabled={busy} className="hover:underline"
-                onClick={() => { onClose(); onOpenProviders(); }}>{t("providers.title")}</button>}
+              {onOpenProviders && <button data-provider-entry disabled={busy} className="hover:underline font-medium text-zinc-800 dark:text-zinc-100"
+                onClick={() => onOpenProviders(tab)}>{t("providers.manageNodeEntry")}</button>}
               <button className="inline-flex items-center gap-1 hover:underline" onClick={onOpenConfigInEditor}>
                 <ExternalLink size={14}/>{t("settings.advanced.openToml")}
               </button>

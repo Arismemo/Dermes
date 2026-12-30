@@ -67,7 +67,8 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Models) 
     remote("set_builtin_key", id="openai", apiKey="")
     assert dot.read_text().startswith("# keep\n\nAPI_SERVER_KEY=other\n") and "OPENAI_API_KEY" not in dot.read_text()
     edit = dict(id="proxy", editing=True, name="Proxy", apiMode="anthropic_messages", baseUrl=url + "/v1/messages")
-    assert len(remote("probe", **edit)) == 120
+    probed = remote("probe", **edit)
+    assert isinstance(probed["latencyMs"], int) and probed["latencyMs"] >= 0 and len(probed["models"]) == 120
     assert seen[-1] == ("/v1/models", None, SECRET, "2023-06-01")
     edit.update(apiMode="codex_responses", baseUrl=url + "/v1/responses")
     remote("probe", **edit)
@@ -90,6 +91,8 @@ with TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Models) 
            baseUrl=url, apiMode="chat_completions")
     assert "PROVIDER_TEST_NEW_API_KEY=" + SECRET in dot.read_text() and SECRET not in path.read_text()
     remote("delete_custom", id="test-new", editing=True)
+    assert "PROVIDER_TEST_NEW_API_KEY" not in dot.read_text()
+    assert "HERMES_CUSTOM_PROXY_API_KEY=" + SECRET in dot.read_text()
     assert len(remote("list")["customProviders"]) == 1
     assert not (root / ".env").exists() and not (root / "config.yaml").exists()
     dot.unlink()
