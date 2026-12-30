@@ -1,3 +1,5 @@
+import { sessionThread } from "../lib/sessionHistory";
+import { spaceForBot } from "../lib/workspaceNav";
 import { useEffect, type RefObject } from "react";
 import type { ProfilePublic } from "../types";
 import type { WorkspaceNavAction, WorkspaceNavState } from "../lib/workspaceNav";
@@ -54,7 +56,12 @@ export function useNoticeJump({
     const thread = [...session.visibleThreads, ...storage.threadsRef.current]
       .find(t => t.id === threadId && t.profileId === profileId);
     if (thread) session.openThread(thread);
-    else {
+    else if (target.inbox && spaceForBot(target.inbox.botId) === spaceId) {
+      const { botId, sessionId, deliveredAt } = target.inbox;
+      session.openThread(sessionThread(profileId, botId, {
+        id: sessionId, title: "Inbox", source: "cron", messageCount: 0, updatedAtMs: deliveredAt * 1000,
+      }, true));
+    } else {
       navigate({ type: "SELECT_SPACE", spaceId });
       navigate({ type: "NARROW_GO", pane: "chat" });
     }

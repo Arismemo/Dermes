@@ -128,7 +128,7 @@ async fn fetch_sessions_page(
     offset: u32,
     cursor: Option<String>,
     state: State<'_, Arc<AppState>>,
-) -> Result<management::SessionsPageResult, String> {
+) -> Result<management::SessionsPageResult, native_gateway::SessionFailure> {
     let bot = bot_id.as_deref().unwrap_or("default");
     let route = backend(&state, Some(&profile_id), Some(bot)).await?;
     route.sessions(limit, offset, cursor.as_deref()).await
@@ -161,7 +161,7 @@ async fn load_remote_session(
     profile_id: String,
     bot_id: String,
     state: State<'_, Arc<AppState>>,
-) -> Result<native_gateway::LoadedSessionDetail, String> {
+) -> Result<native_gateway::LoadedSessionDetail, native_gateway::SessionFailure> {
     let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
     route.messages(session_id.trim()).await
 }
@@ -307,6 +307,28 @@ async fn delete_session_remote(
         .await
 }
 
+#[tauri::command]
+async fn fetch_inbox(
+    profile_id: String, bot_id: String, state: State<'_, Arc<AppState>>,
+) -> Result<Option<Vec<serde_json::Value>>, String> {
+    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    match route {
+        BackendTransport::Gateway(g) => g.inbox().await,
+        BackendTransport::Api(_) => Ok(None),
+    }
+}
+
+#[tauri::command]
+async fn read_inbox(
+    profile_id: String, bot_id: String, session_id: String, state: State<'_, Arc<AppState>>,
+) -> Result<bool, String> {
+    let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    match route {
+        BackendTransport::Gateway(g) => g.read_inbox(&session_id).await,
+        BackendTransport::Api(_) => Ok(false),
+    }
+}
+
 // 定时任务按分身各存各的：带上 `bot_id` 就落在那个分身自己的任务表里，不带就是 default 的。
 #[tauri::command]
 async fn fetch_jobs(
@@ -326,13 +348,17 @@ async fn create_cron_job(
     name: String,
     schedule: String,
     prompt: String,
+    deliver: Option<String>,
     bot_id: Option<String>,
     expected_transport: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
     route.require_engine(expected_transport.as_deref())?;
-    route.create_job(name, schedule, prompt).await
+    if !matches!(deliver.as_deref(), None | Some("local" | "inbox" | "bot-chat")) {
+        return Err("invalid_jobs".into());
+    }
+    route.create_job(name, schedule, prompt, deliver.as_deref()).await
 }
 
 #[tauri::command]
@@ -343,7 +369,7 @@ async fn control_cron_job(
     bot_id: Option<String>,
     expected_transport: Option<String>,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     let route = backend(&state, Some(&profile_id), bot_id.as_deref()).await?;
     route.require_engine(expected_transport.as_deref())?;
     route.control_job(job_id.trim(), action.trim()).await
@@ -1714,6 +1740,8 @@ pub fn run() {
             fetch_workspace_catalog,
             providers::fetch_providers_workspace,
             providers::update_provider,
+            providers::fake_ip::allow_profile_fake_ip_range,
+            providers::fake_ip::can_configure_profile_proxy,
             providers::probe_provider_endpoint,
             providers::upsert_client_custom_models,
             skills::fetch_skills_workspace,
@@ -1743,6 +1771,8 @@ pub fn run() {
             fork_session,
             delete_session_remote,
             fetch_jobs,
+            fetch_inbox,
+            read_inbox,
             create_cron_job,
             control_cron_job,
             fetch_agent_memory,
@@ -1758,6 +1788,11 @@ pub fn run() {
             open_external_url
         ])
         .setup(|app| {
+            use tauri::Emitter;
+            let handle = app.handle().clone();
+            let _ = app.state::<Arc<AppState>>().gateway.changes.set(Arc::new(move |event| {
+                let _ = handle.emit("gateway-changed", event);
+            }));
             // macOS 原生毛玻璃材质，配合窗口的 transparent 配置生效
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {

@@ -511,8 +511,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ...settings, label: t("settings.theme.label"), hint: query,
       run: () => { onClose(); onCycleTheme?.(slash.mode); },
     }];
+    const prioritizeProviders =
+      Boolean(onOpenProviders) &&
+      q.length >= 2 &&
+      (q === "provider" ||
+        q === "providers" ||
+        t("settings.tab.providers").toLowerCase().startsWith(q) ||
+        t("providers.manageShort").toLowerCase().startsWith(q) ||
+        t("providers.addChannel").toLowerCase().replace(/^\+\s*/, "").startsWith(q));
     const baseList: PaletteAction[] = [
-      ...(onOpenProviders && ["provider", "providers"].includes(q) ? [studio] : []),
+      ...(prioritizeProviders ? [studio] : []),
       computeAction,
       newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
@@ -531,7 +539,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
-      settings, ...(onOpenProviders && !["provider", "providers"].includes(q) ? [studio] : []),
+      settings, ...(onOpenProviders && !prioritizeProviders ? [studio] : []),
       {
         id: "open-config",
         label: t("palette.openConfig"),

@@ -175,8 +175,13 @@ def commands(page):
         editor.press("Enter")
         expect(dialog).to_be_visible()
         if command == "/settings":
+            expect(dialog.get_by_role("tab")).to_have_count(4)
+            box = dialog.bounding_box()
+            assert box["width"] == 780 and box["height"] == 580, box
+            rail = dialog.locator("[data-settings-rail]").bounding_box()
+            assert rail["width"] == 196, rail
             rects = []
-            for idx in (0, 1, 2, 0):
+            for idx in (0, 1, 2, 3, 0):
                 dialog.get_by_role("tab").nth(idx).click()
                 rects.append(dialog.evaluate("""el => {
                   const r = el.getBoundingClientRect();
@@ -186,6 +191,14 @@ def commands(page):
             for key in ("top", "height", "footerTop"):
                 vals = [r[key] for r in rects]
                 assert max(vals) - min(vals) < 1, (key, vals)
+            # Narrow viewports (700px and 680x460): zero horizontal overflow across all 4 tabs
+            for vw, vh in [(700, 740), (680, 460)]:
+                page.set_viewport_size({"width": vw, "height": vh})
+                for idx in range(4):
+                    dialog.get_by_role("tab").nth(idx).click()
+                    overflow = dialog.evaluate("el => el.scrollWidth - el.clientWidth")
+                    assert overflow <= 0, (vw, vh, idx, overflow)
+            page.set_viewport_size({"width": 1200, "height": 800})
         press("Escape")
     pop = page.locator("[data-slash-popover]")
     editor.fill("/th")
@@ -246,9 +259,15 @@ def interaction(page):
     dialog.locator("select").select_option("en")
     dialog.get_by_role("tab").nth(1).click()
     dialog.locator("[data-sendkey-option=mod_enter]").click()
-    dialog.get_by_text("Auto-expand reasoning & tool calls").click()
+    dialog.locator("[data-trace-option=expanded]").click()
     shot(page, "settings-interaction-en")
+    # Clicking the shortcut sheet button smoothly closes SettingsModal and opens ShortcutSheetModal
+    dialog.locator("[data-open-shortcuts]").click()
+    sheet = page.locator("dialog[data-shortcut-sheet]")
+    expect(sheet).to_be_visible()
+    expect(page.locator("dialog[open]")).to_have_count(1)
     press("Escape")
+    expect(sheet).to_have_count(0)
     editor.fill("@cod")
     editor.press("Enter")
     expect(editor).to_have_value("@coder ")
@@ -312,6 +331,10 @@ def nodes(page):
     press = page.keyboard.press
     page.evaluate("dispatchEvent(new Event('dermes-settings'))")
     dialog.get_by_role("tab").nth(2).click()
+    # Healthy connection keeps 4-step diagnostics collapsed by default
+    expect(dialog.locator('[data-nodes-status-dot="online"]')).to_be_visible()
+    expect(dialog.locator("[data-doctor-toggle]")).to_have_attribute("aria-expanded", "false")
+    expect(dialog.locator("[data-step]")).to_have_count(0)
     expect(dialog.get_by_text("在 Finder 中打开", exact=False)).to_be_visible()
     remote = dialog.locator('[data-profile-row=remote]')
     remote.get_by_title("编辑").click()

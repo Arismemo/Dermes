@@ -1,3 +1,6 @@
+import { isAutomatic } from "../lib/threads";
+import { lastFailed } from "../lib/routines";
+import { useJobStores } from "../hooks/useJobStores";
 import { useI18n } from "../lib/i18n";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import type { AttentionLevel } from "../lib/inboxAttention";
@@ -19,6 +22,7 @@ interface Props {
   layout: ReturnType<typeof workspaceLayout>;
   mode: "pinned" | "floating";
   bots: BotSummary[];
+  routines?: { botId: string; native: boolean; open: () => void; unread: number; openResult: () => void };
   mountedReadOnlyId?: string;
   attentionBySpace?: Record<string, AttentionLevel>;
   attentionByThread?: Record<string, AttentionLevel>;
@@ -152,9 +156,22 @@ function SettingsButton({ onClick, label }: { onClick?: () => void; label: boole
 }
 
 type ThreadGroup = "all" | "auto" | "archived";
-const isAutomatic = (thread: ChatThread) => /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "");
+function ScheduleEntry({ profile, routines }: { profile: string; routines: NonNullable<Props["routines"]> }) {
+  const { t } = useI18n();
+  const store = useJobStores(profile, [routines.botId], routines.native).get(routines.botId);
+  const failures = store?.jobs.filter(lastFailed).length;
+  return <div className="py-1 border-b border-zinc-500/10">
+    <button data-schedules className={item + " px-2 py-1.5 flex-wrap gap-y-0.5"} onClick={routines.open}>
+      <span>{!store ? t("cron.loading") : store.error ? t("cron.loadFailed") : t("cron.plans", { n: store.jobs.length })}</span>
+      {!!failures && <span className="text-[11px] text-amber-700 dark:text-amber-400">{t("cron.failures", { n: failures })}</span>}
+    </button>
+    {!!routines.unread && <button data-unread-results className={item + " px-2 py-1 text-xs"} onClick={routines.openResult}>
+      <span className="size-1.5 rounded-full bg-sky-500"/>{t("cron.unread", { n: routines.unread })}
+    </button>}
+  </div>;
+}
 
-function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
+function Threads({ routines, mountedReadOnlyId, attentionByThread, nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
   onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete, archive, onArchive }: Props) {
   const { t, locale } = useI18n();
   const labels = threadLabels[locale];
@@ -164,7 +181,7 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
   const regular = rows.filter(thread => !archived(thread));
   const saved = rows.filter(archived);
   const groups: ThreadGroup[] = ["all"];
-  if (regular.some(isAutomatic)) groups.push("auto");
+  if (regular.some(isAutomatic) || group === "auto") groups.push("auto");
   if (saved.length) groups.push("archived");
   const selected = groups.includes(group) ? group : "all";
   const visible = selected === "archived" ? saved : selected === "all" ? regular : regular.filter(isAutomatic);
@@ -226,6 +243,7 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
       {!round && <button title={t("sidebar.inspector")} onClick={onInspector} className={icon}><SlidersHorizontal size={15}/></button>}
       <button title={round ? t("sidebar.newRoundtable") : t("sidebar.newChat")} onClick={onNewChat} className={icon}><Plus size={16}/></button>
     </div>
+    {!round && routines && !denied && <ScheduleEntry profile={nav.activeProfileId} routines={routines}/>}
     {main && <div className="pb-1 mb-1 border-b border-black/[.05] dark:border-white/10">{row(main, true)}</div>}
     {groups.length > 1 && <div className="flex flex-wrap gap-1 py-1 text-xs">{groups.map(g =>
       <button key={g} aria-pressed={selected === g} className="p-1.5 rounded-md aria-pressed:bg-black/10 dark:aria-pressed:bg-white/15"
@@ -238,7 +256,8 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
       </div>}
       {visible.map(t => row(t))}
       {!visible.length && entry?.status === "ok" && !entry.hasMore && !entry.loading &&
-        <p className="p-2 text-zinc-500">{t("sidebar.empty")}</p>}
+        <p className="p-2 text-zinc-500">{t(selected !== "all" || rows.length ? "cron.filtered" : "sidebar.empty")}</p>}
+      {entry?.hasMore && !entry.loading && !entry.error && <p className="px-2 text-xs text-zinc-500">{t("cron.partial")}</p>}
       {!denied && <SessionFooter entry={entry} onLoad={onLoad}/>}
     </ThreadScroll>
     {target && activeTarget && <ThreadActions target={target} thread={activeTarget} archived={archived(activeTarget)}

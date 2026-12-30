@@ -564,7 +564,7 @@ export function useStreamController({
           setThreads(prev => prev.map(thread => {
             if (thread.id !== threadId) return thread;
             const index = thread.messages.findIndex(m => m.id === assistantMessageId) - 1;
-            if (thread.messages[index]?.role !== "user") return thread;
+            if (thread.messages[index]?.role !== "user" || thread.messages[index].presentation === "notice") return thread;
             return { ...thread, messages: thread.messages.map((m, i) =>
               i === index ? { ...m, contextRefs: ev.labels } : m) };
           }));

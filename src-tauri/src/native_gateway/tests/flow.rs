@@ -623,6 +623,40 @@ async fn queued_admission_never_steers_the_preceding_generation() {
 }
 
 #[tokio::test]
+async fn native_transcript_keeps_display_identity_across_pages_and_bounded_rows() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(native);
+    let (result, ()) = tokio::join!(route.messages("desk"), async {
+        reply(&mut ws, "session.resume", snapshot()).await;
+        reply(&mut ws, "session.transcript", json!({
+            "session_id":"desk","next_cursor":"older","rows":[
+                {"role":"user","row_id":81,"text":"bounded","truncated":true,
+                    "display_kind":"internal_notification"},
+                {"role":"user","row_id":82,"text":"secret","display_kind":"hidden"}
+            ]
+        })).await;
+        let request = reply(&mut ws, "session.transcript", json!({
+            "session_id":"desk","next_cursor":null,"rows":[
+                {"role":"user","row_id":80,"text":"diagnostic","display_kind":"internal_notification",
+                    "display_metadata":{"presentation":"notice","notification_category":"diagnostic",
+                    "completion_note":["[\"cron\",\"secret\"]"],"gateway_input_owner":"secret"}}
+            ]
+        })).await;
+        assert_eq!(request["cursor"], "older");
+    });
+    let rows = serde_json::to_value(result.unwrap().messages).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["remoteRowId"], "80");
+    assert_eq!(rows[0]["producer"], "cron");
+    assert_eq!(rows[0]["notificationCategory"], "diagnostic");
+    assert_eq!(rows[1]["presentation"], "notice");
+    assert_eq!(rows[1]["displayKind"], "internal_notification");
+    assert!(rows[1].get("producer").is_none());
+    assert!(!rows.to_string().contains("secret"));
+}
+
+#[tokio::test]
 async fn storage_and_legacy_refusals_stay_on_the_original_bot_without_replay() {
     let f = Fixture::new().await;
     let (native, mut ws, _) = f.pair("coder").await;
@@ -639,13 +673,17 @@ async fn storage_and_legacy_refusals_stay_on_the_original_bot_without_replay() {
             assert_eq!(req["method"], method);
             assert_eq!(req["params"]["session_id"], "desk");
             send(&mut ws, json!({"jsonrpc":"2.0","id":req["id"],"error":{
-                "code":5001,"message":"private detail","data":{"reason":reason,"detail":"private path"}
+                "code":4001,"message":"private detail","data":{"reason":reason,"detail":"private path"}
             }})).await;
         });
-        let error = detail
-            .err()
-            .expect("must not return empty history")
-            .to_string();
+        let refusal = detail.err().expect("must not return empty history");
+        let fields = serde_json::to_value(&refusal).unwrap();
+        assert_eq!(fields["operation"], method);
+        assert_eq!(fields["profileId"], "local");
+        assert_eq!(fields["botId"], "coder");
+        assert_eq!(fields["reason"], reason);
+        assert_eq!(fields["code"], 4001);
+        let error = refusal.to_string();
         assert!(error.contains(reason) && error.contains(label), "{error}");
         assert!(!error.contains("private"));
         silent(&mut ws).await;
@@ -1583,7 +1621,7 @@ printf '%s' "$*" > "$HERMES_HOME/profiles/coder/cron-triggered"
         route.control_job("foreign_job", "run"),
         reply(&mut ws, "cron.manage", jobs_reply)
     );
-    assert!(err.unwrap_err().contains("没有此任务"));
+    assert!(err.unwrap_err().contains("missing"));
 }
 
 #[tokio::test]

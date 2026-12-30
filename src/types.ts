@@ -128,7 +128,15 @@ export interface RemoteSessionSummary {
   updatedAtMs: number;
 }
 
-export interface RemoteMessageItem {
+export interface MessageDisplay {
+  presentation?: "notice" | "user";
+  displayKind?: string;
+  notificationCategory?: "diagnostic" | "result";
+  producer?: string;
+  remoteRowId?: string;
+}
+
+export interface RemoteMessageItem extends MessageDisplay {
   steer?: boolean;
   id: string;
   role: string;
@@ -144,7 +152,25 @@ export interface WorkspaceCatalog {
   remoteSessions: RemoteSessionSummary[];
 }
 
+export interface InboxItem {
+  sessionId: string;
+  executionId?: string | null;
+  jobId: string;
+  deliveredAt: number;
+  unread: boolean;
+  running: boolean;
+}
+
 export interface CronJobItem {
+  state?: string;
+  enabled?: boolean;
+  lastStatus?: string | null;
+  lastError?: string | null;
+  lastDeliveryError?: string | null;
+  lastFireError?: string | null;
+  nextRunAt?: string | null;
+  deliver?: string | null;
+  timezone?: string | null;
   id: string;
   name: string;
   schedule: string;
@@ -343,7 +369,7 @@ export interface Addition {
   anchor?: { offset: number; prefixHash: number };
 }
 
-export interface ChatMessage {
+export interface ChatMessage extends MessageDisplay {
   thinkingHeadline?: string | null;
   thinkingStartedAtMs?: number;
   thinkingSegmentStartMs?: number;

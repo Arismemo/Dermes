@@ -247,7 +247,7 @@ def preference(page):
     def choose(value):
         chat.js("comeBack()")
         chat.press("Meta+,")
-        chat.settings.get_by_role("tab", name="对话与交互").click()
+        chat.settings.get_by_role("tab", name="对话与通知").click()
         option(value).click()
         expect(option(value)).to_have_attribute("aria-pressed", "true")
         if value == "off":
@@ -255,7 +255,7 @@ def preference(page):
         chat.press("Escape")
 
     chat.press("Meta+,")
-    chat.settings.get_by_role("tab", name="对话与交互").click()
+    chat.settings.get_by_role("tab", name="对话与通知").click()
     expect(option("all")).to_have_attribute("aria-pressed", "true")
     chat.press("Escape")
     for value, expected in (("off", 0), ("approvals", 1), ("all", 2)):

@@ -141,12 +141,22 @@ fn media_name(image: &Value) -> Option<String> {
     (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("{hash}.dat"))
 }
 
+fn remove_raw_display_metadata(thread: &mut Value) {
+    if let Some(rows) = thread.get_mut("messages").and_then(Value::as_array_mut) {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            row.remove("display_metadata");
+            row.remove("displayMetadata");
+        }
+    }
+}
+
 fn save_thread_in(root: &Path, shards: &Path, mut thread: Value) -> io::Result<()> {
     let id = thread["id"]
         .as_str()
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| io::Error::other("missing thread id"))?;
     let path = shards.join(shard_file_key(id));
+    remove_raw_display_metadata(&mut thread);
     for images in image_lists(&mut thread) {
         images.retain(|i| {
             i.as_str()
@@ -205,6 +215,7 @@ fn hydrate_threads_in(root: &Path) -> io::Result<(Vec<Value>, usize)> {
     let mut media_cache = HashMap::<String, Option<String>>::new();
     let mut disk_reads = 0usize;
     visit_shards(root, |mut thread| {
+        remove_raw_display_metadata(&mut thread);
         for images in image_lists(&mut thread) {
             images.retain_mut(|image| {
                 let Some(name) = media_name(image) else {

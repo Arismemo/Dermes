@@ -39,6 +39,19 @@ def run(page, url):
     editor.fill("preserve draft")
     pill = page.locator("[data-compute]")
 
+    expect(pill).to_contain_text("legacy")
+    reset = pill.locator('button[title^="恢复默认继承"]')
+    reset.click()
+    page.wait_for_function("picks.length===1 && picks[0].model===null && picks[0].provider===null")
+    page.evaluate("fail()")
+    expect(pill).to_contain_text("legacy")
+    reset.click()
+    page.wait_for_function("picks.length===2")
+    page.evaluate("finish()")
+    expect(pill).to_have_count(0)
+    expect(editor).to_have_value("preserve draft")
+    page.evaluate("picks.length=0")
+
     page.keyboard.press("Meta+k")
     search = page.locator("input[type=text]")
     for words, label in [

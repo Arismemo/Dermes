@@ -100,7 +100,7 @@ function unmarkedEchoEnd(answer: ChatMessage, remote: ChatMessage[], start: numb
     let unmarked = false;
     for (const note of notes) {
       const row = remote[cursor];
-      if (row?.role !== "user" || row.content !== note.text || !validAnchor(prefix, note) ||
+      if (row?.role !== "user" || row.presentation === "notice" || row.content !== note.text || !validAnchor(prefix, note) ||
           !answer.content.startsWith(prefix)) break;
       unmarked ||= !row.steer;
       cursor++;
@@ -121,8 +121,8 @@ function mergeSplitTurn(local: ChatMessage[], remote: ChatMessage[], index: numb
   const question = local[index - 1];
   if (!answer?.additions?.length) return;
   let start = 0;
-  if (question?.role === "user" && !question.steer) {
-    const sameQuestion = (m: ChatMessage) => m.role === "user" && !m.steer && m.content.trim() === question.content.trim();
+  if (question?.role === "user" && question.presentation !== "notice" && !question.steer) {
+    const sameQuestion = (m: ChatMessage) => m.role === "user" && m.presentation !== "notice" && !m.steer && m.content.trim() === question.content.trim();
     const candidates = remote.flatMap((m, i) => sameQuestion(m) ? [i] : []);
     const ordinal = local.slice(0, index).filter(sameQuestion).length;
     if (ordinal > candidates.length) return;
@@ -195,23 +195,82 @@ function mergeSplitTurn(local: ChatMessage[], remote: ChatMessage[], index: numb
   return [...local.slice(0, index), merged, ...localTail, ...tail.slice(matched)];
 }
 
-/** 只在本地已确认的对话尾部找到对应位置时补入远端增量。保留本地附件、轨迹及失败记录。 */
+const displayFields = ["remoteRowId", "presentation", "displayKind", "producer", "notificationCategory"] as const;
+function displayOf(row: RemoteMessageItem | ChatMessage) {
+  return Object.fromEntries(displayFields.flatMap(k => row[k] ? [[k, row[k]]] : []));
+}
+
+// Old shards have only rm_<position>. A position alone is not evidence after pagination or compression.
+function upgradeRows(local: ChatMessage[], remote: ChatMessage[]) {
+  const byId = new Map(remote.filter(m => m.remoteRowId).map(m => [m.remoteRowId, m]));
+  const unique = (rows: ChatMessage[], timed = false) => {
+    const map = new Map<string, ChatMessage | null>();
+    for (const row of rows) {
+      if (row.role !== "user" || row.steer) continue;
+      const key = timed ? JSON.stringify([row.createdAt, row.content.trim()]) : row.content.trim();
+      map.set(key, map.has(key) ? null : row);
+    }
+    return map;
+  };
+  const left = unique(local), right = unique(remote);
+  const leftTime = unique(local, true), rightTime = unique(remote, true);
+  let changed = false;
+  const result = local.map((row, i) => {
+    if (row.steer || row.status !== "done" || row.role !== "user") return row;
+    const key = row.content.trim();
+    const timeKey = JSON.stringify([row.createdAt, key]);
+    const candidate = row.remoteRowId ? byId.get(row.remoteRowId)
+      : row.createdAt && leftTime.get(timeKey) === row && rightTime.get(timeKey) ? rightTime.get(timeKey)
+      : left.get(key) === row ? right.get(key) : null;
+    if (!candidate || candidate.role !== row.role || candidate.steer) return row;
+    if (!row.remoteRowId && (row.images?.length || row.attachedFiles?.length || row.pastedSnippets?.length ||
+        row.contextRefs?.length || local[i + 1]?.status === "error" || row.presentation === "user" ||
+        (!row.id.startsWith("rm_") && row.createdAt && candidate.createdAt && row.createdAt !== candidate.createdAt))) return row;
+    if (!displayFields.some(k => candidate[k] && candidate[k] !== row[k])) return row;
+    changed = true;
+    return { ...row, ...displayOf(candidate) };
+  });
+  return changed ? result : local;
+}
+
 export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem[], appendOnly = false): ChatMessage[] {
-  const seenSteers = new Set<string>();
+  if (local.some(m => m.status === "streaming")) return local;
+  const seen = new Set<string>();
   const remote = items.filter(item => {
-    // 无服务端 id 的旧消息由 Rust 按页填入 msg_<index>，不能跨页用它去重。
-    if (!item.steer || !item.id || /^msg_\d+$/.test(item.id)) return true;
-    if (seenSteers.has(item.id)) return false;
-    seenSteers.add(item.id);
+    if (item.displayKind === "hidden") return false;
+    const id = item.remoteRowId || (item.steer && item.id && !/^msg_\d+$/.test(item.id) ? item.id : "");
+    if (!id) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
     return true;
   }).map((item, i): ChatMessage => ({
-    id: "rm_" + i, role: item.role === "user" ? "user" : "assistant",
-    ...(item.role === "user" ? visibleUserMessage(item.content) : { content: item.content }), status: "done", createdAt: item.createdAtMs, steer: item.steer,
+    id: "rm_" + i, role: item.role === "user" ? "user" : "assistant", ...displayOf(item),
+    ...(item.role === "user" && item.presentation !== "notice" ? visibleUserMessage(item.content) : { content: item.content }),
+    status: "done", createdAt: item.createdAtMs, steer: item.steer,
   }));
-  if (local.some(m => m.status === "streaming")) return local;
+  const upgraded = upgradeRows(local, remote);
+  const merged = mergeHistory(upgraded, remote, appendOnly);
+  // A failed local turn may leave no assistant anchor. A durable notice is still independent.
+  const identity = (m: ChatMessage) => m.remoteRowId || JSON.stringify([m.createdAt, m.content]);
+  const present = new Set(merged.filter(m => m.presentation === "notice").map(identity));
+  const missing = remote.filter(m => m.presentation === "notice" && !present.has(identity(m)));
+  if (!missing.length) return merged;
+  const ids = new Set(merged.map(m => m.id));
+  let next = merged.length;
+  return [...merged, ...missing.map(m => {
+    if (!ids.has(m.id)) return m;
+    while (ids.has("notice_" + next)) next++;
+    return { ...m, id: "notice_" + next++ };
+  })];
+}
+
+function mergeHistory(local: ChatMessage[], remote: ChatMessage[], appendOnly: boolean): ChatMessage[] {
   const matches = (a: ChatMessage, b: ChatMessage) =>
+    (a.presentation === "notice") === (b.presentation === "notice") &&
+    (!a.remoteRowId || !b.remoteRowId || a.remoteRowId === b.remoteRowId) &&
     a.role === b.role && Boolean(a.steer) === Boolean(b.steer) && a.content.trim() === b.content.trim();
-  if (local.every(m => m.id.startsWith("rm_") && !m.additions?.length)) {
+  if (local.every(m => m.id.startsWith("rm_") && m.status === "done" && !m.additions?.length && !m.images?.length && !m.attachedFiles?.length &&
+      !m.contextRefs?.length && !m.pastedSnippets?.length)) {
     if (!appendOnly) return remote;
     if (remote.length <= local.length || !local.every((m, i) => matches(m, remote[i]))) return local;
     return [...local, ...remote.slice(local.length)];
@@ -236,7 +295,12 @@ export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem
   const notes = (local[anchor].additions ?? []).filter(a => a.status === "accepted" || a.status === "pending").map(a => a.text.trim());
   const tail = local.slice(anchor + 1);
   let consumed = 0;
+  const knownRows = new Set(local.map(row => row.remoteRowId));
   const extra = remote.slice(index + 1).filter(m => {
+    if (m.presentation === "notice" && m.remoteRowId && knownRows.has(m.remoteRowId)) {
+      if (tail[consumed]?.remoteRowId === m.remoteRowId) consumed++;
+      return false;
+    }
     if (!m.steer) notes.length = 0;
     const match = notes.indexOf(m.content.trim());
     if (match !== -1) {
@@ -253,7 +317,7 @@ export function refreshedMessages(local: ChatMessage[], items: RemoteMessageItem
 export function refusedQuestion(source: ChatThread) {
   const last = source.messages[source.messages.length - 1];
   const previous = source.messages[source.messages.length - 2];
-  return last?.status === "error" && previous?.role === "user" && !previous.steer ? previous.content : "";
+  return last?.status === "error" && previous?.role === "user" && previous.presentation !== "notice" && !previous.steer ? previous.content : "";
 }
 
 // Only a successful native mount can supersede a cached HTTP source restriction.

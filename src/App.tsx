@@ -1,3 +1,4 @@
+import { MountFailure } from "./components/CronDiagnostics";
 import { WarmCodeContext } from "./components/MarkdownRenderer";
 import { ShortcutSheetModal } from "./components/ShortcutSheetModal";
 import { OnboardingSetupCard } from "./components/OnboardingSetupCard";
@@ -32,7 +33,6 @@ import { SidebarMotion } from "./components/SidebarMotion";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
 import { Composer, type ComposerProps } from "./components/Composer";
-import { ProviderStudioModal } from "./components/ProviderStudioModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { NoticeJump } from "./components/NoticeJump";
 import { RoundtableModal } from "./components/RoundtableModal";
@@ -64,8 +64,6 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const [onboarded, setOnboarded] = useState(() => {
     try { return localStorage.getItem("dermes_onboarded_v1") === "1"; } catch { return false; }
   });
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const [systemLocale, setSystemLocale] = useState<string | null>();
   const { preferences, locale, i18n, updatePreferences, cycleTheme, warmCode } = useUiPreferencesState(systemLocale);
 
@@ -98,8 +96,9 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const { activeProfileId, activeThreadId } = nav;
   const studioRelay = useProviderStudioRelay({
     activeBotId: botForSpace(nav.activeSpaceId) ?? "default",
-    setPaletteOpen, openPalette, setSettingsOpen, setSettingsTab, setInspector, setSidebarPeekOpen, focusComposer,
+    setPaletteOpen, openPalette, setInspector, setSidebarPeekOpen, focusComposer,
   });
+  const { settingsOpen, settingsSession } = studioRelay;
   const [confirmCopy, setConfirmCopy] = useState<ReadonlyCopy | null>(null);
   const [toast, setToast] = useState<{ text: string; path?: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -145,7 +144,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   }, []);
   const session = useSessionDirectories({
     t: i18n.t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef,
-    modalBlockingRefresh: Boolean(inspector || studioRelay.providerStudio) || settingsOpen,
+    modalBlockingRefresh: Boolean(inspector) || settingsOpen,
     showToast, clearToast, setRollbackOpen,
     onBootstrap: applyBootstrap, onProfileReset: () => setSkillRevision(v => v + 1),
   });
@@ -183,13 +182,14 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   }, [showToast]);
 
   const showSettings = (tab: SettingsTab) => {
-    if (inspector || studioRelay.providerStudio || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
-    setPaletteOpen(false);
-    setSidebarPeekOpen(false);
-    setSettingsTab(tab);
-    setSettingsOpen(true);
+    if (inspector || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
+    studioRelay.openSettingsTab(tab);
   };
   const openSettings = () => showSettings("appearance");
+  const openProviders = () => {
+    if (inspector || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
+    studioRelay.openProvidersDirect();
+  };
   const openCompute = (query = "") => openPalette(query, "compute");
 
   const activeBot =
@@ -215,7 +215,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     t: i18n.t, stream, storage, session, navRef, draft, draftKey, updateDraft, activeProfile, activeBot, showToast,
   });
   const { compute, computeScope, checkingCompute, applyCompute, changeEffort } = sessionCompute;
-  const inbox = useInbox(session, stream, showChat, notices.notify);
+  const inbox = useInbox(session, stream, showChat && !inspector && !settingsOpen && !paletteOpen, notices.notify);
   const controller = useStreamController({
     t: i18n.t, stream, storage, session, navRef, draftKey, updateDraft, showToast,
     onSkillsChanged: () => setSkillRevision(v => v + 1), notify: inbox.onEvent,
@@ -230,7 +230,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     t: i18n.t, stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
   });
 
-  const dialogOpen = shortcutsOpen || settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || !!studioRelay.providerStudio || roundtableOpen || !!confirmCopy;
+  const dialogOpen = shortcutsOpen || settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || roundtableOpen || !!confirmCopy;
   const sessionId = currentThread?.remoteSessionId;
   const parent = controller.childScope.current;
   const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
@@ -373,7 +373,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
       ? extractSessionGrantedTools(currentMessages, currentThread.id, sessionId) : [],
     focusVersion, onOpenSkills: openSkills,
     pressure, onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
-    onOpenProviders: studioRelay.openProvidersDirect, onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode, themeState: preferences,
+    onOpenProviders: openProviders, onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode, themeState: preferences,
     visible: showChat && !dialogOpen, isGateway: native,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId) || Boolean(stream.submittingState),
@@ -412,6 +412,9 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const pinnedChat = main && collapsed.find(t => sameGroup(t, main));
   const sidebar = (mode: "pinned" | "floating") => (
     <WorkspaceSidebar mode={mode} bots={bots} nav={nav} layout={layout} streamingBotId={controller.streamingBotId}
+      routines={jobsAvailable && connection?.ok && !missingSpace ? {
+        botId: activeBotId, native, open: openRoutines, unread: inbox.unreadCount, openResult: inbox.openResult,
+      } : undefined}
       mountedReadOnlyId={currentThread?.readOnly ? currentThread.id : undefined}
       attentionBySpace={inbox.bySpace} attentionByThread={inbox.byThread}
       onOpenSettings={openSettings}
@@ -472,8 +475,13 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
           {missingSpace && <div role="alert" className="text-xs text-amber-600 p-2">
             {i18n.t("chat.missingAgent", { agent: activeBotId })}
           </div>}
+          {inbox.entry && <p data-inbox-entry className="px-6 py-2 text-xs text-zinc-500">
+            {i18n.t("cron.inboxItem", { job: inbox.entry.jobId, time: new Date(inbox.entry.deliveredAt * 1000).toLocaleString(i18n.locale) })}
+          </p>}
           {readError ? (
-            <div role="alert" className="m-auto p-6 text-sm break-words">{readError} <button className="underline" onClick={() => currentThread && readThread(currentThread)}>{i18n.t("sidebar.retry")}</button></div>
+            <MountFailure thread={session.mountReason && !denied ? currentThread : null} error={readError}
+              legacyHint={!denied && activeBotId !== "default" && session.mountReason === "storage_unavailable"}
+              retry={() => currentThread && readThread(currentThread)}/>
           ) : showStageZero ? (
             currentThread && isRoundtableThread(currentThread) ? (
               /* 刚开的圆桌：议题当标题，把问题发出去讨论就开始 */
@@ -526,6 +534,8 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
                 reviewActions(draft, reviewScope, updateDraft, () => setFocusVersion(v => v + 1), showToast, i18n.t)
                 : undefined}
               messages={currentMessages}
+              proxyScope={native && botsWorkspace?.isLocalGateway && !round && !denied && !missingSpace &&
+                !reading && session.mounted && currentThread?.remoteSessionId ? { profileId: activeProfileId, botId: activeBotId } : undefined}
               variants={currentThread && !round && !denied && !missingSpace ? {
                 thread: currentThread, rows, onOpen: openThread,
                 canEdit, editingTurnIndex, setEditingTurnIndex,
@@ -608,20 +618,32 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
           return result;
         } : undefined} />}
       {shortcutsOpen && <ShortcutSheetModal close={() => setShortcutsOpen(false)}/>}
-      {studioRelay.providerStudio && <ProviderStudioModal key={activeProfileId} profileId={activeProfileId}
-        profileName={activeProfile?.name} initialBot={studioRelay.providerStudio.botId}
-        origin={studioRelay.providerStudio.origin} bots={bots}
-        onDismiss={studioRelay.dismissProviders} onReturnOrigin={studioRelay.returnToOrigin}
-        onEscapeRoot={studioRelay.escapeFromStageA} onCatalogInvalidated={session.refreshProviders}/>}
-      {settingsOpen && <SettingsModal onOpenProviders={studioRelay.openProvidersFromSettings} initialTab={settingsTab}
-        preferences={preferences} onUpdatePreferences={updatePreferences}
+      {settingsSession && <SettingsModal
+        initialTab={settingsSession.tab}
+        initialScopeBotId={settingsSession.botId}
+        origin={settingsSession.origin}
+        bots={bots}
+        preferences={preferences}
+        onUpdatePreferences={updatePreferences}
         systemLocale={resolveUiLocale("system", systemLocale)}
-        onClose={() => setSettingsOpen(false)}
-        profiles={profiles} activeProfileId={activeProfileId} connection={connection}
-        checkingHealth={checkingHealth} isLocalGateway={!!botsWorkspace?.isLocalGateway}
+        onClose={studioRelay.closeSettings}
+        onReturnOrigin={studioRelay.returnToOrigin}
+        onEscapeRoot={studioRelay.escapeSettingsRoot}
+        onOpenShortcuts={() => {
+          studioRelay.closeSettings();
+          setShortcutsOpen(true);
+        }}
+        onCatalogInvalidated={session.refreshProviders}
+        profiles={profiles}
+        activeProfileId={activeProfileId}
+        connection={connection}
+        checkingHealth={checkingHealth}
+        isLocalGateway={!!botsWorkspace?.isLocalGateway}
         isStreaming={!!activeRequestId || !!stream.sendPendingRef.current || roundtable.isRoundtableRunning}
-        onSelectProfile={handleSelectProfile} onRefreshHealth={() => void refreshHealth()}
-        onProfilesChanged={session.profilesChanged} onOpenConfigInEditor={handleOpenConfig}
+        onSelectProfile={handleSelectProfile}
+        onRefreshHealth={() => void refreshHealth()}
+        onProfilesChanged={session.profilesChanged}
+        onOpenConfigInEditor={handleOpenConfig}
       />}
       <CommandPalette onOpenProviders={studioRelay.openFromPalette} onTogglePlan={canPlan ? togglePlan : undefined} onOpenSettings={openSettings} onCycleTheme={cycleTheme}
         onOpenContext={openContext} onExport={exportChat}

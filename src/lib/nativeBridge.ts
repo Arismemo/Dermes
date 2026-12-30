@@ -164,6 +164,7 @@ export const LONG_TURN_MS = 15_000;
 
 /** 对话里发生的、可能要提醒用户的事。botId 为 null 是整场圆桌 */
 export type NoticeEvent =
+  | { kind: "routine"; botId: string; diagnostic: boolean }
   | { kind: "approval"; botId: string; toolName: string; key: string }
   | { kind: "finished" | "failed"; botId: string | null; elapsedMs: number };
 
@@ -187,6 +188,14 @@ export function formatDuration(ms: number): string {
  */
 export function noticeFor(mode: NotificationMode, event: NoticeEvent, t: Translate) {
   if (mode === "off") return null;
+  if (event.kind === "routine") {
+    // Hermes may derive job_name from the prompt. Never include it or the Inbox preview.
+    return mode !== "all" ? null : {
+      title: t(event.diagnostic ? "cron.diagnostic" : "cron.result"),
+      body: agentLabel(event.botId) + " · " + t("cron.openResult"),
+      urgent: false,
+    };
+  }
   if (event.kind === "approval") {
     const named = typeof event.toolName === "string" && /^[A-Za-z0-9][\w.:-]{0,63}$/.test(event.toolName);
     const tool = named ? event.toolName : t("notice.approval.tool");

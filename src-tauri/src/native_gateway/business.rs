@@ -89,6 +89,38 @@ pub struct LoadedSessionDetail {
     pub provider: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum SessionFailure {
+    Message(String),
+    #[serde(rename_all = "camelCase")]
+    Refusal {
+        operation: &'static str,
+        profile_id: String,
+        bot_id: String,
+        reason: String,
+        code: i64,
+        message: String,
+    },
+}
+
+impl From<String> for SessionFailure {
+    fn from(value: String) -> Self { Self::Message(value) }
+}
+impl From<&str> for SessionFailure {
+    fn from(value: &str) -> Self { Self::Message(value.into()) }
+}
+impl std::fmt::Display for SessionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(text) | Self::Refusal { message: text, .. } => f.write_str(text),
+        }
+    }
+}
+impl From<SessionFailure> for String {
+    fn from(value: SessionFailure) -> Self { value.to_string() }
+}
+
 impl From<RpcError> for ApiFailure {
     fn from(error: RpcError) -> Self {
         match error {
@@ -169,6 +201,20 @@ impl NativeGatewayTransport {
             .expect("握手完成后才会进入连接池")
     }
 
+    async fn read_rpc(&self, operation: &'static str, params: Value) -> Result<Value, SessionFailure> {
+        self.connection.call(operation, params).await.map_err(|error| {
+            let code = match &error {
+                RpcError::Refused { code, .. } => *code,
+                _ => return SessionFailure::Message(ApiFailure::from(error).message),
+            };
+            let failure = ApiFailure::from(error);
+            SessionFailure::Refusal {
+                operation, profile_id: self.profile.id.clone(), bot_id: self.bot.clone(), code,
+                reason: failure.code.unwrap_or_default(), message: failure.message,
+            }
+        })
+    }
+
     pub(crate) async fn rpc(&self, method: &str, params: Value) -> Result<Value, String> {
         self.connection
             .call(method, params)
@@ -212,17 +258,21 @@ impl NativeGatewayTransport {
     }
 
     pub(super) async fn resume(&self, session: &str) -> Result<Value, String> {
+        Ok(self.resume_detail(session).await?)
+    }
+
+    async fn resume_detail(&self, session: &str) -> Result<Value, SessionFailure> {
         if session.trim().is_empty() {
             return Err("会话标识为空".into());
         }
         // 物理历史 id 在压缩后可映射到逻辑 owner，后续操作只能使用本次挂载的 session_id。
         let snapshot = self
-            .rpc(
+            .read_rpc(
                 "session.resume",
                 json!({"session_id":session,"omit_messages":true}),
             )
             .await?;
-        self.validate_snapshot(snapshot)
+        Ok(self.validate_snapshot(snapshot)?)
     }
 
     fn validate_snapshot(&self, snapshot: Value) -> Result<Value, String> {
@@ -320,7 +370,7 @@ impl NativeGatewayTransport {
         limit: u32,
         offset: u32,
         cursor: Option<&str>,
-    ) -> Result<SessionsPageResult, String> {
+    ) -> Result<SessionsPageResult, SessionFailure> {
         if !(1..=200).contains(&limit) || (offset > 0) != cursor.is_some() {
             return Err("缺少有效分页游标，请刷新会话列表".into());
         }
@@ -328,7 +378,7 @@ impl NativeGatewayTransport {
         if let Some(token) = cursor {
             params["cursor"] = json!(token);
         }
-        let result = self.rpc("session.list", params).await?;
+        let result = self.read_rpc("session.list", params).await?;
         if result["scope"] != "stored" || !result["sessions"].is_array() {
             return Err("无效的历史列表".into());
         }
@@ -340,7 +390,7 @@ impl NativeGatewayTransport {
         // A title lookup on a legacy row can adopt it, so reserve that for first send.
         let canonical_session_id = if offset == 0 && self.bot != "default" {
             let roster = self
-                .rpc("profiles.list", json!({"include_sessions":true}))
+                .read_rpc("profiles.list", json!({"include_sessions":true}))
                 .await?;
             roster["profiles"]
                 .as_array()
@@ -447,13 +497,13 @@ impl NativeGatewayTransport {
         Ok(catalog)
     }
 
-    async fn transcript(&self, session: &str) -> Result<Vec<RemoteMessageItem>, String> {
+    async fn transcript(&self, session: &str) -> Result<Vec<RemoteMessageItem>, SessionFailure> {
         // oldest 的末页仍带轮询游标。latest 才以 null 结束，每页内始终按时间正序。
         let mut params = json!({"session_id":session,"limit":200,"order":"latest"});
         let mut pages = Vec::new();
         let mut seen = HashSet::new();
         loop {
-            let mut page = self.rpc("session.transcript", params.clone()).await?;
+            let mut page = self.read_rpc("session.transcript", params.clone()).await?;
             if page["session_id"] != session {
                 return Err("历史页不属于所选会话".into());
             }
@@ -495,8 +545,8 @@ impl NativeGatewayTransport {
         Ok(management::parse_messages(&Value::Array(rows)))
     }
 
-    pub(crate) async fn detail(&self, id: &str) -> Result<LoadedSessionDetail, String> {
-        let snapshot = self.resume(id).await?;
+    pub(crate) async fn detail(&self, id: &str) -> Result<LoadedSessionDetail, SessionFailure> {
+        let snapshot = self.resume_detail(id).await?;
         let sid = required(&snapshot, "session_id")?;
         let paused_unknown = self.paused(&snapshot)?;
         let approvals = self.pending_approvals(&snapshot).await?;

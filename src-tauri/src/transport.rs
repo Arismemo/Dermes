@@ -459,7 +459,7 @@ impl BackendTransport {
         limit: u32,
         offset: u32,
         cursor: Option<&str>,
-    ) -> Result<SessionsPageResult, String> {
+    ) -> Result<SessionsPageResult, crate::native_gateway::SessionFailure> {
         match self {
             Self::Gateway(g) => g.sessions(limit, offset, cursor).await,
             Self::Api(a) => Ok(management::fetch_sessions_page(
@@ -504,7 +504,7 @@ impl BackendTransport {
         }
     }
 
-    pub async fn messages(&self, id: &str) -> Result<LoadedSessionDetail, String> {
+    pub async fn messages(&self, id: &str) -> Result<LoadedSessionDetail, crate::native_gateway::SessionFailure> {
         match self {
             Self::Gateway(g) => g.detail(id).await,
             Self::Api(a) => Ok(LoadedSessionDetail {
@@ -581,7 +581,18 @@ impl BackendTransport {
         }
     }
 
+    fn verify_job_scope(&self) -> Result<(), String> {
+        if let Self::Api(a) = self {
+            if a.bot == "default" && a.profile.base_url.trim_end_matches('/').rsplit_once('/')
+                .is_some_and(|(prefix, bot)| prefix.ends_with("/p") && bot != "default") {
+                return Err("invalid_jobs".into());
+            }
+        }
+        Ok(())
+    }
+
     pub async fn jobs(&self) -> Result<Vec<CronJobItem>, String> {
+        self.verify_job_scope()?;
         match self {
             Self::Gateway(g) => g.jobs().await,
             Self::Api(a) => management::list_cron_jobs(&a.client, &a.profile).await,
@@ -593,19 +604,23 @@ impl BackendTransport {
         name: String,
         schedule: String,
         prompt: String,
+        deliver: Option<&str>,
     ) -> Result<(), String> {
+        self.verify_job_scope()?;
         match self {
-            Self::Gateway(g) => g.create_job(name, schedule, prompt).await,
+            Self::Gateway(g) => g.create_job(name, schedule, prompt, deliver).await,
             Self::Api(a) => {
-                management::create_cron_job(&a.client, &a.profile, name, schedule, prompt).await
+                management::create_cron_job(&a.client, &a.profile, name, schedule, prompt, deliver).await
             }
         }
     }
 
-    pub async fn control_job(&self, id: &str, action: &str) -> Result<(), String> {
+    pub async fn control_job(&self, id: &str, action: &str) -> Result<&'static str, String> {
+        self.verify_job_scope()?;
         match self {
             Self::Gateway(g) => g.control_job(id, action).await,
-            Self::Api(a) => management::control_cron_job(&a.client, &a.profile, id, action).await,
+            Self::Api(a) => management::control_cron_job(&a.client, &a.profile, id, action).await
+                .map(|_| if action == "run" { "scheduled" } else { "accepted" }),
         }
     }
 

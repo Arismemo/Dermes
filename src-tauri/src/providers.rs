@@ -159,6 +159,7 @@ use std::{
     sync::Arc,
 };
 use tauri::State;
+pub(crate) mod fake_ip;
 mod probe;
 #[cfg(test)]
 mod tests;
@@ -413,6 +414,10 @@ fn merge_yaml(raw: &str, doc: &Y, default: bool) -> Result<String> {
     if default {
         keys.push("model")
     }
+    merge_sections(raw, doc, keys)
+}
+
+fn merge_sections(raw: &str, doc: &Y, keys: Vec<&str>) -> Result<String> {
     let mut output = String::new();
     let mut skip = false;
     for line in raw.split_inclusive('\n') {

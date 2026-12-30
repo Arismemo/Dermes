@@ -165,7 +165,7 @@ export function useThreadActions({
     const thread = currentThread;
     if (draft.hold || blockedByRecovery || readError || reading || accessDenied(listing)) return;
     if (thread?.readOnly) { if (canCopy) askToCopy(thread); return; }
-    if (!thread || !thread.messages.some((m) => m.id === messageId)) return;
+    if (!thread || !thread.messages.some((m) => m.id === messageId && m.presentation !== "notice")) return;
     if (thread.id === streamingThreadIdRef.current) {
       showToast(t("thread.wait"));
       return;
@@ -214,7 +214,7 @@ export function useThreadActions({
 
   const handleForkCurrentThread = () => {
     const thread = currentThread;
-    const last = thread?.messages[thread.messages.length - 1];
+    const last = thread?.messages.slice().reverse().find(m => m.presentation !== "notice");
     if (!thread || !last) {
       showToast(t("thread.noAnswer"));
       return;

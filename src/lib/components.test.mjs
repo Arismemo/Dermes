@@ -382,16 +382,14 @@ test("分身名下的定时任务标题不带前缀，改成一个小标记", ()
   const row = (extra) => textsOf(render(React.createElement(JobRow, { onAction() {}, onDelete() {}, confirming: false, job: job(extra) })));
   // 合并列表时记下了归属
   assert.deepEqual(row({ name: "[bot:coder] 每日巡检", botId: "coder" }).slice(0, 4), ["每日巡检", "@coder", "0 9 * * *", "看一眼服务状态"]);
-  // 别的客户端建的任务：名字里的前缀就是归属
-  assert.deepEqual(row({ name: "[bot:reviewer] 周报" }).slice(0, 2), ["周报", "@reviewer"]);
-  // default 的任务照旧，不加标记
+  // A legacy tag is a note, never proof of where the job lives.
+  assert.deepEqual(row({ name: "[bot:reviewer] 周报" }).slice(0, 2), ["周报", "名称标签 @reviewer"]);
   assert.deepEqual(row({}).slice(0, 2), ["每日巡检", "0 9 * * *"]);
-  assert.deepEqual(row({ name: "[bot:default] 汇总", botId: "default" }).slice(0, 2), ["汇总", "0 9 * * *"]);
-  // 存在 default 的任务表里、却是给别的分身建的任务（官方桌面端的委派式任务）：标记跟着名字走
+  assert.deepEqual(row({ name: "[bot:default] 汇总", botId: "default" }).slice(0, 2), ["汇总", "@default"]);
   const delegated = render(
     React.createElement(JobRow, { onAction() {}, onDelete() {}, confirming: false, job: job({ name: "[bot:writer] 周报", botId: "default" }) })
   );
-  assert.deepEqual(textsOf(delegated).slice(0, 2), ["周报", "@writer"]);
+  assert.deepEqual(textsOf(delegated).slice(0, 3), ["周报", "@default", "名称标签 @writer"]);
   assert.ok(delegated.includes('title="为 @writer 建的任务"'));
 });
 
@@ -518,7 +516,7 @@ test("L2 窄屏可返回、可新建和进入主对话，失败与空结果分�
     attentionByThread: { b: "blocked", c: "running", d: "unread" },
   });
   assert.doesNotMatch(list, />(CRON|DESK|LOCA|LOCAL|CLI|TG)</);
-  for (const label of ["任务", "桌面会话", "本地会话", "终端会话", "消息", "自动任务", "只读", "待确认"]) {
+  for (const label of ["任务", "桌面会话", "本地会话", "终端会话", "消息", "自动运行会话", "只读", "待确认"]) {
     assert.ok(textsOf(list).includes(label), label);
   }
   assert.match(list, /aria-label="忙碌"/);
@@ -1006,42 +1004,93 @@ test("命令面板滚动定位使用未缩放布局坐标，不受 dialog 入场
   assert.equal(nextPaletteScrollTop({ scrollTop: 100, clientHeight: 288 }, { offsetTop: 150, offsetHeight: 38 }), 100);
 });
 
-test("ProviderStudioModal 保持 0 顶层 Tab、按 origin 渲染返回面包屑并在单分身时隐藏作用域下拉框", () => {
-  const { ProviderStudioModal } = components("ProviderStudioModal.tsx");
+test("统一双栏 SettingsModal 严格锁定 4 个 Tab 顺序、使用分组卡片原语并在 providers 页按 origin 渲染返回面包屑与单分身作用域收敛", () => {
+  const { SettingsModal, settingsTabs } = components("SettingsModal.tsx");
+  assert.deepEqual(settingsTabs, ["appearance", "interaction", "nodes", "providers"]);
   const noop = () => {};
-  const renderStudio = (extra = {}) =>
-    render(
-      React.createElement(ProviderStudioModal, {
-        profileId: "local",
-        initialBot: "default",
-        origin: "direct",
-        bots: [bots[0]],
-        onDismiss: noop,
-        onReturnOrigin: noop,
-        onEscapeRoot: noop,
-        onCatalogInvalidated: noop,
-        ...extra,
-      })
-    );
+  const baseProps = {
+    onClose: noop,
+    preferences: {
+      theme: "system",
+      surfaceStyle: "neutral",
+      typographyMode: "sans",
+      language: "system",
+      fontScale: "default",
+      sendKeyMode: "enter",
+      autoExpandTrace: false,
+      notifications: "all",
+    },
+    systemLocale: "zh-CN",
+    onUpdatePreferences: noop,
+    profiles: [{ id: "local", name: "Local", baseUrl: "http://127.0.0.1:8642", model: "test" }],
+    activeProfileId: "local",
+    connection: { ok: true, latencyMs: 4, activeModel: "test", activeTransport: "gateway" },
+    checkingHealth: false,
+    isStreaming: false,
+    isLocalGateway: true,
+    onSelectProfile: noop,
+    onRefreshHealth: noop,
+    onProfilesChanged: noop,
+    onOpenConfigInEditor: noop,
+  };
+  const renderSettings = (extra = {}) =>
+    render(React.createElement(SettingsModal, { ...baseProps, ...extra }));
 
-  // direct 打开：0 个 role="tab"，无返回源面板按钮，单分身隐藏作用域下拉框
-  const directSingle = renderStudio();
-  assert.match(directSingle, /^<dialog[^>]+data-provider-studio/);
-  assert.doesNotMatch(directSingle, /role="tab"/);
+  // 默认通用页：严格 4 个 role="tab" 顺序、780px 双栏容器、保留全部既有测试钩子
+  const general = renderSettings();
+  assert.match(general, /^<dialog[^>]+data-settings-modal/);
+  assert.match(general, /max-w-\[780px\] h-\[min\(82vh,580px\)\]/);
+  const tabMatches = [...general.matchAll(/data-settings-tab="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(tabMatches, ["appearance", "interaction", "nodes", "providers"]);
+  assert.equal((general.match(/role="tab"/g) || []).length, 4);
+  assert.match(general, /data-nodes-status-dot="online"/);
+  assert.match(general, /id="dermes-lang-select"/);
+  assert.match(general, /data-theme-option="system"/);
+  assert.match(general, /data-surface-option="warm"/);
+  assert.match(general, /data-typography-option="editorial"/);
+  assert.match(general, /data-font-option="compact"/);
+
+  // 对话与通知页：移除半屏静态快捷键表格，改为单行速查表跳转按钮
+  const interaction = renderSettings({ initialTab: "interaction" });
+  assert.match(interaction, /data-sendkey-option="mod_enter"/);
+  assert.match(interaction, /data-open-shortcuts/);
+  assert.match(interaction, /查看速查表 ⌘\//);
+
+  // 连接节点页：在线健康态默认收起四步体检详情（不渲染 data-step）
+  const nodes = renderSettings({ initialTab: "nodes" });
+  assert.match(nodes, /data-doctor-toggle/);
+  assert.doesNotMatch(nodes, /data-step=/);
+  assert.match(nodes, /data-profile-row="local"/);
+
+  // 渠道与模型页（direct + 单分身）：无返回源面板按钮，单分身自动隐藏作用域下拉框
+  const directSingle = renderSettings({
+    initialTab: "providers",
+    initialScopeBotId: "default",
+    origin: "direct",
+    bots: [bots[0]],
+  });
+  assert.match(directSingle, /data-providers-pane/);
   assert.doesNotMatch(directSingle, /data-return-origin/);
   assert.doesNotMatch(directSingle, /<select[^>]+aria-label="作用域"/);
 
-  // 多分身：自动显示作用域下拉框；从 compute / inspector / settings 打开时渲染对应返回面包屑
-  const fromCompute = renderStudio({ origin: "compute", bots });
+  // 多分身：自动显示作用域下拉框；从 compute / inspector 打开时渲染对应返回面包屑
+  const fromCompute = renderSettings({
+    initialTab: "providers",
+    origin: "compute",
+    bots,
+    onReturnOrigin: noop,
+  });
   assert.match(fromCompute, /data-return-origin="compute"/);
   assert.match(fromCompute, /← 返回算力透镜/);
   assert.match(fromCompute, /<select[^>]+aria-label="作用域"/);
 
-  const fromInspector = renderStudio({ origin: "inspector", initialBot: "coder", bots });
+  const fromInspector = renderSettings({
+    initialTab: "providers",
+    initialScopeBotId: "coder",
+    origin: "inspector",
+    bots,
+    onReturnOrigin: noop,
+  });
   assert.match(fromInspector, /data-return-origin="inspector"/);
   assert.match(fromInspector, /← 返回智能体档案台/);
-
-  const fromSettings = renderStudio({ origin: "settings", bots });
-  assert.match(fromSettings, /data-return-origin="settings"/);
-  assert.match(fromSettings, /← 返回偏好设置/);
 });

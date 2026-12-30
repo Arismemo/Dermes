@@ -149,12 +149,30 @@ const statusColor = {
   fail: "text-rose-600 dark:text-rose-400", skipped: "text-zinc-500",
 };
 
-export function DoctorPanel({ profileId, busy }: { profileId: string; busy: boolean }) {
+export function DoctorPanel({
+  profileId,
+  busy,
+  nodeName,
+  statusText,
+  healthy,
+  checkingHealth,
+  onRefreshHealth,
+}: {
+  profileId: string;
+  busy: boolean;
+  nodeName?: string;
+  statusText?: string;
+  healthy?: boolean;
+  checkingHealth?: boolean;
+  onRefreshHealth?: () => void;
+}) {
   const { t } = useI18n();
+  const [open, setOpen] = useState(false);
   const [report, setReport] = useState<DoctorReport>();
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState<"failed" | "restart" | "timeout">();
   async function check(enable = false) {
+    setOpen(true);
     setRunning(true);
     setMessage(undefined);
     setReport(undefined);
@@ -167,27 +185,77 @@ export function DoctorPanel({ profileId, busy }: { profileId: string; busy: bool
     } catch (err) { setMessage(err === "timeout" ? "timeout" : "failed"); }
     finally { setRunning(false); }
   }
-  return <section data-doctor className="space-y-2">
-    <button className={primary} disabled={busy || running} onClick={() => check()}>
-      <Stethoscope size={14}/>{t(running ? "diagnosis.checking" : "doctor.check")}
-    </button>
-    {message && <p role="status">{t(`doctor.${message}`)}</p>}
-    {report && <div className="p-3 rounded-xl bg-zinc-500/5 space-y-2">
-      <p role="status" className="leading-relaxed">{explanation(t, report)}</p>
-      {report.steps.map(s => <div data-step={s.id} data-status={s.status} key={s.id} className="flex items-center gap-2">
-        <span>{t(`doctor.${s.id}`)}</span>
-        <span className={note + " ml-auto"}>
-          {s.id === "reachability" && report.latencyMs != null && `${report.latencyMs} ms`}
-          {s.id === "engine" && report.engine}
-          {s.id === "catalog" && report.modelCount != null && t("doctor.models", { count: report.modelCount })}
-        </span>
-        <span className={statusColor[s.status]}>● {t(`doctor.${s.status}`)}</span>
-      </div>)}
-      {report.isLocalProfile && report.multiplexMissing && report.kind === "healthy" &&
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className={note}>{t("doctor.routing")}</span>
-          <button data-enable-routing disabled={busy || running} className="underline" onClick={() => check(true)}>{t("doctor.enable")}</button>
+  function toggle() {
+    if (open && !running) {
+      setOpen(false);
+      return;
+    }
+    void check();
+  }
+  return <section data-doctor className="px-3.5 py-2.5">
+    <div className="flex flex-wrap items-center justify-between gap-2.5">
+      {nodeName !== undefined && (
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span
+            className={
+              "size-2 rounded-full shrink-0 " +
+              (checkingHealth ? "bg-zinc-400" : healthy ? "bg-emerald-500" : "bg-rose-500")
+            }
+            aria-hidden
+          />
+          <span className="font-medium text-[12.5px] truncate text-zinc-900 dark:text-zinc-100">
+            {nodeName}
+          </span>
+          {statusText && (
+            <span className={note + " truncate"}>· {statusText}</span>
+          )}
+        </div>
+      )}
+      <div className="shrink-0 flex items-center gap-1.5">
+        <button
+          type="button"
+          data-doctor-toggle
+          aria-expanded={open}
+          className="inline-flex items-center gap-1 rounded-lg border border-black/[0.09] dark:border-white/[0.12] bg-white/80 dark:bg-zinc-900/80 hover:bg-zinc-500/10 px-2.5 py-1 text-[11.5px] font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-40"
+          disabled={busy || running}
+          onClick={toggle}
+        >
+          <Stethoscope size={13}/>{t(running ? "diagnosis.checking" : "settings.nodes.doctorToggle")}
+        </button>
+        {onRefreshHealth && (
+          <button
+            type="button"
+            disabled={busy}
+            className={icon}
+            title={t("nodes.refresh")}
+            onClick={onRefreshHealth}
+          >
+            <RefreshCw size={13.5} className={checkingHealth ? "animate-spin" : ""}/>
+          </button>
+        )}
+      </div>
+    </div>
+    {open && (message || report) && (
+      <div data-doctor-details className="mt-2.5 pt-2.5 border-t border-black/[0.06] dark:border-white/[0.07] space-y-2">
+        {message && <p role="status">{t(`doctor.${message}`)}</p>}
+        {report && <div className="p-2.5 rounded-xl bg-zinc-500/5 space-y-2">
+          <p role="status" className="leading-relaxed">{explanation(t, report)}</p>
+          {report.steps.map(s => <div data-step={s.id} data-status={s.status} key={s.id} className="flex items-center gap-2">
+            <span>{t(`doctor.${s.id}`)}</span>
+            <span className={note + " ml-auto"}>
+              {s.id === "reachability" && report.latencyMs != null && `${report.latencyMs} ms`}
+              {s.id === "engine" && report.engine}
+              {s.id === "catalog" && report.modelCount != null && t("doctor.models", { count: report.modelCount })}
+            </span>
+            <span className={statusColor[s.status]}>● {t(`doctor.${s.status}`)}</span>
+          </div>)}
+          {report.isLocalProfile && report.multiplexMissing && report.kind === "healthy" &&
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={note}>{t("doctor.routing")}</span>
+              <button type="button" data-enable-routing disabled={busy || running} className="underline" onClick={() => void check(true)}>{t("doctor.enable")}</button>
+            </div>}
         </div>}
-    </div>}
+      </div>
+    )}
   </section>;
 }
