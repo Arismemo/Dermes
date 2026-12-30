@@ -7,7 +7,7 @@ import {
   extractLeadingSlashQuery,
   extractThemeSubQuery,
   filterSlashCatalog,
-  filterThemeOptionsCatalog,
+  rankThemeOptions,
 } from "./slashCatalog.ts";
 
 const catalog = buildSlashCatalog({isGateway:false, botCount:1, isCanonicalBotChat:false});
@@ -26,7 +26,7 @@ test("Only a single leading token at the caret can show the catalog", () => {
   assert.ok(first("/cw").argPlaceholder);
   assert.equal(first("/fast").command, "/fast");
   assert.equal(first("/th").command, "/theme");
-  assert.match(first("/th").argPlaceholder, /light \| dark \| system \| warm \| neutral \| serif \| sans/);
+  assert.match(first("/th").argPlaceholder, /light-neutral \| light-warm \| dark-neutral \| dark-warm \| system/);
 });
 
 test("Exact aliases, bare slash, compact and paths never become the first suggestion on Enter", () => {
@@ -39,32 +39,35 @@ test("Exact aliases, bare slash, compact and paths never become the first sugges
   assert.equal(first("/usr"),undefined);
 });
 
-test("/theme sub-options expose all 7 appearance, canvas and typography modes with active state", () => {
+test("/theme shows five presets with exactly one active across all preferences", () => {
   assert.equal(extractThemeSubQuery("/theme", 6), null);
   assert.equal(extractThemeSubQuery("/theme ", 7), "");
   assert.equal(extractThemeSubQuery("/theme W", 8), "w");
   assert.equal(extractThemeSubQuery("/theme warm extra", 17), null);
   assert.equal(extractThemeSubQuery("/cwd ", 5), null);
 
-  const options = buildThemeOptionsCatalog({ theme: "dark", surfaceStyle: "warm", typographyMode: "editorial" });
-  assert.deepEqual(options.map(o => o.command), [
-    "/theme light",
-    "/theme dark",
-    "/theme system",
-    "/theme warm",
-    "/theme neutral",
-    "/theme serif",
-    "/theme sans",
-  ]);
-  assert.deepEqual(options.filter(o => o.active).map(o => o.command), [
-    "/theme dark",
-    "/theme warm",
-    "/theme serif",
-  ]);
-  const warm = filterThemeOptionsCatalog(options, "w");
-  assert.deepEqual(warm.map(o => o.command), ["/theme warm"]);
+  const modes = ["light-neutral", "light-warm", "dark-neutral", "dark-warm", "system"];
+  for (const theme of ["system", "light", "dark"]) {
+    for (const surfaceStyle of ["neutral", "warm"]) {
+      for (const typographyMode of ["sans", "editorial"]) {
+        const options = buildThemeOptionsCatalog({ theme, surfaceStyle, typographyMode });
+        assert.deepEqual(options.map(o => o.command), modes.map(mode => `/theme ${mode}`));
+        const active = theme === "system" ? theme : `${theme}-${surfaceStyle}`;
+        for (const query of ["", "w", "dark", "light-w", "auto"]) {
+          const ranked = rankThemeOptions(options, query);
+          assert.equal(ranked.length, 5);
+          assert.deepEqual(ranked.filter(o => o.active).map(o => o.command), [`/theme ${active}`]);
+        }
+      }
+    }
+  }
+  const options = buildThemeOptionsCatalog();
+  assert.equal(options.at(-1).active, true);
+  assert.equal(rankThemeOptions(options, "w")[0].command, "/theme light-warm");
   assert.equal(completeOnEnter("/theme ", options[0], false), true);
-  assert.equal(completeOnEnter("/theme w", warm[0], false), true);
+  assert.equal(completeOnEnter("/theme w", options[1], false), true);
+  assert.equal(completeOnEnter("/theme dark", options[2], false), false);
+  assert.equal(completeOnEnter("/theme dark", options[3], true), true);
 });
 
 test("Enabled skills appear in the skill group after built-in commands without displacing built-ins", () => {

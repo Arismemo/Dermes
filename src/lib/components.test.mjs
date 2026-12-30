@@ -84,6 +84,21 @@ test("审批卡片上有始终允许，而且四个按钮都能点", () => {
   assert.equal(banner({ resolvedChoice: "always" }), "");
 });
 
+test("固定和悬浮空间栏保留数字快捷键的无障碍提示，行内只显示名称和圆桌计数", () => {
+  const { WorkspaceSidebar } = components("WorkspaceSidebar.tsx");
+  const bots = Array.from({ length: 10 }, (_, i) => ({ id: i ? `bot${i}` : "default", name: `Agent ${i}` }));
+  for (const mode of ["pinned", "floating"]) {
+    const html = render(React.createElement(WorkspaceSidebar, {
+      mode, bots, roundtables: 12, rows: [], nav: {}, layout: { spaces: 212, threads: 224 },
+    }));
+    const spaces = html.match(/<nav data-level="spaces".*?<\/nav>/s)[0];
+    assert.doesNotMatch(spaces, /⌘[1-9]/);
+    assert.match(spaces, />12<\/span>/);
+    assert.deepEqual([...spaces.matchAll(/aria-keyshortcuts="([^"]+)"/g)].map(m => m[1]),
+      Array.from({ length: 9 }, (_, i) => `Meta+${i + 1}`));
+  }
+});
+
 test("侧栏高亮的是传进来的那个对话，刚点开的服务端会话也算", () => {
   const { WorkspaceSidebar: Sidebar } = components("WorkspaceSidebar.tsx");
   const thread = (id, title, extra = {}) => ({

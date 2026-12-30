@@ -172,6 +172,9 @@ test("无参本地面板命令在带额外参数时原样直通，既有带参�
 
   // 既有带参命令契约保持不变
   assert.deepEqual(parseSlashCommand("/cwd /tmp/demo"), { kind: "cwd", path: "/tmp/demo" });
+  for (const mode of ["light-neutral", "light-warm", "dark-neutral", "dark-warm"]) {
+    assert.deepEqual(parseSlashCommand("/theme " + mode), { kind: "theme", mode });
+  }
   assert.deepEqual(parseSlashCommand("/theme dark"), { kind: "theme", mode: "dark" });
   assert.deepEqual(parseSlashCommand("/theme warm"), { kind: "theme", mode: "warm" });
   assert.deepEqual(parseSlashCommand("/theme neutral"), { kind: "theme", mode: "neutral" });

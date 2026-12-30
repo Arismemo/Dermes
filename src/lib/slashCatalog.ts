@@ -1,10 +1,10 @@
 import { translate, type Translator } from "./i18n.ts";
+import { THEME_PRESETS } from "./preferences.ts";
 import { parseSlashCommand } from "./composerInput.ts";
 
 export interface SlashThemeState {
   theme?: "system" | "light" | "dark";
   surfaceStyle?: "neutral" | "warm";
-  typographyMode?: "sans" | "editorial";
 }
 
 export interface SlashSkillCandidate {
@@ -26,7 +26,7 @@ export interface SlashCatalogItem {
   completeOnly?: boolean;
 }
 
-export const THEME_ARG_PLACEHOLDER = "light | dark | system | warm | neutral | serif | sans";
+export const THEME_ARG_PLACEHOLDER = [...Object.keys(THEME_PRESETS), "system"].join(" | ");
 
 export function extractLeadingSlashQuery(text: string, caret: number) {
   if (caret !== text.length) return null;
@@ -42,35 +42,27 @@ export function buildThemeOptionsCatalog(
   state: SlashThemeState = {},
   t: Translator = key => translate("zh-CN", key),
 ): SlashCatalogItem[] {
-  const themeLabel = t("settings.theme.label");
-  const surfaceLabel = t("paper.surface");
-  const typeLabel = t("paper.type");
   const currentTheme = state.theme ?? "system";
   const currentSurface = state.surfaceStyle ?? "neutral";
-  const currentType = state.typographyMode ?? "sans";
-  return [
-    { command: "/theme light", aliases: ["light"], group: "themeOptions",
-      title: `${themeLabel} · ${t("settings.theme.light")}`, active: currentTheme === "light" },
-    { command: "/theme dark", aliases: ["dark"], group: "themeOptions",
-      title: `${themeLabel} · ${t("settings.theme.dark")}`, active: currentTheme === "dark" },
-    { command: "/theme system", aliases: ["system", "auto"], group: "themeOptions",
-      title: `${themeLabel} · ${t("settings.theme.system")}`, active: currentTheme === "system" },
-    { command: "/theme warm", aliases: ["warm", "paper"], group: "themeOptions",
-      title: `${surfaceLabel} · ${t("paper.warm")}`, active: currentSurface === "warm" },
-    { command: "/theme neutral", aliases: ["neutral"], group: "themeOptions",
-      title: `${surfaceLabel} · ${t("paper.neutral")}`, active: currentSurface === "neutral" },
-    { command: "/theme serif", aliases: ["serif", "editorial"], group: "themeOptions",
-      title: `${typeLabel} · ${t("paper.editorial")}`, active: currentType === "editorial" },
-    { command: "/theme sans", aliases: ["sans"], group: "themeOptions",
-      title: `${typeLabel} · ${t("paper.sans")}`, active: currentType === "sans" },
-  ];
+  const presets = Object.entries(THEME_PRESETS).map(([mode, { theme, surfaceStyle }]): SlashCatalogItem => ({
+    command: `/theme ${mode}`,
+    aliases: [mode, surfaceStyle, ...(surfaceStyle === "warm" ? ["paper"] : [])],
+    group: "themeOptions",
+    title: `${t(`settings.theme.${theme}`)} · ${t(`slash.${surfaceStyle}`)}`,
+    active: currentTheme === theme && currentSurface === surfaceStyle,
+  }));
+  return [...presets, {
+    command: "/theme system", aliases: ["system", "auto"], group: "themeOptions",
+    title: t("settings.theme.system"), active: currentTheme === "system",
+  }];
 }
 
-export function filterThemeOptionsCatalog(items: SlashCatalogItem[], subQuery: string) {
+// Rank matches first without hiding the current preset while typing.
+export function rankThemeOptions(items: SlashCatalogItem[], subQuery: string) {
   const needle = subQuery.trim().toLowerCase();
   if (!needle) return items;
-  const primary = items.filter(item => item.aliases[0]?.startsWith(needle));
-  return primary.concat(items.filter(item => !primary.includes(item) && item.aliases.some(a => a.startsWith(needle))));
+  const matches = items.filter(item => item.aliases.some(a => a.startsWith(needle)));
+  return matches.length ? [...matches, ...items.filter(item => !matches.includes(item))] : [];
 }
 
 export function buildSlashCatalog({ isGateway, botCount, isCanonicalBotChat, skills = [] }: {
@@ -136,7 +128,8 @@ export function filterSlashCatalog(items: SlashCatalogItem[], query: string) {
 // intercept ordinary text (e.g. a directory). Exact commands retain submit's semantics.
 export function completeOnEnter(text: string, selected: SlashCatalogItem, navigated: boolean) {
   if (selected.group === "themeOptions") {
-    return navigated || extractThemeSubQuery(text, text.length) !== null;
+    const query = extractThemeSubQuery(text, text.length);
+    return navigated || query === "" || (query !== null && !parseSlashCommand(text));
   }
   const lower = text.toLowerCase();
   const cmdLower = selected.command.toLowerCase();

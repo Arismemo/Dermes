@@ -7,7 +7,7 @@ import {
   extractLeadingSlashQuery,
   extractThemeSubQuery,
   filterSlashCatalog,
-  filterThemeOptionsCatalog,
+  rankThemeOptions,
   type SlashCatalogItem,
   type SlashSkillCandidate,
   type SlashThemeState,
@@ -57,13 +57,13 @@ export function useSlashMenu(
     if (!open) return [];
     const themeQuery = extractThemeSubQuery(input, input.length);
     if (themeQuery !== null) {
-      return filterThemeOptionsCatalog(buildThemeOptionsCatalog(themeState, t), themeQuery);
+      return rankThemeOptions(buildThemeOptionsCatalog(themeState, t), themeQuery);
     }
     return filterSlashCatalog(buildSlashCatalog({
       isGateway, botCount, isCanonicalBotChat, skills,
     }, t), input.slice(1));
   }, [open, t, input, isGateway, botCount, isCanonicalBotChat, skills,
-    themeState?.theme, themeState?.surfaceStyle, themeState?.typographyMode]);
+    themeState?.theme, themeState?.surfaceStyle]);
   const index = Math.min(cursor.index, items.length - 1);
   function handle(e: KeyboardEvent<HTMLTextAreaElement>, enter: boolean, select: (item: SlashCatalogItem) => void) {
     if (!items.length || e.currentTarget.selectionStart !== input.length) return false;

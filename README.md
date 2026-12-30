@@ -280,7 +280,7 @@ Steers appear on the right at the point reached when you submitted them, after a
 
 Use the gear at the bottom left of the sidebar, Dermes → Settings, `⌘,`, or `/settings` (`/prefs`). The sliders open the agent inspector (`⌘I`). The command palette finds both preferences and the external editor under `settings` or `设置`.
 
-- **Appearance** follows macOS or uses light or dark mode. Type `/theme` to cycle, or pass `system`, `auto`, `light` or `dark`. Choose system language, Simplified Chinese, English or Japanese. Reading sizes of 13, 14.5 and 16 px affect message text, code and the composer only.
+- **Appearance** follows macOS or uses light or dark mode. Type `/theme` followed by a space to choose one of five presets. The four light and dark presets set the canvas as well. System keeps your canvas. All five preserve reply typography, which you can change in Preferences (⌘,). Press Enter after `/theme` to cycle modes, or pass `system`, `auto`, `light` or `dark`. Choose system language, Simplified Chinese, English or Japanese. Reading sizes of 13, 14.5 and 16 px affect message text, code and the composer only.
 - **Interaction** can require ⌘+Enter (also Ctrl+Enter) to send or steer. Enter then inserts a newline or accepts a visible completion. You can expand new execution traces by default and choose when to be notified in the background. These client settings stay in local storage under `dermes_ui_prefs_v1` and leave prompts unchanged.
 - **Nodes & Advanced** shows the current transport and latency. Refresh, switch, add, edit or confirm removal of an inactive node when idle. Press Esc to leave the form or confirmation, then Esc to close preferences. Open the Hermes home folder in Finder on direct local connections.
 

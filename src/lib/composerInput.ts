@@ -1,3 +1,4 @@
+import { isThemePreset } from "./preferences.ts";
 import type { BotSummary, MentionCandidate, SkillSummary } from "../types.ts";
 import { completeMentionToken, mentionTokenBeforeCaret } from "./contextRefs.ts";
 import { botAccentHex } from "./bots.ts";
@@ -157,7 +158,7 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (command === "/theme") {
     if (!rest.length) return { kind: "theme" };
     const mode = rest[0].toLowerCase();
-    if (rest.length === 1 && (mode === "warm" || mode === "neutral" || mode === "serif" || mode === "sans")) {
+    if (rest.length === 1 && (isThemePreset(mode) || mode === "warm" || mode === "neutral" || mode === "serif" || mode === "sans")) {
       return { kind: "theme", mode };
     }
     if (rest.length === 1 && mode === "editorial") {

@@ -1,5 +1,6 @@
 """Doc 14 browser regressions, isolated dist, mock IPC and synthetic data only."""
 import os
+import re
 from functools import partial
 from pathlib import Path
 from threading import Thread
@@ -102,6 +103,11 @@ def geometry(page):
     page.wait_for_function("records.some(r=>r.cmd==='fetch_bots_workspace')")
     page.evaluate("window.original=document.querySelector('main textarea')")
     header=page.locator("main header")
+    def clean_spaces(mode):
+        panel = page.locator(f'[data-sidebar-shell="{mode}"] nav[data-level="spaces"]')
+        expect(panel).to_contain_text("Hermes")
+        expect(panel).to_contain_text("代码实现")
+        expect(panel).not_to_contain_text(re.compile(r"⌘[1-9]"))
     def clean_header():
         expect(header).not_to_contain_text("Hermes")
         expect(header.locator("button[title*=default],button span.rounded-full")).to_have_count(0)
@@ -111,7 +117,7 @@ def geometry(page):
     press("Meta+b")
     expect(spaces).to_be_visible()
     clean_header()
-    expect(spaces).to_contain_text("Hermes")
+    clean_spaces("pinned")
     expect(threads.locator(":scope > div").first).not_to_contain_text("Hermes")
     threads.get_by_title("Palette 0",exact=True).click()
     expect(main).to_contain_text("default p0 line")
@@ -121,6 +127,7 @@ def geometry(page):
     page.mouse.move(4,115)
     expect(page.locator(".drawer-motion nav")).to_have_count(2)
     clean_header()
+    clean_spaces("floating")
     shot(page, "default-floating")
     page.mouse.move(600,300)
     press("Meta+b")
