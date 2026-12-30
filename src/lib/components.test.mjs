@@ -492,7 +492,22 @@ test("L2 窄屏可返回、可新建和进入主对话，失败与空结果分�
   assert.doesNotMatch(denied, /暂无会话/);
   assert.doesNotMatch(html({entry:{status:"unrouted",error:"404"}}), /暂无会话/);
   assert.match(html({entry:{status:"ok",hasMore:true}}), /加载更多/);
-  assert.match(html({ rows: [{ id: "a", source: "cron", readOnly: true, title: "任务" }] }), /自动任务/);
+  const list = html({
+    rows: [
+      { id: "a", source: "cron", readOnly: true, title: "任务" },
+      { id: "b", source: "desktop", title: "桌面会话" },
+      { id: "c", source: "local", title: "本地会话" },
+      { id: "d", source: "cli", title: "终端会话" },
+      { id: "e", source: "telegram", title: "消息" },
+    ],
+    attentionByThread: { b: "blocked", c: "running", d: "unread" },
+  });
+  assert.doesNotMatch(list, />(CRON|DESK|LOCA|LOCAL|CLI|TG)</);
+  for (const label of ["任务", "桌面会话", "本地会话", "终端会话", "消息", "自动任务", "只读", "待确认"]) {
+    assert.ok(textsOf(list).includes(label), label);
+  }
+  assert.match(list, /aria-label="忙碌"/);
+  assert.match(list, /aria-label="未读"/);
 });
 
 test("折叠执行记录时仍能直接看到已接收与未处理的插话", () => {

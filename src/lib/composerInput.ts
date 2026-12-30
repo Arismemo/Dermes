@@ -118,7 +118,7 @@ export function skillHintOf(
 export type SlashCommand =
   | { kind: "plan-toggle" | "plan-off" }
   | { kind: "settings" }
-  | { kind: "theme"; mode?: "system" | "light" | "dark" | "warm" | "neutral" }
+  | { kind: "theme"; mode?: import("./preferences.ts").ThemeCommandMode }
   | { kind: "cwd"; path: string }
   | { kind: "clear-cwd" }
   | { kind: "skills"; installTarget?: string }
@@ -155,7 +155,12 @@ export function parseSlashCommand(text: string): SlashCommand | null {
   if (command === "/theme") {
     if (!rest.length) return { kind: "theme" };
     const mode = rest[0].toLowerCase();
-    if (rest.length === 1 && (mode === "warm" || mode === "neutral")) return {kind:"theme", mode};
+    if (rest.length === 1 && (mode === "warm" || mode === "neutral" || mode === "serif" || mode === "sans")) {
+      return { kind: "theme", mode };
+    }
+    if (rest.length === 1 && mode === "editorial") {
+      return { kind: "theme", mode: "serif" };
+    }
     if (rest.length === 1 && (mode === "light" || mode === "dark" || mode === "system" || mode === "auto")) {
       return { kind: "theme", mode: mode === "auto" ? "system" : mode };
     }

@@ -16,7 +16,7 @@ export function UpdateFooter() {
   const status = state.error !== null ? t(...updateErrorText(state.error))
     : state.result && !update && t("updates.upToDate", { date: new Date(state.result.checkedAt).toLocaleDateString(locale) });
   // 窗口很矮时面板放不下，贴住底边才不会被裁掉
-  return <footer data-update-footer className="sticky bottom-0 px-4 py-2 text-[11px] border-t border-zinc-500/15 bg-white dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400">
+  return <footer data-update-footer className="shrink-0 sticky bottom-0 px-4 py-2 text-[11px] border-t border-zinc-500/15 bg-white dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400">
     <div className="flex items-center gap-3">
       <span className="flex-1 truncate selectable-text">Dermes v{version} · MIT</span>
       <label title={t("updates.autoHint")} className="flex items-center gap-1.5">

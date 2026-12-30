@@ -368,7 +368,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
       ? extractSessionGrantedTools(currentMessages, currentThread.id, sessionId) : [],
     focusVersion, onOpenSkills: openSkills,
     pressure, onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
-    onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode,
+    onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode, themeState: preferences,
     visible: showChat && !dialogOpen, isGateway: native,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId) || Boolean(stream.submittingState),

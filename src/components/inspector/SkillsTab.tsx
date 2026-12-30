@@ -3,7 +3,7 @@ import { localizeErrorMessage } from "../../lib/apiErrors";
 import { errorText } from "../../hooks/shared";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { FolderOpen, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
+import { Eye, FolderOpen, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2 } from "lucide-react";
 import type {
   InstallSkillResult,
   ManagedSkillItem,
@@ -85,7 +85,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
   const [target, setTarget] = useState(current ? (entry.installTarget ?? "") : "");
   const [material, setMaterial] = useState("");
   const { t, locale } = useI18n();
-  const [edit, setEdit] = useState<{ path?: string; original?: string; content: string }>();
+  const [edit, setEdit] = useState<{ path?: string; original?: string; content: string; readOnly?: boolean }>();
   const header = useMemo(() => inspectSkillFrontmatter(edit?.content ?? "", t), [edit, t]);
   const count = Array.from(header.description).length;
   const skills = workspace?.skills ?? [];
@@ -100,7 +100,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
   };
   const guard = useInspectorGuard({
     busy: writing,
-    dirty: !!edit && edit.content !== (edit.original ?? buildDefaultSkillMarkdown(undefined, undefined, undefined, t))
+    dirty: !!edit && !edit.readOnly && edit.content !== (edit.original ?? buildDefaultSkillMarkdown(undefined, undefined, undefined, t))
       || !!material.trim() || !!target.trim() && target !== entry.installTarget,
     back: edit ? back : undefined,
     cancelConfirmation: deleting ? () => setDeleting("") : !edit && tab ? back : undefined,
@@ -161,7 +161,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
       }
     }
   }
-  async function openFile(relativePath: string, reveal = false) {
+  async function openFile(relativePath: string, reveal = false, readOnly = false) {
     const id = ++request.current;
     setWarning("");
     setError("");
@@ -172,7 +172,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
         relativePath,
       });
       if (!reveal && id === request.current) {
-        setEdit({ path: relativePath, original: content, content });
+        setEdit({ path: relativePath, original: content, content, readOnly });
         setTab(null);
         setDeleting("");
       }
@@ -188,7 +188,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
         <div className={line}>
           <Sparkles size={16} className="text-zinc-400" />
           <h2 className="text-sm font-medium flex-1 truncate">
-            {edit ? (edit.path ? t("skills.edit") : t("skills.create")) : t("skills.title")}
+            {edit ? (edit.readOnly ? t("skills.viewReadOnly") : edit.path ? t("skills.edit") : t("skills.create")) : t("skills.title")}
           </h2>
           <span className="text-zinc-500 truncate max-w-32">
             @{scope.botId}
@@ -374,13 +374,14 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
               spellCheck={false}
               autoFocus
               aria-label="SKILL.md"
+              readOnly={edit.readOnly}
               disabled={writing}
               value={edit.content}
-              onChange={(e) => setEdit({ ...edit, content: e.target.value })}
+              onChange={(e) => !edit.readOnly && setEdit({ ...edit, content: e.target.value })}
             />
             <div className="flex gap-2 items-center">
               <div className="flex-1 text-zinc-500">
-                {header.error ?? (
+                {edit.readOnly ? t("skills.externalReadOnly") : (header.error ?? (
                   <>
                     {t("skills.description")}{" "}
                     <strong
@@ -390,32 +391,34 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                     </strong>{" "}
                     {t("skills.recommended")}
                   </>
-                )}
+                ))}
               </div>
               <button className={subtle} disabled={writing} onClick={() => guard(back)}>
                 {t("skills.back")}
               </button>
-              <button
-                className={action}
-                disabled={!!busy || !header.valid}
-                onClick={() =>
-                  void operate(
-                    "save_skill_markdown",
-                    {
-                      input: {
-                        category: header.category,
-                        name: header.name,
-                        content: edit.content,
-                        relativePath: edit.path,
-                        original: edit.original,
+              {!edit.readOnly && (
+                <button
+                  className={action}
+                  disabled={!!busy || !header.valid}
+                  onClick={() =>
+                    void operate(
+                      "save_skill_markdown",
+                      {
+                        input: {
+                          category: header.category,
+                          name: header.name,
+                          content: edit.content,
+                          relativePath: edit.path,
+                          original: edit.original,
+                        },
                       },
-                    },
-                    t("skills.saved"),
-                  )
-                }
-              >
-                {t("skills.save")}
-              </button>
+                      t("skills.saved"),
+                    )
+                  }
+                >
+                  {t("skills.save")}
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -454,7 +457,7 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                 </button>
               ))}
             </div>
-            <div className="max-h-80 overflow-y-auto p-2">
+            <div className="flex-1 min-h-0 overflow-y-auto p-2">
               {!matches.length && (
                 <p className="text-center py-7 text-zinc-500">{busy ? t("skills.loading") : t("skills.empty")}</p>
               )}
@@ -512,12 +515,12 @@ export function SkillsTab({scope, entry, onChanged, onInsert, onNotify, current,
                       <button
                         disabled={!!busy}
                         className={subtle}
-                        title={t("skills.view")}
-                        onClick={() => void openFile(s.relativePath!)}
+                        title={t(s.readOnly ? "skills.viewReadOnly" : "skills.view")}
+                        onClick={() => void openFile(s.relativePath!, false, Boolean(s.readOnly))}
                       >
-                        <Pencil size={14} />
+                        {s.readOnly ? <Eye size={14} /> : <Pencil size={14} />}
                       </button>
-                      {(s.sourceKind === "hub" || s.sourceKind === "custom") && (
+                      {!s.readOnly && (s.sourceKind === "hub" || s.sourceKind === "custom") && (
                         <button
                           disabled={!!busy}
                           title={t("skills.delete")}

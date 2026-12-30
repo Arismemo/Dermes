@@ -153,12 +153,6 @@ function SettingsButton({ onClick, label }: { onClick?: () => void; label: boole
 type ThreadGroup = "all" | "auto" | "archived";
 const isAutomatic = (thread: ChatThread) => /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "");
 
-function sourceLabel(source?: string | null) {
-  if (!source || /^(api_server|api)$/i.test(source)) return "";
-  if (/^telegram$/i.test(source)) return "TG";
-  return source.toUpperCase().slice(0, 4);
-}
-
 function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
   onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete, archive, onArchive }: Props) {
   const { t, locale } = useI18n();
@@ -187,7 +181,6 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
   const pinned = mode === "pinned";
   const row = (thread: ChatThread, canonical = false) => {
     const level = attentionByThread?.[thread.id];
-    const source = sourceLabel(thread.source);
     const action = archived(thread) ? labels.restore : labels.archive;
     const open = (el: HTMLElement, x: number, y: number) =>
       setTarget({ key: archiveKey(thread), x, y, origin: el.querySelector("button") ?? el });
@@ -208,7 +201,6 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
         <span className="truncate">{canonical ? t("sidebar.botChat") : thread.title || t("sidebar.untitled")}</span>
         {denied && (!canonical || thread.messages.length > 0) && <span className="text-[10px] shrink-0">{t("sidebar.cachedOnly")}</span>}
         {(thread.readOnly || mountedReadOnlyId === thread.id) && <span className="shrink-0 text-[10px]">{t("sidebar.readOnly")}</span>}
-        {!canonical && source && <span className="shrink-0 ml-auto text-[10px] font-mono text-zinc-500 dark:text-zinc-400">{source}</span>}
         {level === "blocked" && <span className="ml-auto shrink-0 rounded-md bg-amber-500/15 px-1 text-[10px] text-amber-800 dark:text-amber-300">{t("inbox.blocked")}</span>}
         {level === "running" && <Loader2 aria-label={t("sidebar.busy")} size={12} className="ml-auto shrink-0 motion-safe:animate-spin"/>}
         {level === "unread" && <span aria-label={t("inbox.unread")} className="ml-auto shrink-0 size-1.5 rounded-full bg-sky-500"/>}

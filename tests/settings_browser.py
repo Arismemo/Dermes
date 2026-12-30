@@ -174,7 +174,45 @@ def commands(page):
         editor.fill(command)
         editor.press("Enter")
         expect(dialog).to_be_visible()
+        if command == "/settings":
+            rects = []
+            for idx in (0, 1, 2, 0):
+                dialog.get_by_role("tab").nth(idx).click()
+                rects.append(dialog.evaluate("""el => {
+                  const r = el.getBoundingClientRect();
+                  const f = el.querySelector('[data-update-footer]').getBoundingClientRect();
+                  return { top: r.top, height: r.height, footerTop: f.top };
+                }"""))
+            for key in ("top", "height", "footerTop"):
+                vals = [r[key] for r in rects]
+                assert max(vals) - min(vals) < 1, (key, vals)
         press("Escape")
+    pop = page.locator("[data-slash-popover]")
+    editor.fill("/th")
+    expect(pop).to_be_visible()
+    expect(pop.locator("[aria-selected=true]")).to_contain_text("/theme")
+    expect(pop.locator("[aria-selected=true]")).to_contain_text("light | dark | system | warm | neutral | serif | sans")
+    editor.press("Tab")
+    expect(editor).to_have_value("/theme ")
+    expect(pop.locator("[role=option]")).to_have_count(7)
+    expect(pop.locator("[data-active=true]")).to_have_count(3)
+    editor.fill("/theme w")
+    expect(pop.locator("[role=option]")).to_have_count(1)
+    editor.press("Enter")
+    expect(editor).to_have_value("")
+    expect(page.locator("html")).to_have_attribute("data-surface", "warm")
+    expect(page.locator("html")).to_have_attribute("data-typography", "editorial")
+    editor.fill("/theme ")
+    pop.locator("[data-slash-command='/theme sans']").click()
+    expect(editor).to_have_value("")
+    expect(page.locator("html")).to_have_attribute("data-typography", "sans")
+    editor.fill("/theme ")
+    pop.locator("[data-slash-command='/theme serif']").click()
+    expect(page.locator("html")).to_have_attribute("data-typography", "editorial")
+    editor.fill("/theme neutral")
+    editor.press("Enter")
+    expect(page.locator("html")).to_have_attribute("data-surface", "neutral")
+    expect(page.locator("html")).to_have_attribute("data-typography", "sans")
     for text, mode in [("/theme dark","dark"),("/theme","light"),("/theme auto","system")]:
         editor.fill(text)
         editor.press("Enter")

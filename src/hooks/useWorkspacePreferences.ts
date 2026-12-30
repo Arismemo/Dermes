@@ -7,7 +7,7 @@ import {
   resolveUiLocale,
   saveUiPreferences,
   syncNativePreferences,
-  type ThemePreference,
+  type ThemeCommandMode,
   type UiPreferences,
 } from "../lib/preferences";
 import { translate, type TranslationKey } from "../lib/i18n";
@@ -40,13 +40,15 @@ export function useUiPreferencesState(systemLocale: string | null | undefined) {
     saveUiPreferences(next);
     setPreferences(next);
   };
-  const cycleTheme = (theme?: ThemePreference | "warm" | "neutral") =>
-    theme === "warm" || theme === "neutral"
-      ? updatePreferences({
-          surfaceStyle: theme,
-          typographyMode: theme === "warm" ? "editorial" : "sans",
-        })
-      : updatePreferences({ theme: theme ?? cycleThemePreference(preferences.theme) });
+  const cycleTheme = (theme?: ThemeCommandMode) =>
+    theme === "serif" || theme === "sans"
+      ? updatePreferences({ typographyMode: theme === "serif" ? "editorial" : "sans" })
+      : theme === "warm" || theme === "neutral"
+        ? updatePreferences({
+            surfaceStyle: theme,
+            typographyMode: theme === "warm" ? "editorial" : "sans",
+          })
+        : updatePreferences({ theme: theme ?? cycleThemePreference(preferences.theme) });
 
   const [warmCode, setWarmCode] = useState(false);
   useLayoutEffect(() => {

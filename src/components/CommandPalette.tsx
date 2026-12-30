@@ -1,7 +1,7 @@
 import { searchThreadBodies } from "../lib/fullTextSearch";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
-import type { ThemePreference } from "../lib/preferences";
+import type { ThemeCommandMode } from "../lib/preferences";
 import {
   extractProviders, effortsForModel, filterModelsForLens, formatEffortLabel, keyOf, modelKeyOf,
   MAX_RENDERED_MODELS, recentModels, stagedFor, stepReasoningEffort, type EffectiveCompute,
@@ -82,7 +82,7 @@ interface CommandPaletteProps {
   onSetWorkingDir: (dir: string) => void;
   onRefreshHealth: () => void;
   onOpenSettings?: () => void;
-  onCycleTheme?: (mode?: ThemePreference | "warm" | "neutral") => void;
+  onCycleTheme?: (mode?: ThemeCommandMode) => void;
   onOpenConfig: () => void;
 }
 

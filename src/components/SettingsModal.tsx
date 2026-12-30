@@ -1,5 +1,6 @@
 import { DoctorPanel } from "./OnboardingSetupCard";
 import { useLayoutEffect, useRef, useState } from "react";
+import { useFadeScrollbar } from "./ThreadScroll";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, ExternalLink, FolderOpen, Monitor, Moon, Pencil, Plus, RefreshCw, Sun, Trash2, X } from "lucide-react";
 import type { BootstrapState, ConnectionStatus, ProfilePublic } from "../types";
@@ -47,6 +48,8 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
   onRefreshHealth, onProfilesChanged, onOpenConfigInEditor }: Props) {
   const { t, locale } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  useFadeScrollbar(panel);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   // undefined shows the list, null opens a blank form, otherwise freeze the public edit snapshot.
   const [editing, setEditing] = useState<ProfilePublic | null>();
@@ -60,6 +63,9 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
     el.focus();
     return () => el.close();
   }, []);
+  useLayoutEffect(() => {
+    if (panel.current) panel.current.scrollTop = 0;
+  }, [tab]);
 
   function reset() {
     setEditing(undefined);
@@ -105,20 +111,20 @@ export function SettingsModal({ initialTab = "appearance", onClose, preferences:
       if (!e.repeat) back();
     }}
     onMouseDown={e => { if (e.target === e.currentTarget && !saving) onClose(); }}
-    className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-2xl border border-zinc-500/15 bg-white/95 dark:bg-zinc-900/95 text-zinc-800 dark:text-zinc-100 backdrop-blur-2xl shadow-2xl text-xs overflow-hidden outline-none backdrop:bg-black/30 backdrop:backdrop-blur-[2px]">
-    <div>
-      <div className="flex items-center justify-between px-4 pt-3 pb-1">
+    className="m-auto p-0 h-[min(560px,82vh)] w-[calc(100%-2rem)] max-w-lg rounded-2xl border border-zinc-500/15 bg-white/95 dark:bg-zinc-900/95 text-zinc-800 dark:text-zinc-100 backdrop-blur-2xl shadow-2xl text-xs overflow-hidden outline-none backdrop:bg-black/30 backdrop:backdrop-blur-[2px]">
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="shrink-0 flex items-center justify-between px-4 pt-3 pb-1">
         <h2 className="text-sm font-semibold">{t("settings.title")}</h2>
         <button disabled={saving} className={icon} aria-label={t("close")} onClick={onClose}><X size={16}/></button>
       </div>
-      <div role="tablist" className="flex gap-5 px-4 border-b border-zinc-500/15">
+      <div role="tablist" className="shrink-0 flex gap-5 px-4 border-b border-zinc-500/15">
         {tabs.map(key => <button key={key} role="tab" aria-selected={tab === key} disabled={saving}
           onClick={() => { if (key !== tab) { reset(); setTab(key); } }}
           className="py-2.5 border-b-2 font-medium border-transparent text-zinc-500 aria-selected:text-zinc-950 dark:aria-selected:text-white aria-selected:border-current">
           {t(`settings.tab.${key}`)}
         </button>)}
       </div>
-      <div role="tabpanel" key={tab} className="p-4 min-h-[300px] max-h-[min(66vh,calc(100vh-120px))] overflow-y-auto space-y-4">
+      <div ref={panel} role="tabpanel" className="thread-scroll flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
         {error && <div role="alert" className="rounded-lg p-2 bg-rose-500/10 text-rose-600 dark:text-rose-400 break-words">{error}</div>}
         {tab === "appearance" && <>
           <fieldset><legend className="font-medium mb-2">{t("settings.theme.label")}</legend>

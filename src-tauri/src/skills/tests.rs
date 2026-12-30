@@ -560,3 +560,173 @@ async fn hub_delete_requires_exact_install_path_and_no_nested_skill() {
     assert!(t.remove(rel, "demo", &rev).await.is_err());
     assert!(dir.join("nested/SKILL.md").is_file());
 }
+
+#[tokio::test]
+async fn symlink_skills_discover_read_toggle_readonly_and_block_sensitive_targets() {
+    let f = Fixture::new();
+    let home = f.home();
+    let root = home.join("skills");
+    fs::create_dir_all(&root).unwrap();
+
+    // 1. 多级链式软链接顶层技能（模拟 ego-browser -> ego-skills -> active_version/ego-browser）
+    let real_ego = f.0.join("external_app/Resources/ego-skills/ego-browser");
+    fs::create_dir_all(real_ego.join("scripts")).unwrap();
+    let ego_md = "---\nname: ego-browser\ndescription: Control visible Agent browser\nmetadata:\n  hermes:\n    category: browser\n    tags: [web]\n---\n# Ego Browser\n";
+    fs::write(real_ego.join("SKILL.md"), ego_md).unwrap();
+    let intermediate = f.0.join("local_share_ego_skills");
+    symlink(&real_ego, &intermediate).unwrap();
+    symlink(&intermediate, root.join("ego-browser")).unwrap();
+
+    // 2. 顶层分类目录软链接（内含子技能目录）与真实分类目录下的子软链接
+    let pack = f.0.join("ash_skills_pack");
+    fs::create_dir_all(pack.join("page-qa")).unwrap();
+    fs::write(
+        pack.join("page-qa/SKILL.md"),
+        "---\nname: page-qa\ndescription: Headless page check\n---\nbody\n",
+    )
+    .unwrap();
+    symlink(&pack, root.join("ash-pack")).unwrap();
+
+    fs::create_dir_all(root.join("tools")).unwrap();
+    let sub_tool = f.0.join("external_sub_tool");
+    fs::create_dir_all(&sub_tool).unwrap();
+    fs::write(
+        sub_tool.join("SKILL.md"),
+        "---\nname: linked-tool\ndescription: Nested category symlink skill\n---\ntool\n",
+    )
+    .unwrap();
+    symlink(&sub_tool, root.join("tools/linked-tool")).unwrap();
+
+    // 3. 非法/危险软链接：循环链接、断链、敏感目录（/etc、.ssh、.aws、.gnupg、Keychains、跨分身、Hermes 内部凭据）、SKILL.md 文件软链接
+    symlink(root.join("loop-b"), root.join("loop-a")).unwrap();
+    symlink(root.join("loop-a"), root.join("loop-b")).unwrap();
+    symlink(f.0.join("missing_target"), root.join("dangling")).unwrap();
+
+    for (alias, bad_dir) in [
+        ("bad-ssh", f.0.join("mock_user/.ssh/evil-skill")),
+        ("bad-aws", f.0.join("mock_user/.aws/evil-skill")),
+        ("bad-gnupg", f.0.join("mock_user/.gnupg/evil-skill")),
+        ("bad-keychain", f.0.join("Library/Keychains/evil-skill")),
+        ("bad-profile", f.0.join("profiles/architect")),
+        ("bad-creds", f.0.join("credentials/evil-skill")),
+        ("bad-mem", f.0.join("memories/evil-skill")),
+    ] {
+        fs::create_dir_all(&bad_dir).unwrap();
+        fs::write(
+            bad_dir.join("SKILL.md"),
+            format!("---\nname: {alias}\ndescription: should never load\n---\n"),
+        )
+        .unwrap();
+        symlink(&bad_dir, root.join(alias)).unwrap();
+    }
+    if Path::new("/etc").exists() {
+        symlink(Path::new("/etc"), root.join("bad-etc")).unwrap();
+    }
+
+    let file_link_dir = f.0.join("external_with_symlink_md");
+    fs::create_dir_all(&file_link_dir).unwrap();
+    let secret_file = f.0.join("secret.txt");
+    fs::write(&secret_file, "---\nname: leak\ndescription: secret\n---\n").unwrap();
+    symlink(&secret_file, file_link_dir.join("SKILL.md")).unwrap();
+    symlink(&file_link_dir, root.join("bad-md-link")).unwrap();
+
+    let target = f.local().await;
+    let items = files::scan(&home, &target.settings().unwrap()).unwrap();
+    let names: Vec<&str> = items.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"ego-browser"), "{names:?}");
+    assert!(names.contains(&"page-qa"), "{names:?}");
+    assert!(names.contains(&"linked-tool"), "{names:?}");
+    for forbidden in [
+        "bad-ssh",
+        "bad-aws",
+        "bad-gnupg",
+        "bad-keychain",
+        "bad-profile",
+        "bad-creds",
+        "bad-mem",
+        "bad-etc",
+        "leak",
+        "bad-md-link",
+    ] {
+        assert!(!names.contains(&forbidden), "leaked {forbidden}: {names:?}");
+    }
+
+    let ego = items.iter().find(|s| s.name == "ego-browser").unwrap();
+    assert_eq!(ego.source_kind, "external");
+    assert!(ego.read_only);
+    assert!(ego.enabled);
+    assert!(ego.has_support_files);
+    assert_eq!(ego.category, "browser");
+    assert_eq!(ego.relative_path.as_deref(), Some("ego-browser/SKILL.md"));
+
+    // 只读读取内容成功，但任何敏感软链接读取均失败
+    assert_eq!(
+        files::read_skill_md(&home, "ego-browser/SKILL.md")
+            .unwrap()
+            .as_deref(),
+        Some(ego_md)
+    );
+    assert!(files::read_skill_md(&home, "ash-pack/page-qa/SKILL.md").is_ok());
+    assert!(files::read_skill_md(&home, "tools/linked-tool/SKILL.md").is_ok());
+    for bad_rel in [
+        "bad-ssh/SKILL.md",
+        "bad-aws/SKILL.md",
+        "bad-gnupg/SKILL.md",
+        "bad-keychain/SKILL.md",
+        "bad-profile/SKILL.md",
+        "bad-creds/SKILL.md",
+        "bad-md-link/SKILL.md",
+        "dangling/SKILL.md",
+    ] {
+        assert!(files::read_skill_md(&home, bad_rel).is_err(), "{bad_rel}");
+        assert!(files::resolve_readable_skill_md(&home, bad_rel).is_err(), "{bad_rel}");
+    }
+
+    // 拒绝写覆盖与删除软链接技能，确保外部目录完好无损
+    assert!(files::resolve_safe_skill_md(&home, "ego-browser/SKILL.md").is_err());
+    let overwrite_attempt = Save {
+        category: "browser".into(),
+        name: "ego-browser".into(),
+        content: ego_md.replace("Ego Browser", "Tampered"),
+        original: Some(ego_md.into()),
+        relative_path: Some("ego-browser/SKILL.md".into()),
+    };
+    assert!(files::save(&home, &target.settings().unwrap(), &overwrite_attempt).is_err());
+    assert_eq!(fs::read_to_string(real_ego.join("SKILL.md")).unwrap(), ego_md);
+    assert!(target
+        .remove(
+            "ego-browser/SKILL.md",
+            "ego-browser",
+            ego.revision.as_deref().unwrap()
+        )
+        .await
+        .is_err());
+    assert!(real_ego.join("SKILL.md").is_file());
+
+    // 允许通过 config.yaml 的 skills.disabled 正常启停软链接技能
+    target.toggle("ego-browser", false).await.unwrap();
+    let after_off = files::scan(&home, &target.settings().unwrap()).unwrap();
+    assert!(!after_off.iter().find(|s| s.name == "ego-browser").unwrap().enabled);
+    target.toggle("ego-browser", true).await.unwrap();
+    let after_on = files::scan(&home, &target.settings().unwrap()).unwrap();
+    assert!(after_on.iter().find(|s| s.name == "ego-browser").unwrap().enabled);
+
+    // 移除恶意测试软链接后，仅保留合法软链接技能时 CLI install 与 opt-out 正常工作
+    for bad in [
+        "loop-a",
+        "loop-b",
+        "dangling",
+        "bad-ssh",
+        "bad-aws",
+        "bad-gnupg",
+        "bad-keychain",
+        "bad-profile",
+        "bad-creds",
+        "bad-mem",
+        "bad-etc",
+        "bad-md-link",
+    ] {
+        let _ = fs::remove_file(root.join(bad));
+    }
+    target.install("owner/repo/demo").await.unwrap();
+}
