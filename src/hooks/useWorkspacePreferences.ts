@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import {
+  THEME_PRESETS,
+  isThemePreset,
   applyPreferencesToDom,
   cycleThemePreference,
   loadUiPreferences,
@@ -7,7 +9,7 @@ import {
   resolveUiLocale,
   saveUiPreferences,
   syncNativePreferences,
-  type ThemePreference,
+  type ThemeCommandMode,
   type UiPreferences,
 } from "../lib/preferences";
 import { translate, type TranslationKey } from "../lib/i18n";
@@ -40,13 +42,18 @@ export function useUiPreferencesState(systemLocale: string | null | undefined) {
     saveUiPreferences(next);
     setPreferences(next);
   };
-  const cycleTheme = (theme?: ThemePreference | "warm" | "neutral") =>
-    theme === "warm" || theme === "neutral"
-      ? updatePreferences({
-          surfaceStyle: theme,
-          typographyMode: theme === "warm" ? "editorial" : "sans",
-        })
-      : updatePreferences({ theme: theme ?? cycleThemePreference(preferences.theme) });
+  const cycleTheme = (mode?: ThemeCommandMode) => {
+    if (mode === undefined) return updatePreferences({ theme: cycleThemePreference(preferences.theme) });
+    if (isThemePreset(mode)) return updatePreferences(THEME_PRESETS[mode]);
+    if (mode === "serif" || mode === "sans") {
+      return updatePreferences({ typographyMode: mode === "serif" ? "editorial" : "sans" });
+    }
+    // Legacy surface commands also set the reply typeface.
+    if (mode === "warm" || mode === "neutral") {
+      return updatePreferences({ surfaceStyle: mode, typographyMode: mode === "warm" ? "editorial" : "sans" });
+    }
+    updatePreferences({ theme: mode });
+  };
 
   const [warmCode, setWarmCode] = useState(false);
   useLayoutEffect(() => {

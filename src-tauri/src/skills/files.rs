@@ -66,7 +66,7 @@ pub(super) fn directory(path: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn profile(root: &Path, bot: &str) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn profile(root: &Path, bot: &str) -> Result<(PathBuf, PathBuf)> {
     let root = match root.parent().filter(|p| p.ends_with("profiles")) {
         Some(p) => p.parent().ok_or(UNSAFE)?,
         None => root,
@@ -101,6 +101,170 @@ pub(super) fn resolve_safe_skill_md(home: &Path, relative: &str) -> Result<PathB
     Ok(file)
 }
 
+fn hermes_root_of(home: &Path) -> &Path {
+    home.parent()
+        .filter(|p| p.file_name().is_some_and(|n| n == "profiles"))
+        .and_then(Path::parent)
+        .unwrap_or(home)
+}
+
+fn is_forbidden_external_target(canonical: &Path, hermes_root: &Path, skills_root: &Path) -> bool {
+    if !canonical.is_absolute() || canonical.parent().is_none() {
+        return true;
+    }
+    const SYSTEM_FORBIDDEN: &[&str] = &[
+        "/etc",
+        "/private/etc",
+        "/var/db",
+        "/private/var/db",
+        "/var/root",
+        "/private/var/root",
+        "/System",
+        "/Library/Keychains",
+        "/dev",
+        "/proc",
+        "/sys",
+    ];
+    if SYSTEM_FORBIDDEN.iter().any(|p| canonical.starts_with(p)) {
+        return true;
+    }
+    for part in canonical.components() {
+        if let Component::Normal(seg) = part {
+            let low = seg.to_string_lossy().to_ascii_lowercase();
+            if matches!(
+                low.as_str(),
+                ".ssh" | ".aws" | ".gnupg" | ".kube" | ".docker" | "keychains" | ".netrc"
+            ) {
+                return true;
+            }
+        }
+    }
+    if let Some(user_home) = dirs::home_dir() {
+        let user_home = user_home.canonicalize().unwrap_or(user_home);
+        if canonical == user_home {
+            return true;
+        }
+        for sub in [".config/gcloud", ".config/gh", ".azure"] {
+            if canonical.starts_with(user_home.join(sub)) {
+                return true;
+            }
+        }
+    }
+    let canon_skills = skills_root
+        .canonicalize()
+        .unwrap_or_else(|_| skills_root.to_path_buf());
+    if canonical.starts_with(&canon_skills) {
+        return true;
+    }
+    let canon_hermes = hermes_root
+        .canonicalize()
+        .unwrap_or_else(|_| hermes_root.to_path_buf());
+    if canonical == canon_hermes || canonical.starts_with(canon_hermes.join("profiles")) {
+        return true;
+    }
+    for internal in [
+        "credentials",
+        "memories",
+        "sessions",
+        "checkpoints",
+        "pairing",
+        "vault",
+        "desktop-ssh",
+        ".dermes-created",
+        "state-snapshots",
+        "cron",
+    ] {
+        if canonical.starts_with(canon_hermes.join(internal)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn resolve_external_dir(link_or_dir: &Path, hermes_root: &Path, skills_root: &Path) -> Result<PathBuf> {
+    let canonical = fs::canonicalize(link_or_dir).map_err(|_| UNSAFE)?;
+    let meta = fs::symlink_metadata(&canonical).map_err(|_| UNSAFE)?;
+    if !meta.is_dir() || is_forbidden_external_target(&canonical, hermes_root, skills_root) {
+        return Err(UNSAFE.into());
+    }
+    Ok(canonical)
+}
+
+fn read_regular_external_file(path: &Path) -> Result<String> {
+    let sm = fs::symlink_metadata(path).map_err(|_| UNSAFE)?;
+    if sm.file_type().is_symlink() || !sm.is_file() || sm.len() > LIMIT {
+        return Err(UNSAFE.into());
+    }
+    let file = options().read(true).open(path).map_err(|_| UNSAFE)?;
+    let m = file.metadata().map_err(|_| UNSAFE)?;
+    if !m.is_file() || m.len() > LIMIT {
+        return Err(UNSAFE.into());
+    }
+    let mut text = String::new();
+    file.take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| UNSAFE)?;
+    if text.len() as u64 > LIMIT {
+        return Err(UNSAFE.into());
+    }
+    Ok(text)
+}
+
+pub(super) fn resolve_readable_skill_md(home: &Path, relative: &str) -> Result<PathBuf> {
+    if let Ok(safe) = resolve_safe_skill_md(home, relative) {
+        return Ok(safe);
+    }
+    if !plain_path(relative) || !relative.ends_with("/SKILL.md") {
+        return Err(UNSAFE.into());
+    }
+    let root = home.join("skills");
+    directory(&root)?;
+    let cfg = Settings::load(home, "tui")?;
+    let logical_file = root.join(relative);
+    let logical_dir = logical_file.parent().ok_or(UNSAFE)?;
+    cfg.guard(logical_dir)?;
+    let parts: Vec<&str> = relative.split('/').collect();
+    let hermes_root = hermes_root_of(home);
+    match parts.as_slice() {
+        [slug, "SKILL.md"] => {
+            let entry = root.join(slug);
+            let meta = fs::symlink_metadata(&entry).map_err(|_| UNSAFE)?;
+            if !meta.file_type().is_symlink() {
+                return Err(UNSAFE.into());
+            }
+        }
+        [cat, slug, "SKILL.md"] => {
+            let cat_path = root.join(cat);
+            let cat_meta = fs::symlink_metadata(&cat_path).map_err(|_| UNSAFE)?;
+            if cat_meta.file_type().is_symlink() {
+                let canon_cat = resolve_external_dir(&cat_path, hermes_root, &root)?;
+                cfg.guard(&canon_cat)?;
+            } else {
+                directory(&cat_path)?;
+                let sub = cat_path.join(slug);
+                let sub_meta = fs::symlink_metadata(&sub).map_err(|_| UNSAFE)?;
+                if !sub_meta.file_type().is_symlink() {
+                    return Err(UNSAFE.into());
+                }
+            }
+        }
+        _ => return Err(UNSAFE.into()),
+    }
+    let canonical_dir = resolve_external_dir(logical_dir, hermes_root, &root)?;
+    cfg.guard(&canonical_dir)?;
+    let real_md = canonical_dir.join("SKILL.md");
+    let _ = read_regular_external_file(&real_md)?;
+    Ok(real_md)
+}
+
+pub(super) fn read_skill_md(home: &Path, relative: &str) -> Result<Option<String>> {
+    if let Ok(safe) = resolve_safe_skill_md(home, relative) {
+        return read(&safe);
+    }
+    let real_md = resolve_readable_skill_md(home, relative)?;
+    read_regular_external_file(&real_md).map(Some)
+}
+
 fn options() -> OpenOptions {
     let mut opts = OpenOptions::new();
     #[cfg(target_os = "macos")]
@@ -111,7 +275,7 @@ fn options() -> OpenOptions {
     opts
 }
 
-pub(super) fn read(path: &Path) -> Result<Option<String>> {
+pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     if !checked(path)? {
         return Ok(None);
     }
@@ -140,6 +304,10 @@ pub(super) fn temporary(dir: &Path) -> PathBuf {
 }
 
 pub(super) fn atomic(path: &Path, old: Option<&str>, text: &str) -> Result<()> {
+    publish(path, old, text, false)
+}
+
+pub(crate) fn publish(path: &Path, old: Option<&str>, text: &str, private: bool) -> Result<()> {
     if text.len() as u64 > LIMIT {
         return Err("文件超过 2 MiB".into());
     }
@@ -162,7 +330,7 @@ pub(super) fn atomic(path: &Path, old: Option<&str>, text: &str) -> Result<()> {
             {
                 return Err(UNSAFE.into());
             }
-            f.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o777))
+            f.set_permissions(fs::Permissions::from_mode(if private { 0o600 } else { meta.mode() & 0o777 }))
                 .map_err(|_| UNSAFE)?;
         }
         f.write_all(text.as_bytes())
@@ -420,6 +588,12 @@ fn field<'a>(meta: &'a Yaml, key: &str) -> Option<&'a str> {
         .or_else(|| meta[key].as_str())
 }
 
+struct DiscoveredSkill {
+    logical_md: PathBuf,
+    real_md: PathBuf,
+    via_symlink: bool,
+}
+
 fn index(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<()> {
     if !checked(dir)? {
         return Ok(());
@@ -439,6 +613,114 @@ fn index(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn index_primary(
+    hermes_root: &Path,
+    skills_root: &Path,
+    dir: &Path,
+    depth: usize,
+    cfg: &Settings,
+    out: &mut Vec<DiscoveredSkill>,
+) -> Result<()> {
+    if !checked(dir)? {
+        return Ok(());
+    }
+    directory(dir)?;
+    for entry in fs::read_dir(dir).map_err(|_| UNSAFE)? {
+        let entry = entry.map_err(|_| UNSAFE)?;
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|_| UNSAFE)?;
+        let path = entry.path();
+        if kind.is_symlink() {
+            if depth <= 1 {
+                let Ok(canonical) = resolve_external_dir(&path, hermes_root, skills_root) else {
+                    continue;
+                };
+                if cfg.guard(&canonical).is_err() {
+                    continue;
+                }
+                let direct_md = canonical.join("SKILL.md");
+                if read_regular_external_file(&direct_md).is_ok() {
+                    out.push(DiscoveredSkill {
+                        logical_md: path.join("SKILL.md"),
+                        real_md: direct_md,
+                        via_symlink: true,
+                    });
+                } else if depth == 0 {
+                    let Ok(sub_entries) = fs::read_dir(&canonical) else {
+                        continue;
+                    };
+                    for sub in sub_entries.flatten() {
+                        let sub_name = sub.file_name();
+                        if sub_name.to_string_lossy().starts_with('.') {
+                            continue;
+                        }
+                        let Ok(sub_canon) =
+                            resolve_external_dir(&sub.path(), hermes_root, skills_root)
+                        else {
+                            continue;
+                        };
+                        if cfg.guard(&sub_canon).is_err() {
+                            continue;
+                        }
+                        let sub_md = sub_canon.join("SKILL.md");
+                        if read_regular_external_file(&sub_md).is_ok() {
+                            out.push(DiscoveredSkill {
+                                logical_md: path.join(&sub_name).join("SKILL.md"),
+                                real_md: sub_md,
+                                via_symlink: true,
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if kind.is_dir() && depth < 10 {
+            index_primary(hermes_root, skills_root, &path, depth + 1, cfg, out)?;
+        }
+        if depth > 0 && kind.is_file() && name == "SKILL.md" {
+            out.push(DiscoveredSkill {
+                logical_md: path.clone(),
+                real_md: path,
+                via_symlink: false,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn guard_primary_skills_tree(hermes_root: &Path, skills_root: &Path) -> Result<()> {
+    fn walk(hermes_root: &Path, skills_root: &Path, dir: &Path, depth: usize) -> Result<()> {
+        if !checked(dir)? {
+            return Ok(());
+        }
+        directory(dir)?;
+        for entry in fs::read_dir(dir).map_err(|_| UNSAFE)? {
+            let entry = entry.map_err(|_| UNSAFE)?;
+            let kind = entry.file_type().map_err(|_| UNSAFE)?;
+            let p = entry.path();
+            if kind.is_symlink() {
+                if depth <= 1 && !entry.file_name().to_string_lossy().starts_with('.') {
+                    let _ = resolve_external_dir(&p, hermes_root, skills_root)?;
+                    continue;
+                }
+                return Err(UNSAFE.into());
+            }
+            if !checked(&p)? {
+                return Err(UNSAFE.into());
+            }
+            if p.is_dir() {
+                walk(hermes_root, skills_root, &p, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+    walk(hermes_root, skills_root, skills_root, 0)
 }
 
 pub(super) fn clean_tree(dir: &Path, nested: bool) -> Result<()> {
@@ -492,8 +774,9 @@ fn identity(dir: &Path, rel: &str) -> Result<String> {
 
 pub(super) fn scan(home: &Path, cfg: &Settings) -> Result<Vec<Item>> {
     let root = home.join("skills");
-    let mut paths = vec![];
-    index(&root, 0, &mut paths)?;
+    let hermes_root = hermes_root_of(home);
+    let mut discovered = vec![];
+    index_primary(hermes_root, &root, &root, 0, cfg, &mut discovered)?;
     let manifest = read(&root.join(".bundled_manifest"))?.unwrap_or_default();
     let bundled: std::collections::HashSet<_> = manifest
         .trim_start_matches('\u{feff}')
@@ -505,25 +788,35 @@ pub(super) fn scan(home: &Path, cfg: &Settings) -> Result<Vec<Item>> {
         .transpose()?
         .unwrap_or_default();
     let mut items = vec![];
-    for path in paths {
-        let Some(rel) = path.strip_prefix(&root).ok().and_then(Path::to_str) else {
+    for entry in discovered {
+        let Some(rel) = entry.logical_md.strip_prefix(&root).ok().and_then(Path::to_str) else {
             continue;
         };
         if !plain_path(rel) {
             continue;
         }
-        let dir = path.parent().unwrap();
+        let dir = entry.logical_md.parent().unwrap();
         if cfg.guard(dir).is_err() {
             continue;
         }
         let slug = dir.file_name().unwrap().to_string_lossy();
-        let Ok(Some(text)) = read(&path) else {
-            continue;
+        let text = if entry.via_symlink {
+            let Ok(t) = read_regular_external_file(&entry.real_md) else {
+                continue;
+            };
+            t
+        } else {
+            let Ok(Some(t)) = read(&entry.real_md) else {
+                continue;
+            };
+            t
         };
         let meta = frontmatter(&text).unwrap_or_default();
         let name = meta["name"].as_str().unwrap_or(&slug);
         let tracked = &lock["installed"][name];
-        let origin = if name == "hermes-agent"
+        let origin = if entry.via_symlink {
+            "external"
+        } else if name == "hermes-agent"
             || bundled.contains(name)
             || bundled.contains(slug.as_ref())
             || checked(&dir.join(".bundled"))?
@@ -554,6 +847,16 @@ pub(super) fn scan(home: &Path, cfg: &Settings) -> Result<Vec<Item>> {
                 "general"
             }
         });
+        let real_dir = entry.real_md.parent().unwrap_or(dir);
+        let has_support_files = ["references", "templates", "scripts", "assets"]
+            .iter()
+            .any(|p| {
+                if entry.via_symlink {
+                    fs::symlink_metadata(real_dir.join(p)).is_ok_and(|m| m.is_dir())
+                } else {
+                    directory(&dir.join(p)).is_ok()
+                }
+            });
         let mut item = Item {
             name: name.into(),
             category: category.into(),
@@ -561,10 +864,9 @@ pub(super) fn scan(home: &Path, cfg: &Settings) -> Result<Vec<Item>> {
             tags,
             source_kind: origin.into(),
             relative_path: Some(rel.into()),
-            revision: Some(format!("{}-{}", origin, stamp(&path)?)),
-            has_support_files: ["references", "templates", "scripts", "assets"]
-                .iter()
-                .any(|p| directory(&dir.join(p)).is_ok()),
+            revision: Some(format!("{}-{}", origin, stamp(&entry.real_md)?)),
+            has_support_files,
+            read_only: entry.via_symlink,
             ..Default::default()
         };
         cfg.apply(&mut item);

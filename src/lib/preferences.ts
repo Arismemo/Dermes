@@ -3,6 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 export const UI_PREFS_STORAGE_KEY = "dermes_ui_prefs_v1";
 
 export type ThemePreference = "system" | "light" | "dark";
+export const THEME_PRESETS = {
+  "light-neutral": { theme: "light", surfaceStyle: "neutral" },
+  "light-warm": { theme: "light", surfaceStyle: "warm" },
+  "dark-neutral": { theme: "dark", surfaceStyle: "neutral" },
+  "dark-warm": { theme: "dark", surfaceStyle: "warm" },
+} as const;
+
+export function isThemePreset(mode: string): mode is keyof typeof THEME_PRESETS {
+  return Object.prototype.hasOwnProperty.call(THEME_PRESETS, mode);
+}
+
+export type ThemeCommandMode = ThemePreference | keyof typeof THEME_PRESETS | "warm" | "neutral" | "serif" | "sans";
 export type LanguagePreference = "system" | "zh-CN" | "en" | "ja";
 export type ResolvedLocale = "zh-CN" | "en" | "ja";
 export type FontScalePreference = "compact" | "default" | "comfortable";

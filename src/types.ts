@@ -444,6 +444,7 @@ export interface ManagedSkillItem {
   toggleBlock?: string | null;
   revision?: string;
   enabled: boolean;
+  readOnly?: boolean;
   sourceKind: SkillSourceKind;
   /** 本机可定位时的相对路径，如 "devops/github/SKILL.md" */
   relativePath?: string | null;

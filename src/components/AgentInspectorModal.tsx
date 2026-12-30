@@ -13,7 +13,7 @@ import { RoutinesTab } from "./inspector/RoutinesTab";
 
 const tabs = ["identity", "skills", "memory", "routines"] as const;
 type Tab = typeof tabs[number];
-export type InspectorEntry = { tab: Tab; entry?: SkillEntry; creating?: boolean };
+export type InspectorEntry = { tab: Tab; entry?: SkillEntry; creating?: boolean; botId?: string };
 interface Props {
   initial: InspectorEntry;
   profile: ProfilePublic;
@@ -29,6 +29,7 @@ interface Props {
   onRefreshBots: () => Promise<void>;
   onCreated: (bot: BotSummary) => void;
   onDeleted: (id: string) => void;
+  onOpenProviders?: (id: string, tab: Tab) => void;
   onOpenMain: (id: string) => void;
 }
 
@@ -36,9 +37,9 @@ const chip = "rounded-lg px-2.5 py-1.5 shrink-0 flex items-center gap-1.5 hover:
 const useModalLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailable, local, multiplex,
-  onClose, onChanged, onInsert, onNotify, onRefreshBots, onCreated, onDeleted, onOpenMain }: Props) {
+  onClose, onChanged, onInsert, onNotify, onRefreshBots, onCreated, onDeleted, onOpenProviders, onOpenMain }: Props) {
   const [tab, setTab] = useState(initial.tab);
-  const [id, setId] = useState(scope.botId);
+  const [id, setId] = useState(initial.botId ?? scope.botId);
   const [creating, setCreating] = useState(!!initial.creating && local);
   const [skillCount, setSkillCount] = useState<number>();
   const [routineCount, setRoutineCount] = useState<number>();
@@ -108,10 +109,10 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
       else request(state.current.back ?? onClose);
     }}
     onMouseDown={e => { if (e.target === e.currentTarget && !pending) exit(); }}
-    className="m-auto p-0 w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-black/[.08] dark:border-white/10 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xl text-xs overflow-hidden outline-none select-none backdrop:bg-black/25 dark:backdrop:bg-black/50 backdrop:backdrop-blur-[2px]">
-    <div className="relative flex flex-col w-full overflow-hidden">
-      <div ref={el => { if (el) el.inert = !!pending; }}>
-        <div className="flex items-center gap-2 px-3 py-2 border-b border-zinc-500/15">
+    className="m-auto p-0 h-[min(640px,84vh)] w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-black/[.08] dark:border-white/10 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-2xl text-xs overflow-hidden outline-none select-none backdrop:bg-black/25 dark:backdrop:bg-black/50 backdrop:backdrop-blur-[2px]">
+    <div className="relative flex h-full flex-col w-full overflow-hidden">
+      <div className="flex h-full flex-col min-h-0" ref={el => { if (el) el.inert = !!pending; }}>
+        <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-zinc-500/15">
           <div className="flex flex-1 items-center overflow-x-auto gap-1">
             {bots.map(b => <button key={b.id} title={"@" + b.id} className={chip} data-identity={b.id}
               aria-pressed={!creating && id === b.id} onClick={() => {
@@ -127,7 +128,7 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
           </div>
           <button className={chip} title={t("inspector.close")} onClick={exit}><X size={16}/></button>
         </div>
-        <div className="flex gap-4 px-4 border-b border-zinc-500/15" role="tablist">
+        <div className="shrink-0 flex gap-4 px-4 border-b border-zinc-500/15" role="tablist">
           {tabs.map(key => {
             const count = key === "skills" ? skillCount : key === "routines" ? routineCount : undefined;
             const disabled = key === "routines" && !jobsAvailable;
@@ -140,8 +141,9 @@ export function AgentInspectorModal({ initial, profile, scope, bots, jobsAvailab
           })}
         </div>
         <InspectorContext.Provider value={{state, request}}>
-          <div role="tabpanel" className="h-[62vh] overflow-auto" key={JSON.stringify([profile.id,profile.baseUrl,id,creating,tab])}>
-            {tab === "identity" && (bot || creating ? <IdentityTab profile={profile} local={local} bot={creating ? undefined : bot}
+          <div role="tabpanel" className="flex-1 min-h-0 overflow-auto" key={JSON.stringify([profile.id,profile.baseUrl,id,creating,tab])}>
+            {tab === "identity" && (bot || creating ? <IdentityTab profile={profile}
+              onOpenProviders={onOpenProviders && (() => request(() => onOpenProviders(id, tab)))} local={local} bot={creating ? undefined : bot}
               offerMultiplex={local && bots.length > 1 && !multiplex} onRefreshBots={onRefreshBots}
               onNotify={onNotify} onCancelCreate={() => setCreating(false)} onOpenSkills={() => setTab("skills")}
               onOpenMain={() => onOpenMain(id)} onCreated={b => { onCreated(b); select(b.id); }}

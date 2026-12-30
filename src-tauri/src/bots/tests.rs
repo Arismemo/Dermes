@@ -60,7 +60,7 @@ fn node(base_url: &str, ssh_tunnel: Option<&str>) -> ProfileConfig {
         name: "Local Hermes".to_string(),
         base_url: base_url.to_string(),
         api_key: "node-gateway-key".to_string(),
-        provider: None, reasoning_effort: None, reasoning_models: vec![],
+        provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
         bot_keys: Default::default(),
         credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
         model: "hermes-agent".to_string(),

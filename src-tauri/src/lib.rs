@@ -13,6 +13,7 @@ mod native_events;
 mod native_gateway;
 mod rollback;
 mod skills;
+mod providers;
 mod memories;
 mod transport;
 mod updater;
@@ -111,10 +112,12 @@ async fn fetch_workspace_catalog(
     bot_id: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<WorkspaceCatalog, String> {
-    backend(&state, Some(&profile_id), bot_id.as_deref())
-        .await?
-        .catalog(include_sessions.unwrap_or(true))
-        .await
+    let profile = active_profile(&state).await?;
+    if profile.id != profile_id { return Err("节点已切换，请刷新".into()); }
+    let route = TransportRouter(&state).backend(&profile, bot_id.as_deref()).await?;
+    let mut catalog = route.catalog(include_sessions.unwrap_or(true)).await?;
+    providers::merge_catalog(&mut catalog, &profile, bot_id.as_deref().unwrap_or("default"));
+    Ok(catalog)
 }
 
 #[tauri::command]
@@ -1210,7 +1213,7 @@ mod tests {
                 name: "Remote Workstation".to_string(),
                 base_url: base_url.to_string(),
                 api_key: "test-key".to_string(),
-                provider: None, reasoning_effort: None, reasoning_models: vec![],
+                provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
                 bot_keys: Default::default(),
                 credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                 model: "hermes-agent".to_string(),
@@ -1449,7 +1452,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: "http://127.0.0.1:8642".to_string(),
             api_key: "test-key".to_string(),
-            provider: None, reasoning_effort: None, reasoning_models: vec![],
+            provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
             bot_keys: Default::default(),
             credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: "hermes-agent".to_string(),
@@ -1709,6 +1712,10 @@ pub fn run() {
             respond_approval,
             respond_clarify,
             fetch_workspace_catalog,
+            providers::fetch_providers_workspace,
+            providers::update_provider,
+            providers::probe_provider_endpoint,
+            providers::upsert_client_custom_models,
             skills::fetch_skills_workspace,
             skills::read_skill_markdown,
             skills::save_skill_markdown,

@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.3.0 - 2026-12-30
+
+### Added
+
+- Add a single-canvas, three-stage Provider & Model Studio (`ProviderStudioModal`) for local and SSH Gateway agents, reachable via single-layer modal transitions (no stacked dialogs, with breadcrumb back navigation and layered `Esc`) from `⌘M`, `⌘I`, `⌘,`, `⌘K` and `/providers`.
+- Prioritize enabled providers on the overview screen with a Day-0 quick-start guide, inline built-in key updates and activation, segmented protocol switching (`Chat Completions`, `Responses`, `Anthropic`), live endpoint previews, probe latency reporting, top-pinned model shortlists and collapsible advanced options.
+- Provide a single-page supplemental client model catalog on HTTP-only nodes that updates local `config.toml` and refreshes `⌘M` immediately.
+
+### Changed
+
+- Store provider keys exclusively in `0600` `.env` files without echoing secrets, clean up unshared dedicated `PROVIDER_<SLUG>_API_KEY` entries when deleting custom providers, hydrate saved keys during empty-field connection probes and block HTTP redirects.
+- Migrate edited legacy `custom_providers` entries to `providers` while preserving unknown YAML fields, warn when context length overrides are below 64,000 tokens, hide agent shortcut badges in the space rail and offer five exclusive `/theme` presets.
+
+### Fixed
+
+- Keep modal heights stable across stages and tabs, remove session source abbreviations, include theme presets and enabled skills in slash completion, and support reading symlinked skill directories.
+
 ## 1.2.0 - 2026-12-30
 
 ### Added

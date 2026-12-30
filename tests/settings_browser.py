@@ -174,7 +174,63 @@ def commands(page):
         editor.fill(command)
         editor.press("Enter")
         expect(dialog).to_be_visible()
+        if command == "/settings":
+            rects = []
+            for idx in (0, 1, 2, 0):
+                dialog.get_by_role("tab").nth(idx).click()
+                rects.append(dialog.evaluate("""el => {
+                  const r = el.getBoundingClientRect();
+                  const f = el.querySelector('[data-update-footer]').getBoundingClientRect();
+                  return { top: r.top, height: r.height, footerTop: f.top };
+                }"""))
+            for key in ("top", "height", "footerTop"):
+                vals = [r[key] for r in rects]
+                assert max(vals) - min(vals) < 1, (key, vals)
         press("Escape")
+    pop = page.locator("[data-slash-popover]")
+    editor.fill("/th")
+    expect(pop).to_be_visible()
+    expect(pop.locator("[aria-selected=true]")).to_contain_text("/theme")
+    expect(pop.locator("[aria-selected=true]")).to_contain_text("light-neutral | light-warm | dark-neutral | dark-warm | system")
+    editor.press("Tab")
+    expect(editor).to_have_value("/theme ")
+
+    def check_menu(current):
+        expect(pop.locator("[role=option]")).to_have_count(5)
+        expect(pop.get_by_text("✓ 当前", exact=True)).to_have_count(1)
+        active = pop.locator("[data-active=true]")
+        expect(active).to_have_count(1)
+        expect(active).to_have_attribute("data-slash-command", "/theme " + current)
+
+    check_menu("system")
+    for preset, theme, surface in [
+        ("dark-warm", "dark", "warm"), ("light-neutral", "light", "neutral"),
+        ("light-warm", "light", "warm"), ("system", "system", "warm"),
+        ("dark-neutral", "dark", "neutral"),
+    ]:
+        pop.locator(f"[data-slash-command='/theme {preset}']").click()
+        expect(editor).to_have_value("")
+        page.wait_for_function("mode=>JSON.parse(localStorage.dermes_ui_prefs_v1).theme===mode", arg=theme)
+        expect(page.locator("html")).to_have_attribute("data-surface", surface)
+        expect(page.locator("html")).to_have_attribute("data-typography", "sans")
+        editor.fill("/theme ")
+        check_menu(preset)
+    editor.fill("/theme w")
+    check_menu("dark-neutral")
+    editor.press("Enter")
+    expect(editor).to_have_value("")
+    expect(page.locator("html")).to_have_attribute("data-surface", "warm")
+    for mode, typography in [("warm", "editorial"), ("sans", "sans"), ("serif", "editorial")]:
+        editor.fill("/theme " + mode)
+        editor.press("Enter")
+        expect(editor).to_have_value("")
+        expect(page.locator("html")).to_have_attribute("data-typography", typography)
+        editor.fill("/theme ")
+        check_menu("light-warm")
+    editor.fill("/theme neutral")
+    editor.press("Enter")
+    expect(page.locator("html")).to_have_attribute("data-surface", "neutral")
+    expect(page.locator("html")).to_have_attribute("data-typography", "sans")
     for text, mode in [("/theme dark","dark"),("/theme","light"),("/theme auto","system")]:
         editor.fill(text)
         editor.press("Enter")

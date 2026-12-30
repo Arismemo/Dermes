@@ -88,11 +88,12 @@ function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact
   const spacesScrollRef = useRef<HTMLDivElement>(null);
   useFadeScrollbar(spacesScrollRef);
   const toggle = <button className={icon} title={t("sidebar.collapse")} onClick={onToggle}><PanelLeft size={16}/></button>;
-  function space(id: string, name: string, hint: string, badge: ReactNode) {
+  function space(id: string, name: string, badge: ReactNode, shortcut?: number) {
     const round = id === "roundtables";
     const level = attentionBySpace?.[id];
     const unread = level === "unread" && <span aria-label={t("inbox.unread")} className="size-1.5 shrink-0 rounded-full bg-sky-500"/>;
     return <button key={id} title={round ? name : `${name} (@${id === "bot:roundtables" ? "roundtables" : id}) · ${t("sidebar.view")}`}
+      aria-keyshortcuts={shortcut ? `Meta+${shortcut}` : undefined}
       aria-current={nav.activeSpaceId === id} data-space={id} data-attention={level} onClick={() => onSelectSpace(id)}
       className={item + (compact ? " justify-center py-1.5" : " px-2.5 py-2")}>
       <span className="relative flex shrink-0">
@@ -102,20 +103,20 @@ function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact
         {round && level === "running" && <span aria-label={t("sidebar.busy")} className="absolute -inset-1 rounded-full border-2 motion-safe:animate-pulse"/>}
       </span>
       {!compact && <><span className="truncate flex-1">{name}</span>{unread}
-        <span className="text-[10px] text-zinc-500 dark:text-zinc-400">{hint}</span></>}
+        {round && <span className="text-[10px] text-zinc-500 dark:text-zinc-400">{roundtables}</span>}</>}
     </button>;
   }
   const botRow = (bot: BotSummary, i: number) => {
     const level = attentionBySpace?.[spaceForBot(bot.id)];
     const busy = level ? level === "running" : bot.busy || streamingBotId === bot.id;
     const color = botAccentHex(bot.id);
-    return space(spaceForBot(bot.id), bot.name, i < 9 ? `⌘${i + 1}` : "",
+    return space(spaceForBot(bot.id), bot.name,
       <span className={"relative shrink-0 rounded-full " + (compact
         ? "size-7 grid place-items-center text-xs font-semibold" : "size-2")}
         style={{ backgroundColor: compact ? color + "28" : color }}>
         {compact && Array.from(bot.name || bot.id)[0]?.toUpperCase()}
         {busy && <span aria-label={t("sidebar.busy")} className="absolute -inset-0.5 rounded-full border-2 motion-safe:animate-pulse" style={{ borderColor: color }}/>}
-      </span>);
+      </span>, i < 9 ? i + 1 : undefined);
   };
   const primary = bots.find(b => b.id === "default");
   return <nav data-level="spaces" aria-label={t("sidebar.spaces")} className={column + " px-1.5"}>
@@ -125,7 +126,7 @@ function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact
     </div>
     <div ref={spacesScrollRef} className="thread-scroll flex-1 min-h-0 overflow-y-auto space-y-0.5">
       {primary && botRow(primary, 0)}
-      {roundtables > 0 && space("roundtables", t("sidebar.roundtables"), String(roundtables), <Users size={compact ? 17 : 14}/>)}
+      {roundtables > 0 && space("roundtables", t("sidebar.roundtables"), <Users size={compact ? 17 : 14}/>)}
       {bots.some(b => b.id !== "default") && <div className="mx-1 my-2 border-b border-black/[.06] dark:border-white/10"/>}
       {bots.filter(b => b.id !== "default").map((b, i) => botRow(b, i + 1))}
     </div>
@@ -152,12 +153,6 @@ function SettingsButton({ onClick, label }: { onClick?: () => void; label: boole
 
 type ThreadGroup = "all" | "auto" | "archived";
 const isAutomatic = (thread: ChatThread) => /^(cron|tool|oneshot|subagent|eval[-_]?factory|eval)$/i.test(thread.source ?? "");
-
-function sourceLabel(source?: string | null) {
-  if (!source || /^(api_server|api)$/i.test(source)) return "";
-  if (/^telegram$/i.test(source)) return "TG";
-  return source.toUpperCase().slice(0, 4);
-}
 
 function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
   onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete, archive, onArchive }: Props) {
@@ -187,7 +182,6 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
   const pinned = mode === "pinned";
   const row = (thread: ChatThread, canonical = false) => {
     const level = attentionByThread?.[thread.id];
-    const source = sourceLabel(thread.source);
     const action = archived(thread) ? labels.restore : labels.archive;
     const open = (el: HTMLElement, x: number, y: number) =>
       setTarget({ key: archiveKey(thread), x, y, origin: el.querySelector("button") ?? el });
@@ -208,7 +202,6 @@ function Threads({ mountedReadOnlyId, attentionByThread, nav, layout: { spaces, 
         <span className="truncate">{canonical ? t("sidebar.botChat") : thread.title || t("sidebar.untitled")}</span>
         {denied && (!canonical || thread.messages.length > 0) && <span className="text-[10px] shrink-0">{t("sidebar.cachedOnly")}</span>}
         {(thread.readOnly || mountedReadOnlyId === thread.id) && <span className="shrink-0 text-[10px]">{t("sidebar.readOnly")}</span>}
-        {!canonical && source && <span className="shrink-0 ml-auto text-[10px] font-mono text-zinc-500 dark:text-zinc-400">{source}</span>}
         {level === "blocked" && <span className="ml-auto shrink-0 rounded-md bg-amber-500/15 px-1 text-[10px] text-amber-800 dark:text-amber-300">{t("inbox.blocked")}</span>}
         {level === "running" && <Loader2 aria-label={t("sidebar.busy")} size={12} className="ml-auto shrink-0 motion-safe:animate-spin"/>}
         {level === "unread" && <span aria-label={t("inbox.unread")} className="ml-auto shrink-0 size-1.5 rounded-full bg-sky-500"/>}

@@ -10,9 +10,10 @@ from session_browser import MOCK, Quiet, attach
 IPC = MOCK + r"""
 health.activeTransport="api";
 let original=window.__TAURI_INTERNALS__.invoke;
-const skill=(name,sourceKind="custom",enabled=true)=>({name,description:"Example "+name,category:"general",tags:["test"],
- enabled,sourceKind,revision:"original",relativePath:"general/"+name+"/SKILL.md"});
-const catalogs={default:[skill("ascii-art"),skill("github","bundled"),skill("library","hub",false)],
+const skill=(name,sourceKind="custom",enabled=true,extra={})=>({name,description:"Example "+name,category:"general",tags:["test"],
+ enabled,sourceKind,revision:"original",relativePath:"general/"+name+"/SKILL.md",...extra});
+const catalogs={default:[skill("ascii-art"),skill("github","bundled"),skill("library","hub",false),
+ skill("ego-browser","external",true,{readOnly:true,relativePath:"ego-browser/SKILL.md"})],
  coder:[skill("coder-only")],writer:[skill("writer-only")]};
 const grants=new Set(), markers=new Map();
 window.ops=[];
@@ -82,6 +83,19 @@ def run(page, url):
     page.get_by_text("技能库管理 (Hermes Skills)...",exact=True).click()
     expect(row("ascii-art")).to_be_visible()
     expect(row("github").get_by_title("删除技能目录")).to_have_count(0)
+    expect(row("ego-browser").get_by_title("删除技能目录")).to_have_count(0)
+    row("ego-browser").get_by_title("查看 SKILL.md（只读）").click()
+    expect(dialog.get_by_label("SKILL.md",exact=True)).to_have_attribute("readonly","")
+    expect(button("保存 SKILL.md")).to_have_count(0)
+    button("返回列表").click()
+    inspector_rects=[]
+    for tab_idx in (0,1,2,1):
+        tab_btn=dialog.get_by_role("tab").nth(tab_idx)
+        if not tab_btn.is_disabled():
+            tab_btn.click()
+            inspector_rects.append(dialog.evaluate("el=>{const r=el.getBoundingClientRect();return {top:r.top,height:r.height}}"))
+    assert max(r["top"] for r in inspector_rects)-min(r["top"] for r in inspector_rects)<1, inspector_rects
+    assert max(r["height"] for r in inspector_rects)-min(r["height"] for r in inspector_rects)<1, inspector_rects
     shot("library")
     search=dialog.get_by_placeholder("搜索名称",exact=False)
     search.fill("GITHUB")
@@ -92,6 +106,16 @@ def run(page, url):
     button("已停用").click()
     expect(row("github")).to_have_count(0)
     esc()
+    slash_pop=page.locator("[data-slash-popover]")
+    text.fill("/asc")
+    expect(slash_pop).to_have_count(0)
+    text.fill("/ego")
+    expect(slash_pop).to_be_visible()
+    expect(slash_pop).to_contain_text("技能")
+    expect(slash_pop.locator("[aria-selected=true]")).to_contain_text("/ego-browser")
+    text.press("Tab")
+    expect(text).to_have_value("/ego-browser ")
+    expect(text).to_be_focused()
     text.fill("@asc")
     expect(page.get_by_text("@ascii-art",exact=True)).to_have_count(0)
     page.get_by_text("管理与安装技能",exact=False).click()
@@ -245,6 +269,13 @@ def run(page, url):
     esc()
     row("remote-only").get_by_text("@remote-only").click()
     expect(text).to_have_value("@remote-only ")
+    text.fill("/rem")
+    expect(page.locator("[data-slash-popover]")).to_contain_text("/remote-only")
+    text.press("Enter")
+    expect(text).to_have_value("/remote-only ")
+    send("/remote-only")
+    expect(page.locator("main")).to_contain_text("answer /remote-only")
+    assert ev("calls.filter(c=>c.cmd==='send_message').at(-1).payload.prompt")=="/remote-only"
     assert ev("document.querySelector('main textarea')===window.editor")
     assert not errors, errors
     print("AC-S01–08 browser, drafts, stale reads, SSH, HTTP, trust and isolation passed")

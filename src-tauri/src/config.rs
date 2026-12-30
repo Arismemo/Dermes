@@ -31,6 +31,8 @@ pub struct ProfileConfig {
     pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_models: Vec<crate::providers::ConfiguredModelEntry>,
     #[serde(default)]
     pub ssh_tunnel: Option<String>,
     /// 引擎策略：auto、gateway、api，或锁定 HTTP 端点的 runs、responses。
@@ -250,7 +252,7 @@ fn default_config() -> AppConfig {
             name: "Local Hermes".to_string(),
             base_url: "http://127.0.0.1:8642".to_string(),
             api_key: "change-me-local-dev".to_string(),
-            provider: None, reasoning_effort: None, reasoning_models: vec![],
+            provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
             bot_keys: Default::default(),
             credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: default_model(),
@@ -412,7 +414,7 @@ pub fn save_active_profile_at(path: &Path, profile_id: &str) -> Result<AppConfig
 
 // Edit the original TOML values so unknown advanced options survive a save or switch.
 // Never report parser/serializer diagnostics that may contain a source line.
-fn update_document(
+pub(crate) fn update_document(
     path: &Path,
     edit: impl FnOnce(&mut toml::Table, &AppConfig) -> Result<(), String>,
 ) -> Result<AppConfig, String> {
@@ -812,7 +814,7 @@ mod tests {
                     name: "Local Hermes".to_string(),
                     base_url: "http://127.0.0.1:8642".to_string(),
                     api_key: "sk-local-secret".to_string(),
-                    provider: None, reasoning_effort: None, reasoning_models: vec![],
+                    provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
                     bot_keys: Default::default(),
                     credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                     model: "hermes-agent".to_string(),
@@ -824,7 +826,7 @@ mod tests {
                     name: "Remote Workstation".to_string(),
                     base_url: "http://127.0.0.1:18642".to_string(),
                     api_key: "sk-remote-secret".to_string(),
-                    provider: None, reasoning_effort: None, reasoning_models: vec![],
+                    provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
                     bot_keys: Default::default(),
                     credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
                     model: "hermes-agent".to_string(),
@@ -1187,7 +1189,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "sk-test".to_string(),
-            provider: None, reasoning_effort: None, reasoning_models: vec![],
+            provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
             bot_keys: Default::default(),
             credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: "hermes-agent".to_string(),

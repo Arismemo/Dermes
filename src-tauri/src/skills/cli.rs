@@ -153,6 +153,19 @@ pub(super) async fn trust(cli: &Path, home: &Path, bot: &str, root: &str) -> Res
 pub(super) async fn ssh(ssh: &GatewaySsh, bot: &str, mut request: Value) -> Result<Value> {
     request["bot"] = json!(bot);
     let install = request["install"].is_string();
+    let bytes = remote_python(ssh, include_str!("ssh.py"), request, install).await?;
+    if install {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "无法核实远端技能配置".into())
+}
+
+pub(crate) async fn remote_python(
+    ssh: &GatewaySsh,
+    program: &str,
+    request: Value,
+    install: bool,
+) -> Result<Vec<u8>> {
     // Only the constant program crosses the shell boundary. Values go through stdin.
     let script = format!(
         r#"root=${{HERMES_HOME:-"$HOME/.hermes"}}
@@ -187,12 +200,8 @@ if [ -n "$py" ]; then
 else
   exec python3 -E -B -c '{}'
 fi"#,
-        include_str!("ssh.py").replace('\'', "'\"'\"'"),
-        include_str!("ssh.py").replace('\'', "'\"'\"'")
+        program.replace('\'', "'\"'\"'"),
+        program.replace('\'', "'\"'\"'")
     );
-    let bytes = run(ssh.remote(&script), Some(request), install).await?;
-    if install {
-        return Ok(Value::Null);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| "无法核实远端技能配置".into())
+    run(ssh.remote(&script), Some(request), install).await
 }

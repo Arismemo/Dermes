@@ -155,7 +155,7 @@ pub(crate) fn parse_skills(value: &Value) -> Vec<SkillSummary> {
         .unwrap_or_default()
 }
 
-fn matches_reasoning_whitelist(id: &str, patterns: &[String]) -> bool {
+pub(crate) fn matches_reasoning_whitelist(id: &str, patterns: &[String]) -> bool {
     let id = id.to_ascii_lowercase();
     patterns.iter().any(|pattern| {
         let pattern = pattern.trim().to_ascii_lowercase();
@@ -837,7 +837,7 @@ mod tests {
             name: "Local Hermes".to_string(),
             base_url: base_url.to_string(),
             api_key: "test-key".to_string(),
-            provider: None, reasoning_effort: None, reasoning_models: vec![],
+            provider: None, reasoning_effort: None, reasoning_models: vec![], custom_models: vec![],
             bot_keys: Default::default(),
             credential_store: None, keychain_bots: vec![], credential_state: Default::default(),
             model: "hermes-agent".to_string(),

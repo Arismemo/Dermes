@@ -84,6 +84,21 @@ test("审批卡片上有始终允许，而且四个按钮都能点", () => {
   assert.equal(banner({ resolvedChoice: "always" }), "");
 });
 
+test("固定和悬浮空间栏保留数字快捷键的无障碍提示，行内只显示名称和圆桌计数", () => {
+  const { WorkspaceSidebar } = components("WorkspaceSidebar.tsx");
+  const bots = Array.from({ length: 10 }, (_, i) => ({ id: i ? `bot${i}` : "default", name: `Agent ${i}` }));
+  for (const mode of ["pinned", "floating"]) {
+    const html = render(React.createElement(WorkspaceSidebar, {
+      mode, bots, roundtables: 12, rows: [], nav: {}, layout: { spaces: 212, threads: 224 },
+    }));
+    const spaces = html.match(/<nav data-level="spaces".*?<\/nav>/s)[0];
+    assert.doesNotMatch(spaces, /⌘[1-9]/);
+    assert.match(spaces, />12<\/span>/);
+    assert.deepEqual([...spaces.matchAll(/aria-keyshortcuts="([^"]+)"/g)].map(m => m[1]),
+      Array.from({ length: 9 }, (_, i) => `Meta+${i + 1}`));
+  }
+});
+
 test("侧栏高亮的是传进来的那个对话，刚点开的服务端会话也算", () => {
   const { WorkspaceSidebar: Sidebar } = components("WorkspaceSidebar.tsx");
   const thread = (id, title, extra = {}) => ({
@@ -492,7 +507,22 @@ test("L2 窄屏可返回、可新建和进入主对话，失败与空结果分�
   assert.doesNotMatch(denied, /暂无会话/);
   assert.doesNotMatch(html({entry:{status:"unrouted",error:"404"}}), /暂无会话/);
   assert.match(html({entry:{status:"ok",hasMore:true}}), /加载更多/);
-  assert.match(html({ rows: [{ id: "a", source: "cron", readOnly: true, title: "任务" }] }), /自动任务/);
+  const list = html({
+    rows: [
+      { id: "a", source: "cron", readOnly: true, title: "任务" },
+      { id: "b", source: "desktop", title: "桌面会话" },
+      { id: "c", source: "local", title: "本地会话" },
+      { id: "d", source: "cli", title: "终端会话" },
+      { id: "e", source: "telegram", title: "消息" },
+    ],
+    attentionByThread: { b: "blocked", c: "running", d: "unread" },
+  });
+  assert.doesNotMatch(list, />(CRON|DESK|LOCA|LOCAL|CLI|TG)</);
+  for (const label of ["任务", "桌面会话", "本地会话", "终端会话", "消息", "自动任务", "只读", "待确认"]) {
+    assert.ok(textsOf(list).includes(label), label);
+  }
+  assert.match(list, /aria-label="忙碌"/);
+  assert.match(list, /aria-label="未读"/);
 });
 
 test("折叠执行记录时仍能直接看到已接收与未处理的插话", () => {
@@ -974,4 +1004,44 @@ test("命令面板滚动定位使用未缩放布局坐标，不受 dialog 入场
   assert.equal(nextPaletteScrollTop({ scrollTop: 0, clientHeight: 288 }, { offsetTop: 722, offsetHeight: 38 }), 472);
   assert.equal(nextPaletteScrollTop({ scrollTop: 472, clientHeight: 288 }, { offsetTop: 6, offsetHeight: 38 }), 6);
   assert.equal(nextPaletteScrollTop({ scrollTop: 100, clientHeight: 288 }, { offsetTop: 150, offsetHeight: 38 }), 100);
+});
+
+test("ProviderStudioModal 保持 0 顶层 Tab、按 origin 渲染返回面包屑并在单分身时隐藏作用域下拉框", () => {
+  const { ProviderStudioModal } = components("ProviderStudioModal.tsx");
+  const noop = () => {};
+  const renderStudio = (extra = {}) =>
+    render(
+      React.createElement(ProviderStudioModal, {
+        profileId: "local",
+        initialBot: "default",
+        origin: "direct",
+        bots: [bots[0]],
+        onDismiss: noop,
+        onReturnOrigin: noop,
+        onEscapeRoot: noop,
+        onCatalogInvalidated: noop,
+        ...extra,
+      })
+    );
+
+  // direct 打开：0 个 role="tab"，无返回源面板按钮，单分身隐藏作用域下拉框
+  const directSingle = renderStudio();
+  assert.match(directSingle, /^<dialog[^>]+data-provider-studio/);
+  assert.doesNotMatch(directSingle, /role="tab"/);
+  assert.doesNotMatch(directSingle, /data-return-origin/);
+  assert.doesNotMatch(directSingle, /<select[^>]+aria-label="作用域"/);
+
+  // 多分身：自动显示作用域下拉框；从 compute / inspector / settings 打开时渲染对应返回面包屑
+  const fromCompute = renderStudio({ origin: "compute", bots });
+  assert.match(fromCompute, /data-return-origin="compute"/);
+  assert.match(fromCompute, /← 返回算力透镜/);
+  assert.match(fromCompute, /<select[^>]+aria-label="作用域"/);
+
+  const fromInspector = renderStudio({ origin: "inspector", initialBot: "coder", bots });
+  assert.match(fromInspector, /data-return-origin="inspector"/);
+  assert.match(fromInspector, /← 返回智能体档案台/);
+
+  const fromSettings = renderStudio({ origin: "settings", bots });
+  assert.match(fromSettings, /data-return-origin="settings"/);
+  assert.match(fromSettings, /← 返回偏好设置/);
 });

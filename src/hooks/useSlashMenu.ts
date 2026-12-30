@@ -1,9 +1,32 @@
 import { useLayoutEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../lib/i18n";
-import { buildSlashCatalog, completeOnEnter, extractLeadingSlashQuery, filterSlashCatalog, type SlashCatalogItem } from "../lib/slashCatalog";
+import {
+  buildSlashCatalog,
+  buildThemeOptionsCatalog,
+  completeOnEnter,
+  extractLeadingSlashQuery,
+  extractThemeSubQuery,
+  filterSlashCatalog,
+  rankThemeOptions,
+  type SlashCatalogItem,
+  type SlashSkillCandidate,
+  type SlashThemeState,
+} from "../lib/slashCatalog";
 
-export function useSlashMenu(input: string, enabled: boolean, draftKey: string, isGateway: boolean,
-  botCount: number, isCanonicalBotChat: boolean) {
+function hasSlashToken(value: string, caret: number) {
+  return extractLeadingSlashQuery(value, caret) !== null || extractThemeSubQuery(value, caret) !== null;
+}
+
+export function useSlashMenu(
+  input: string,
+  enabled: boolean,
+  draftKey: string,
+  isGateway: boolean,
+  botCount: number,
+  isCanonicalBotChat: boolean,
+  skills: ReadonlyArray<SlashSkillCandidate> = [],
+  themeState?: SlashThemeState,
+) {
   const { t } = useI18n();
   const [token, setToken] = useState<string>();
   const [cursor, setCursor] = useState({ index: 0, navigated: false });
@@ -16,17 +39,31 @@ export function useSlashMenu(input: string, enabled: boolean, draftKey: string, 
   }, [draftKey, enabled]);
   function sync(el: HTMLTextAreaElement) {
     const next = el.selectionStart === el.selectionEnd && el === document.activeElement &&
-      extractLeadingSlashQuery(el.value, el.selectionStart) !== null ? el.value : undefined;
+      hasSlashToken(el.value, el.selectionStart) ? el.value : undefined;
     if (next !== token) {
       setCursor({ index: 0, navigated: false });
       setDismissed(undefined);
       setToken(next);
     }
   }
+  function openFor(value: string) {
+    const next = hasSlashToken(value, value.length) ? value : undefined;
+    setCursor({ index: 0, navigated: false });
+    setDismissed(undefined);
+    setToken(next);
+  }
   const open = enabled && !composing && token === input && token !== dismissed;
-  const items = useMemo(() => open ? filterSlashCatalog(buildSlashCatalog({
-    isGateway, botCount, isCanonicalBotChat,
-  }, t), input.slice(1)) : [], [open, t, input, isGateway, botCount, isCanonicalBotChat]);
+  const items = useMemo(() => {
+    if (!open) return [];
+    const themeQuery = extractThemeSubQuery(input, input.length);
+    if (themeQuery !== null) {
+      return rankThemeOptions(buildThemeOptionsCatalog(themeState, t), themeQuery);
+    }
+    return filterSlashCatalog(buildSlashCatalog({
+      isGateway, botCount, isCanonicalBotChat, skills,
+    }, t), input.slice(1));
+  }, [open, t, input, isGateway, botCount, isCanonicalBotChat, skills,
+    themeState?.theme, themeState?.surfaceStyle]);
   const index = Math.min(cursor.index, items.length - 1);
   function handle(e: KeyboardEvent<HTMLTextAreaElement>, enter: boolean, select: (item: SlashCatalogItem) => void) {
     if (!items.length || e.currentTarget.selectionStart !== input.length) return false;
@@ -43,5 +80,5 @@ export function useSlashMenu(input: string, enabled: boolean, draftKey: string, 
     e.stopPropagation();
     return true;
   }
-  return { items, index, sync, composing, setComposing, handle, close: () => setToken(undefined) };
+  return { items, index, sync, openFor, composing, setComposing, handle, close: () => setToken(undefined) };
 }

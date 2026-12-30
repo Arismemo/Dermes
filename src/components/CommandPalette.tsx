@@ -1,7 +1,7 @@
 import { searchThreadBodies } from "../lib/fullTextSearch";
 import { createPortal } from "react-dom";
 import { useI18n } from "../lib/i18n";
-import type { ThemePreference } from "../lib/preferences";
+import type { ThemeCommandMode } from "../lib/preferences";
 import {
   extractProviders, effortsForModel, filterModelsForLens, formatEffortLabel, keyOf, modelKeyOf,
   MAX_RENDERED_MODELS, recentModels, stagedFor, stepReasoningEffort, type EffectiveCompute,
@@ -81,8 +81,9 @@ interface CommandPaletteProps {
   /** 传空字符串表示恢复默认 */
   onSetWorkingDir: (dir: string) => void;
   onRefreshHealth: () => void;
+  onOpenProviders?: (origin?: "direct" | "compute") => void;
   onOpenSettings?: () => void;
-  onCycleTheme?: (mode?: ThemePreference | "warm" | "neutral") => void;
+  onCycleTheme?: (mode?: ThemeCommandMode) => void;
   onOpenConfig: () => void;
 }
 
@@ -109,6 +110,7 @@ const commandAliases: Record<string, string> = {
   "open-roundtable": "group roundtable round table 群聊",
   "set-cwd": "cwd working directory workspace folder 工作区 文件夹",
   "toggle-sidebar": "toggle sidebar side bar 侧栏 边栏",
+  "open-providers": "provider providers add model custom endpoint api key 渠道 模型 供应商 添加模型 自定义渠道 プロバイダー モデル追加",
   "open-settings": "settings preferences theme language appearance shortcuts nodes 设置 偏好设置 主题 语言 外观 交互 字号 快捷键 节点 設定",
   "open-config": "settings preferences configuration api key 设置 偏好设置",
   "refresh-health": "refresh health status connection reconnect 刷新 重连",
@@ -217,7 +219,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onTogglePlan, onExport, onOpenContext, onRollback, onForkCurrentThread,
   onSetWorkingDir,
   onRefreshHealth,
-  onOpenConfig, onOpenSettings, onCycleTheme,
+  onOpenConfig, onOpenProviders, onOpenSettings, onCycleTheme,
 }) => {
   const { t } = useI18n();
   // 初值直接取预填的搜索词：面板第一次渲染时列的就是这条命令要的东西
@@ -495,6 +497,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       ];
     }
 
+    const studio: PaletteAction = {
+      id: "open-providers", label: t("providers.manageEntry"), hint: "/providers", icon: <Server size={16}/>,
+      run: () => { onClose(); onOpenProviders?.("direct"); },
+    };
+    if (slash?.kind === "providers") return [studio];
     const settings: PaletteAction = {
       id: "open-settings", label: t("palette.openSettings"), hint: "⌘,", icon: <Settings size={16}/>,
       run: () => { onClose(); onOpenSettings?.(); },
@@ -505,6 +512,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       run: () => { onClose(); onCycleTheme?.(slash.mode); },
     }];
     const baseList: PaletteAction[] = [
+      ...(onOpenProviders && ["provider", "providers"].includes(q) ? [studio] : []),
       computeAction,
       newChatAction,
       ...(jobsAvailable ? [jobsAction] : []),
@@ -523,7 +531,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
-      settings,
+      settings, ...(onOpenProviders && !["provider", "providers"].includes(q) ? [studio] : []),
       {
         id: "open-config",
         label: t("palette.openConfig"),
@@ -624,7 +632,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onTogglePlan, onExport, onOpenContext, onRollback, onForkCurrentThread,
     onSetWorkingDir,
     onRefreshHealth,
-    onOpenConfig, onOpenSettings, onCycleTheme, t,
+    onOpenConfig, onOpenProviders, onOpenSettings, onCycleTheme, t,
     onClose,
   ]);
 
@@ -788,7 +796,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <div ref={results} className="relative max-h-72 overflow-y-auto overscroll-contain p-1.5 space-y-0.5">
             {actions.length === 0 ? (
               <div className="py-6 text-center text-xs text-zinc-400">
-                {t("lens.empty")}
+                {computeMode && !models.length && onOpenProviders
+                  ? <button data-provider-entry className="text-zinc-700 dark:text-zinc-200 hover:underline"
+                      onClick={() => onOpenProviders("compute")}>{t("providers.first")}</button>
+                  : t("lens.empty")}
               </div>
             ) : (
               actions.map((item, idx) => {
@@ -861,6 +872,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </div>
         )}
 
+        {computeMode && !!models.length && onOpenProviders && <button data-provider-entry
+          className="shrink-0 flex items-center gap-2 px-4 py-2 border-t border-zinc-500/15 text-xs hover:bg-zinc-500/10"
+          onClick={() => onOpenProviders("compute")}>
+          <Plus size={14}/>{t("providers.manageEntry")}<span className="ml-auto text-zinc-500">/providers</span>
+        </button>}
         {/* 底部内聚诊断栏：平时零打扰，按需一眼看清节点健康度 */}
         <div className="px-4 py-2 border-t border-black/[0.05] dark:border-white/[0.07] bg-black/[0.015] dark:bg-white/[0.02] flex items-center justify-between gap-3 text-[11px] text-zinc-400">
           <span className="truncate">

@@ -1,12 +1,12 @@
 import { SlashPopover } from "./SlashPopover";
 import { useSlashMenu } from "../hooks/useSlashMenu";
-import type { SlashCatalogItem } from "../lib/slashCatalog";
+import type { SlashCatalogItem, SlashThemeState } from "../lib/slashCatalog";
 import { PastedSnippetModal } from "./PastedSnippetModal";
 import { evaluatePlainTextPaste, formatByteSize, makeSnippet } from "../lib/pastedSnippets";
 import { ContextPressurePill } from "./ContextPressurePill";
 import type { ContextPressureState } from "../lib/contextPressure";
 import { useI18n } from "../lib/i18n";
-import type { SendKeyMode, ThemePreference } from "../lib/preferences";
+import type { SendKeyMode, ThemeCommandMode } from "../lib/preferences";
 import { ComputeCapsule } from "./ComputeCapsule";
 import { parseEffortAlias, formatEffortLabel, type EffectiveCompute } from "../lib/computeLens";
 import React, { useState, useRef, useEffect, useMemo } from "react";
@@ -77,8 +77,10 @@ export interface ComposerProps {
   onCancel: () => void;
   onNotify: (text: string) => void;
   sendKeyMode?: SendKeyMode;
+  themeState?: SlashThemeState;
+  onOpenProviders?: () => void;
   onOpenSettings?: () => void;
-  onCycleTheme?: (mode?: ThemePreference | "warm" | "neutral") => void;
+  onCycleTheme?: (mode?: ThemeCommandMode) => void;
   onOpenCommandPalette: (query: string) => void;
   onOpenSkills: (entry: import("../lib/skills").SkillEntry) => void;
   focusVersion: number;
@@ -126,7 +128,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSteer,
   onCancel,
   onNotify,
-  onOpenCommandPalette, sendKeyMode = "enter", onOpenSettings, onCycleTheme,
+  onOpenCommandPalette, sendKeyMode = "enter", themeState, onOpenProviders, onOpenSettings, onCycleTheme,
   focusVersion, onOpenSkills, onOpenRoutines, onOpenMemory,
   onOpenIdentity,
   onOpenRoundtable,
@@ -223,7 +225,7 @@ export const Composer: React.FC<ComposerProps> = ({
   }, [query, skills, bots, activeBotId, completion, lookup, t]);
   const popoverOpen = matchedMentions.length > 0;
   const slash = useSlashMenu(input, visible && !isStreaming && !readOnly && !skillToken,
-    draftKey, isGateway, bots.length, isCanonicalBotChat);
+    draftKey, isGateway, bots.length, isCanonicalBotChat, skills, themeState);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -359,6 +361,9 @@ export const Composer: React.FC<ComposerProps> = ({
       case "plan-off":
         update(d => ({ ...d, planMode: command.kind === "plan-toggle" && !d.planMode }));
         break;
+      case "providers":
+        onOpenProviders?.();
+        break;
       case "settings":
         onOpenSettings?.();
         break;
@@ -481,14 +486,15 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const selectSlash = (item: SlashCatalogItem) => {
     if (item.disabledReason) { onNotify(item.disabledReason); return; }
-    if (item.argPlaceholder) {
+    if (item.argPlaceholder || item.completeOnly) {
       const next = item.command + " ";
       caretAfterRenderRef.current = next.length;
       setInput(next);
-      slash.close();
+      slash.openFor(next);
       textareaRef.current?.focus();
       return;
     }
+    slash.close();
     submit(item.command);
   };
 

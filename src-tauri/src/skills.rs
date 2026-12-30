@@ -1,6 +1,7 @@
 //! Per-profile skill management. Capabilities come from the pinned transport, never the webview.
 mod cli;
-mod files;
+pub(crate) use cli::remote_python;
+pub(crate) mod files;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -62,6 +63,8 @@ struct Item {
     relative_path: Option<String>,
     has_support_files: bool,
     enabled: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    read_only: bool,
     toggle_block: Option<String>,
     revision: Option<String>,
 }
@@ -106,7 +109,7 @@ impl Local {
         files::directory(&self.home)?;
         Settings::load(&self.home, "tui")?.guard(&self.home.join("skills"))?;
         files::checked(&self.home.join(files::MARKER))?;
-        files::clean_tree(&self.home.join("skills"), false)
+        files::guard_primary_skills_tree(&self.root, &self.home.join("skills"))
     }
 }
 enum Access {
@@ -565,11 +568,8 @@ pub(crate) async fn read_skill_markdown(
     relative_path: String,
 ) -> Result<String> {
     let target = Target::bind(&state, scope).await?;
-    files::read(&files::resolve_safe_skill_md(
-        &target.local()?.home,
-        &relative_path,
-    )?)?
-    .ok_or_else(|| "技能文件不存在".into())
+    files::read_skill_md(&target.local()?.home, &relative_path)?
+        .ok_or_else(|| "技能文件不存在".into())
 }
 
 #[tauri::command]
@@ -650,7 +650,7 @@ pub(crate) async fn reveal_skill_in_finder(
         return Err(DENIED.into());
     }
     let target = Target::bind(&state, scope).await?;
-    let path = files::resolve_safe_skill_md(&target.local()?.home, &relative_path)?;
+    let path = files::resolve_readable_skill_md(&target.local()?.home, &relative_path)?;
     let out = tokio::process::Command::new("/usr/bin/open")
         .arg("-R")
         .arg(path)

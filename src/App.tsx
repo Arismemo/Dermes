@@ -32,6 +32,7 @@ import { SidebarMotion } from "./components/SidebarMotion";
 import { TitleBar } from "./components/TitleBar";
 import { MessageList } from "./components/MessageList";
 import { Composer, type ComposerProps } from "./components/Composer";
+import { ProviderStudioModal } from "./components/ProviderStudioModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { NoticeJump } from "./components/NoticeJump";
 import { RoundtableModal } from "./components/RoundtableModal";
@@ -45,6 +46,7 @@ import { useDeepLinks } from "./hooks/useDeepLinks";
 import { useGlobalShortcuts } from "./hooks/useGlobalShortcuts";
 import { useNoticeJump } from "./hooks/useNoticeJump";
 import { usePendingFindJump } from "./hooks/usePendingFindJump";
+import { useProviderStudioRelay } from "./hooks/useProviderStudioRelay";
 import { useRoundtableRunner } from "./hooks/useRoundtableRunner";
 import { useSendMessage } from "./hooks/useSendMessage";
 import { useSessionCompute } from "./hooks/useSessionCompute";
@@ -83,11 +85,21 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const inspectorRef = useLatest(inspector);
   const [focusVersion, setFocusVersion] = useState(0);
   const [skillRevision, setSkillRevision] = useState(0);
+  const openPalette = useCallback((query = "", mode: "root" | "compute" = "root") => {
+    setPaletteMode(mode);
+    setPaletteQuery(query);
+    setPaletteOpen(true);
+  }, []);
+  const focusComposer = useCallback(() => setFocusVersion(v => v + 1), []);
   const ignoredProjects = useRef(new Set<string>());
   const [profiles, setProfiles] = useState<ProfilePublic[]>([]);
   const [nav, setNav] = useState(() => initialWorkspaceNav());
   const navRef = useRef(nav);
   const { activeProfileId, activeThreadId } = nav;
+  const studioRelay = useProviderStudioRelay({
+    activeBotId: botForSpace(nav.activeSpaceId) ?? "default",
+    setPaletteOpen, openPalette, setSettingsOpen, setSettingsTab, setInspector, setSidebarPeekOpen, focusComposer,
+  });
   const [confirmCopy, setConfirmCopy] = useState<ReadonlyCopy | null>(null);
   const [toast, setToast] = useState<{ text: string; path?: string } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -133,7 +145,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   }, []);
   const session = useSessionDirectories({
     t: i18n.t, nav, navRef, navigate, snapshot, stream, storage, inspectorRef,
-    modalBlockingRefresh: Boolean(inspector) || settingsOpen,
+    modalBlockingRefresh: Boolean(inspector || studioRelay.providerStudio) || settingsOpen,
     showToast, clearToast, setRollbackOpen,
     onBootstrap: applyBootstrap, onProfileReset: () => setSkillRevision(v => v + 1),
   });
@@ -171,20 +183,13 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   }, [showToast]);
 
   const showSettings = (tab: SettingsTab) => {
-    if (inspector || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
+    if (inspector || studioRelay.providerStudio || contextOpen || rollbackOpen || confirmCopy || roundtableOpen || settingsOpen) return;
     setPaletteOpen(false);
     setSidebarPeekOpen(false);
     setSettingsTab(tab);
     setSettingsOpen(true);
   };
   const openSettings = () => showSettings("appearance");
-
-  const openPalette = useCallback((query = "", mode: "root" | "compute" = "root") => {
-    setPaletteMode(mode);
-    setPaletteQuery(query);
-    setPaletteOpen(true);
-  }, []);
-
   const openCompute = (query = "") => openPalette(query, "compute");
 
   const activeBot =
@@ -225,7 +230,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     t: i18n.t, stream, storage, session, navRef, draft, missingSpace, rollbackOpen, setRollbackOpen, showToast,
   });
 
-  const dialogOpen = shortcutsOpen || settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || roundtableOpen || !!confirmCopy;
+  const dialogOpen = shortcutsOpen || settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || !!studioRelay.providerStudio || roundtableOpen || !!confirmCopy;
   const sessionId = currentThread?.remoteSessionId;
   const parent = controller.childScope.current;
   const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
@@ -368,7 +373,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
       ? extractSessionGrantedTools(currentMessages, currentThread.id, sessionId) : [],
     focusVersion, onOpenSkills: openSkills,
     pressure, onOpenContext: openContext, onExport: exportChat, onRollback: openRollback,
-    onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode,
+    onOpenProviders: studioRelay.openProvidersDirect, onOpenSettings: openSettings, onCycleTheme: cycleTheme, sendKeyMode: preferences.sendKeyMode, themeState: preferences,
     visible: showChat && !dialogOpen, isGateway: native,
     readOnly: currentThread?.readOnly,
     isStreaming: Boolean(activeRequestId) || Boolean(stream.submittingState),
@@ -603,7 +608,12 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
           return result;
         } : undefined} />}
       {shortcutsOpen && <ShortcutSheetModal close={() => setShortcutsOpen(false)}/>}
-      {settingsOpen && <SettingsModal initialTab={settingsTab}
+      {studioRelay.providerStudio && <ProviderStudioModal key={activeProfileId} profileId={activeProfileId}
+        profileName={activeProfile?.name} initialBot={studioRelay.providerStudio.botId}
+        origin={studioRelay.providerStudio.origin} bots={bots}
+        onDismiss={studioRelay.dismissProviders} onReturnOrigin={studioRelay.returnToOrigin}
+        onEscapeRoot={studioRelay.escapeFromStageA} onCatalogInvalidated={session.refreshProviders}/>}
+      {settingsOpen && <SettingsModal onOpenProviders={studioRelay.openProvidersFromSettings} initialTab={settingsTab}
         preferences={preferences} onUpdatePreferences={updatePreferences}
         systemLocale={resolveUiLocale("system", systemLocale)}
         onClose={() => setSettingsOpen(false)}
@@ -613,7 +623,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
         onSelectProfile={handleSelectProfile} onRefreshHealth={() => void refreshHealth()}
         onProfilesChanged={session.profilesChanged} onOpenConfigInEditor={handleOpenConfig}
       />}
-      <CommandPalette onTogglePlan={canPlan ? togglePlan : undefined} onOpenSettings={openSettings} onCycleTheme={cycleTheme}
+      <CommandPalette onOpenProviders={studioRelay.openFromPalette} onTogglePlan={canPlan ? togglePlan : undefined} onOpenSettings={openSettings} onCycleTheme={cycleTheme}
         onOpenContext={openContext} onExport={exportChat}
         onRollback={canRollback ? openRollback : undefined}
         onOpenSkills={openSkills}
@@ -650,7 +660,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
         onOpenConfig={handleOpenConfig}
       />
 
-      {inspector && activeProfile && <AgentInspectorModal key={activeProfileId}
+      {inspector && activeProfile && <AgentInspectorModal onOpenProviders={studioRelay.openProvidersFromInspector} key={activeProfileId}
         initial={inspector} profile={activeProfile} scope={skillScope} bots={bots} jobsAvailable={jobsAvailable}
         local={!!botsWorkspace?.isLocalGateway} multiplex={!!botsWorkspace?.multiplexEnabled}
         onClose={() => setInspector(null)} onChanged={refreshSkills} onInsert={insertSkill}

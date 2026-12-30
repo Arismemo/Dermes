@@ -1,3 +1,4 @@
+import type { ProvidersWorkspaceState } from "../lib/providerStudio";
 import type { Translator } from "../lib/i18n";
 import { sameThread } from "../lib/turnVariants";
 import { archiveFallbacks } from "../lib/threadArchive";
@@ -86,7 +87,24 @@ export function useSessionDirectories({
   const [catalogResult, setCatalog] = useState<{ key: string; data: WorkspaceCatalog } | null>(null);
   const catalogKey = scopeKey(activeProfileId, scopedBotId, connection?.activeTransport ?? "api");
   const catalog = catalogResult?.key === catalogKey ? catalogResult.data : null;
-  const models = useMemo(() => uniqueModels(catalog?.models ?? []), [catalog]);
+  const [providerLists, setProviderLists] = useState<Record<string, ProvidersWorkspaceState>>({});
+  const [catalogRevision, invalidateCatalog] = useReducer(n => n + 1, 0);
+  const refreshProviders = (workspace: ProvidersWorkspaceState) => {
+    const key = scopeKey(activeProfileId, workspace.botId, connection?.activeTransport ?? "api");
+    setProviderLists(current => ({ ...current, [key]: workspace }));
+    invalidateCatalog();
+  };
+  const studio = providerLists[catalogKey];
+  const models = useMemo(() => {
+    const rows = catalog?.models ?? [];
+    if (!studio) return uniqueModels(rows);
+    const curated = new Set(studio.customProviders.filter(p => !p.discoverModels).map(p => p.id));
+    return uniqueModels([
+      ...rows.filter(m => !m.provider || !curated.has(m.provider)),
+      ...studio.customProviders.flatMap(p => p.models.map(m => ({ ...m, label: m.id, provider: p.id }))),
+      ...studio.clientCustomModels.map(m => ({ ...m, label: m.id })),
+    ]);
+  }, [catalog, studio]);
   const catalogSeqRef = useRef(0);
   const healthSeqRef = useRef(0);
   const switchingProfileRef = useRef(false);
@@ -254,7 +272,7 @@ export function useSessionDirectories({
     invoke<WorkspaceCatalog>("fetch_workspace_catalog", { profileId: activeProfileId, botId, includeSessions: false })
       .then(publish).catch(() => publish({ skills: [], models: [], remoteSessions: [] }));
     return () => { catalogSeqRef.current++; };
-  }, [activeProfileId, scopedBotId, catalogKey, connection]);
+  }, [activeProfileId, scopedBotId, catalogKey, connection, catalogRevision]);
 
   // 专家分身表和目录一起在后台取。取不到就当这个节点只有 default，聊天照常
   const refreshBots = useCallback(async () => {
@@ -494,7 +512,7 @@ export function useSessionDirectories({
   return {
     ...snapshot, activeProfileId, activeThreadId, activeBotId: scopedBotId, round,
     connection, native, checkingHealth, switchingProfileRef, botsWorkspace, setBotsWorkspace, bots, botsRef,
-    catalog, models, scope, directories, directoryRef, listing, denied, reservations,
+    catalog, models, refreshProviders, scope, directories, directoryRef, listing, denied, reservations,
     localThreads, visibleThreads, rows, main, currentThread, currentMessages, blockedByRecovery,
     remoteChanged, syncRemote,
     loadPage, readThread, openThread, bindBotChat, recordDenial,
