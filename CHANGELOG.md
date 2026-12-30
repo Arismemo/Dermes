@@ -6,30 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.3.1 - 2026-12-30
+
+### Added
+
+- Bring provider and model management into the fourth tab of the 780px two-column settings center (Doc 31). Open the same tab from existing provider shortcuts and commands.
+- Show scheduled task notifications as cards. Separate schedules from run sessions in the sidebar and show the next run, status and failure details in the routines inspector.
+
+### Changed
+
+- Refresh sessions, routines and Inbox when background Gateway events arrive.
+- Offer a second confirmation to allow the Fake-IP range `198.18.0.0/16` in a writable local profile only for blocked monitor links from trusted sources.
+
+### Fixed
+
+- Keep other sessions usable when a named profile reports storage error 4001. Show a read-only cached preview when available and explain how to preview a repair.
+- Reset Gateway-reported session model overrides even when the client has no local override.
+
 ## 1.3.0 - 2026-12-30
 
 ### Added
 
-- Upgrade `SettingsModal` (`⌘,`) to a `780px` two-column unified settings center with grouped vertical navigation (`Client`: `General`, `Chat & Notices`; `Engine & Models`: `Nodes` with live health indicator, `Providers & Models` with enabled provider count badge), inset grouped setting cards (`SettingsGroup`, `SettingsRow`, `SubpageHeader`) and responsive narrow-viewport adaptation (`< 720px`).
-- Integrate visual provider and model management (`ProvidersPane`) directly into the fourth settings tab for local and SSH Gateway agents, unifying entries from `⌘M`, `⌘I`, `⌘K`, `/providers` and `/settings` into a single modal layer with breadcrumb back navigation and layered `Esc`.
-- Prioritize enabled providers on the overview screen with a Day-0 dual-track quick-start guide, inline built-in key updates and activation, segmented protocol switching (`Chat Completions`, `Responses`, `Anthropic`), live endpoint previews, probe latency reporting, top-pinned model shortlists and collapsible advanced options.
+- Add a single-canvas, three-stage Provider & Model Studio (`ProviderStudioModal`) for local and SSH Gateway agents, reachable via single-layer modal transitions (no stacked dialogs, with breadcrumb back navigation and layered `Esc`) from `⌘M`, `⌘I`, `⌘,`, `⌘K` and `/providers`.
+- Prioritize enabled providers on the overview screen with a Day-0 quick-start guide, inline built-in key updates and activation, segmented protocol switching (`Chat Completions`, `Responses`, `Anthropic`), live endpoint previews, probe latency reporting, top-pinned model shortlists and collapsible advanced options.
 - Provide a single-page supplemental client model catalog on HTTP-only nodes that updates local `config.toml` and refreshes `⌘M` immediately.
-
-- Group automatic runs in the sidebar and show a scheduled task count that opens the routines inspector. Show each schedule’s time zone, next run, last outcome, failure details and terminal status, with deletion confirmation and separate feedback for run requests and completed runs.
-- Explain blocked monitor URLs and offer a second confirmation to add only `198.18.0.0/16` to a writable local profile’s Fake-IP ranges when the failure comes from a trusted source.
 
 ### Changed
 
-- Collapse four-step connection diagnostics by default when the active node is healthy (expanding on demand or when disconnected) and replace the static two-column shortcut table in `Chat & Notices` with a single-row jump to the `ShortcutSheetModal` (`⌘/`).
 - Store provider keys exclusively in `0600` `.env` files without echoing secrets, clean up unshared dedicated `PROVIDER_<SLUG>_API_KEY` entries when deleting custom providers, hydrate saved keys during empty-field connection probes and block HTTP redirects.
 - Migrate edited legacy `custom_providers` entries to `providers` while preserving unknown YAML fields, warn when context length overrides are below 64,000 tokens, hide agent shortcut badges in the space rail and offer five exclusive `/theme` presets.
-- Render recognized internal notifications as notice cards, backfill older cached messages and refresh routines, session lists and Inbox results on Gateway changes.
 
 ### Fixed
 
 - Keep modal heights stable across stages and tabs, remove session source abbreviations, include theme presets and enabled skills in slash completion, and support reading symlinked skill directories.
-- Isolate named-profile storage errors (`storage_unavailable`, 4001) to the affected session, preserve a read-only cached preview when available and offer a copyable repair preview command for legacy bindings.
-- Reset session model overrides reported by the Gateway even when no local override exists.
 
 ## 1.2.0 - 2026-12-30
 
