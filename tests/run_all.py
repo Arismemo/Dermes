@@ -53,6 +53,8 @@ SUITES = [
     "focus_browser.py",
     "agentic_ux_browser.py",
     "showcase_browser.py",
+    # Starts its own dev server instead of serving dist/
+    "demo_browser.py",
 ]
 
 

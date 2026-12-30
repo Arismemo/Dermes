@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         Remove API keys, tokens, and private conversation content from everything you paste below.
+        Crop screenshots that show conversation titles, file paths, or host names.
+        Problems in Hermes Agent itself belong in its own tracker: https://github.com/NousResearch/hermes-agent/issues
   - type: input
     id: macos
     attributes:
@@ -27,15 +29,15 @@ body:
     id: dermes
     attributes:
       label: Dermes version
-      description: The release tag, or the commit when built from source.
-      placeholder: "v0.3.0"
+      description: The release tag from the Releases page, or the commit when built from source.
+      placeholder: "vX.Y.Z"
     validations:
       required: true
   - type: input
     id: hermes
     attributes:
       label: Hermes Agent version
-      description: The version of the installation whose API server Dermes connects to.
+      description: The version of the installation whose API server or gateway Dermes connects to.
       placeholder: "v1.1.1"
     validations:
       required: true
@@ -50,6 +52,24 @@ body:
         - Over the network, with http
     validations:
       required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport of the node
+      description: The value of transport for the profile in config.toml. Many features depend on it.
+      options:
+        - gateway
+        - api, runs, or responses
+        - auto
+        - I have not set it
+    validations:
+      required: true
+  - type: input
+    id: regression
+    attributes:
+      label: Last version that worked
+      description: Optional. Leave this empty when this is the first version you use.
+      placeholder: "vX.Y.Z"
   - type: textarea
     id: what-happened
     attributes:
@@ -78,13 +98,13 @@ body:
     id: logs
     attributes:
       label: Logs and error messages
-      description: Output from starting the app from a terminal, and the matching lines of the Hermes gateway log.
+      description: Output from starting the app from a terminal, and the matching lines of the Hermes log.
       render: shell
   - type: textarea
     id: config
     attributes:
       label: Config file
-      description: The profiles involved, with every api_key replaced by a placeholder.
+      description: The profiles involved, with every api_key replaced by a placeholder and host names made generic.
       render: toml
       placeholder: |
         [[profiles]]

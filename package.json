@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "node --test \"src/lib/*.test.mjs\"",
+    "demo": "vite --config demo/vite.config.ts --bypass-lock",
+    "test": "node --test \"src/lib/*.test.mjs\" \"demo/*.test.mjs\"",
+    "check": "tsc --noEmit && npm test",
+    "test:browser": "python3 tests/run_all.py",
     "preview": "vite preview",
     "tauri": "tauri"
   },
