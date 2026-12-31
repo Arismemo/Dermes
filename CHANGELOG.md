@@ -6,17 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.3.2 - 2026-12-31
+
 ### Added
 
+- Publish the trilingual official website in `site/` (English, Simplified Chinese and Japanese) with an interactive workspace preview, an on-demand 30-second walkthrough video and an in-page macOS installation and checksum verification guide.
 - Add `npm run demo`, which opens the real interface in a browser with a scripted stand-in for the Rust backend. It needs no Rust toolchain, no Hermes installation and no API key, and a production build does not include it.
-- Add `npm run check` for the type check and the logic tests, `npm run test:browser` for the Python, SSH and browser suites, the `demo_browser.py` browser suite, `ARCHITECTURE.md` and the development notes in `docs/development/`.
-- Add `GOVERNANCE.md`, `CODE_OF_CONDUCT.md`, `ROADMAP.md` and `DESIGN.md`, a support page and a compatibility report form.
-- Add the project website as static pages in `site/`, in English, Simplified Chinese and Japanese, with a social cover in `assets/social/`. The pages are previewed from the repository and have no public address yet.
+- Add `npm run check` for the type check and the logic tests, `npm run test:browser` for the Python, SSH and browser suites, the `demo_browser.py` browser suite, `ARCHITECTURE.md`, `GOVERNANCE.md`, `CODE_OF_CONDUCT.md`, `ROADMAP.md`, `DESIGN.md`, `.github/SUPPORT.md`, a compatibility report form and the development notes in `docs/development/`.
 
 ### Changed
 
-- Rewrite the three READMEs for 1.3.1 with a multi-agent overview, new screenshots for nodes, roundtables and the settings window, a build table that starts from the demo, and a section on where to contribute.
-- Rewrite `CONTRIBUTING.md`, the pull request template, the bug report and feature request forms and `SECURITY.md`. The contributing guide starts from the demo, names the checks to run for each kind of change, installs the Python packages into a virtual environment outside the repository and describes the merge gate. The link check in `tests/test_docs.py` now covers the governance guides as well.
+- Adopt the dedicated Dermes capital `D` brand mark across the macOS application bundle, DMG installer, website icons and favicons, GitHub social cards and walkthrough video cards while preserving all Hermes Agent engine names, default agent avatars and `dermes://` / `hermes://` deep-link schemes.
+- Update the English, Simplified Chinese and Japanese READMEs, `CONTRIBUTING.md`, `SECURITY.md` and issue/pull request templates with the multi-agent overview, browser demo quick start and verification guide.
 
 ## 1.3.1 - 2026-12-30
 
@@ -261,7 +262,10 @@ First release, published as HermesLite.
 - An execution trace with three levels of detail, and GitHub-flavored Markdown rendering with code highlighting and copy buttons.
 - Unit tests for the config, tunnel, and streaming modules, backed by local mock servers.
 
-[Unreleased]: https://github.com/Arismemo/Dermes/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/Arismemo/Dermes/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/Arismemo/Dermes/compare/v1.3.1...v1.3.2
+[1.3.1]: https://github.com/Arismemo/Dermes/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/Arismemo/Dermes/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Arismemo/Dermes/compare/v1.0.0...v1.2.0
 [1.0.0]: https://github.com/Arismemo/Dermes/compare/v0.6.2...v1.0.0
 [0.4.0]: https://github.com/Arismemo/Dermes/compare/v0.3.0...fc352fff0129176c2f6f251314b99dedd5c9db21

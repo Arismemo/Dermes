@@ -27,7 +27,7 @@
 
 ## 15 秒看懂 Dermes
 
-在 Dermes 里发消息、看进度、审查改动。模型和工具由本机或服务器上的 [Hermes Agent](https://hermes-agent.nousresearch.com/) 运行。已有 Hermes 就直接连接，第一次使用可按下文安装。本指南面向 **1.3.1**，某个功能有没有，以发布页的版本为准。
+在 Dermes 里发消息、看进度、审查改动。模型和工具由本机或服务器上的 [Hermes Agent](https://hermes-agent.nousresearch.com/) 运行。已有 Hermes 就直接连接，第一次使用可按下文安装。本指南面向 **1.3.2**，某个功能有没有，以发布页的版本为准。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
