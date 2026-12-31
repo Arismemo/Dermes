@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Rewrite the three READMEs for 1.3.1 with a multi-agent overview, new screenshots for nodes, roundtables and the settings window, a build table that starts from the demo, and a section on where to contribute.
 - Rewrite `CONTRIBUTING.md`, the pull request template, the bug report and feature request forms and `SECURITY.md`. The contributing guide starts from the demo, names the checks to run for each kind of change, installs the Python packages into a virtual environment outside the repository and describes the merge gate. The link check in `tests/test_docs.py` now covers the governance guides as well.
 
+### Fixed
+
+- Give the roundtable dialog's icon-only close button an accessible name (`aria-label`), so assistive technology announces it instead of an unlabelled button.
+
 ## 1.3.1 - 2026-12-30
 
 ### Added
