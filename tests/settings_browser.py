@@ -20,6 +20,10 @@ window.__TAURI_INTERNALS__.invoke = async (cmd,args={}) => {
   if (cmd==='get_bootstrap_state') return boot();
   if (cmd==='sync_native_preferences') {syncs.push(args); return;}
   if (cmd==='open_config_in_editor') {window.configOpened=(window.configOpened||0)+1; return;}
+  if (cmd==='reveal_hermes_home_in_finder') {
+    if (window.revealFailure) throw "没有权限执行此操作";
+    window.revealed=(window.revealed||0)+1; return;
+  }
   if (cmd==='upsert_profile_config') {
     const i=args.input;
     edits.push(i);
@@ -373,13 +377,26 @@ def nodes(page):
     expect(dialog).to_have_count(0)
 
 
+def reveal_error(page):
+    # A rejected reveal goes through the translation table, so the English
+    # interface shows the English sentence, not the raw Chinese message.
+    _, dialog = start(page)
+    page.evaluate("dispatchEvent(new Event('dermes-settings'))")
+    dialog.locator("select").select_option("en")
+    dialog.get_by_role("tab").nth(2).click()
+    page.evaluate("window.revealFailure=true")
+    dialog.locator("button", has_text="~/.hermes").click()
+    expect(dialog).to_contain_text("Permission denied for this operation")
+    expect(dialog).not_to_contain_text("没有权限")
+
+
 if __name__ == "__main__":
     handler = partial(Quiet, directory=str(Path(__file__).resolve().parents[1] / "dist"))
     with Server(("127.0.0.1", 0), handler) as server, sync_playwright() as pw, open_browser(pw) as browser:
         url = f"http://127.0.0.1:{server.server_port}/"
         Thread(target=server.serve_forever, daemon=True).start()
         failures = []
-        for case in (placement, single, appearance, commands, interaction, nodes):
+        for case in (placement, single, appearance, commands, interaction, nodes, reveal_error):
             page = browser.new_page(viewport={"width":1200, "height":800}, reduced_motion="reduce")
             page.set_default_timeout(5000)
             errors = []
