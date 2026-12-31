@@ -3,33 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dermes · Hermes Agent 的 macOS 客户端</title>
-  <meta name="description" content="Dermes 是开源的 Hermes Agent macOS 客户端：一个窗口管理多位分身，支持并行子代理、命令审批、定时任务和本地与远程节点。">
+  <title>Dermes · Hermes Agent 的 macOS 智能体工作空间</title>
+  <meta name="description" content="Dermes 是开源的 Hermes Agent macOS 客户端：在一个窗口内管理多位分身、跟进并行子代理、中途插话、就地审批终端命令，并随时切换本机与 SSH 远程节点。">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#6665f1">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f5f1">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0c0e">
   <link rel="icon" href="../assets/img/favicon-32.png" sizes="32x32">
   <link rel="apple-touch-icon" href="../assets/img/apple-touch-icon.png">
   <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="alternate" hreflang="en" href="../index.html" title="English">
-  <link rel="alternate" hreflang="zh-CN" href="index.html" title="简体中文">
-  <link rel="alternate" hreflang="ja" href="../ja/index.html" title="日本語">
-  <link rel="alternate" hreflang="x-default" href="../index.html">
+  <link rel="canonical" href="https://arismemo.github.io/Dermes/zh-CN/">
+  <link rel="alternate" hreflang="en" href="https://arismemo.github.io/Dermes/" title="English">
+  <link rel="alternate" hreflang="zh-CN" href="https://arismemo.github.io/Dermes/zh-CN/" title="简体中文">
+  <link rel="alternate" hreflang="ja" href="https://arismemo.github.io/Dermes/ja/" title="日本語">
+  <link rel="alternate" hreflang="x-default" href="https://arismemo.github.io/Dermes/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Dermes">
-  <meta property="og:title" content="Dermes · Hermes Agent 的 macOS 客户端">
-  <meta property="og:description" content="多位分身，一个窗口。命令先审批再运行，周期任务按时执行，本机和远程节点随时切换。">
-  <meta property="og:image" content="../assets/img/social-cover.jpg">
+  <meta property="og:title" content="Dermes · Hermes Agent 的 macOS 智能体工作空间">
+  <meta property="og:description" content="一个 Mac 窗口管理多位 Hermes 分身。生成中途随时插话，终端命令先审批再执行，本机网关与 SSH 远程节点一键切换。">
+  <meta property="og:url" content="https://arismemo.github.io/Dermes/zh-CN/">
+  <meta property="og:image" content="https://arismemo.github.io/Dermes/assets/img/social-cover.jpg">
   <meta property="og:image:width" content="1600">
   <meta property="og:image:height" content="840">
-  <meta property="og:image:alt" content="紫色背景上，Dermes 的图标和名称旁边是应用窗口">
+  <meta property="og:image:alt" content="Dermes 在 macOS 上的工作区窗口，展示左侧多位分身、右侧路线搜索耗时对比表以及对话内的终端命令审批卡片">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://arismemo.github.io/Dermes/assets/img/social-cover.jpg">
+  <script src="../assets/js/site.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">跳到正文</a>
 
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="index.html"><img src="../assets/img/icon.png" alt="" width="28" height="28">Dermes</a>
+      <a class="brand" href="./"><img src="../assets/img/icon.png" alt="" width="30" height="30">Dermes</a>
       <nav class="site-nav" aria-label="站内导航">
         <a href="#features">功能</a>
         <a href="#how-it-works">工作原理</a>
@@ -37,227 +42,633 @@
         <a href="#get-started">快速上手</a>
         <a href="#contribute">参与贡献</a>
       </nav>
-      <nav class="langs" aria-label="语言">
-        <a href="../index.html" hreflang="en" lang="en">English</a>
-        <a href="index.html" hreflang="zh-CN" lang="zh-CN" aria-current="page">简体中文</a>
-        <a href="../ja/index.html" hreflang="ja" lang="ja">日本語</a>
-      </nav>
-      <a class="btn btn-primary btn-sm header-cta" href="https://github.com/Arismemo/Dermes/releases/latest">下载 Mac 版</a>
+      <div class="header-tools">
+        <nav class="langs" aria-label="语言">
+          <a href="../" hreflang="en" lang="en">English</a>
+          <a href="./" hreflang="zh-CN" lang="zh-CN" aria-current="page">简体中文</a>
+          <a href="../ja/" hreflang="ja" lang="ja">日本語</a>
+        </nav>
+        <button type="button" class="theme-toggle" data-theme-toggle hidden
+          aria-label="切换为深色外观"
+          data-label-light="切换为浅色外观"
+          data-label-dark="切换为深色外观">
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg>
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+        </button>
+        <a class="btn-primary btn-header header-cta" href="https://github.com/Arismemo/Dermes/releases/latest">下载 Mac 版</a>
+      </div>
     </div>
   </header>
 
   <main id="main">
     <section class="hero">
       <div class="container">
-        <p class="eyebrow">开源 · macOS · MIT 许可证</p>
-        <h1>一个窗口，管好每一位 Hermes 分身</h1>
-        <p class="lede">Dermes 是 Hermes Agent 的 macOS 客户端。和多位分身对话，把任务分派给并行的子代理，命令先审批再运行，周期任务按时执行，本机和远程节点随时切换，都在同一个对话窗口里完成。</p>
-        <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">下载 Mac 版</a>
-          <a class="btn btn-secondary" href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">在 GitHub 参与</a>
-        </div>
-        <p class="fine">从 GitHub Releases 下载磁盘镜像。需要 macOS 11 或更高版本，以及一个运行中的 Hermes Agent。</p>
+        <h1 class="hero-headline">
+          <span class="hero-line">一个 Mac 窗口，</span>
+          <span class="hero-line">管好所有 <span class="nowrap">Hermes 分身</span></span>
+        </h1>
+        <div class="hero-grid">
+          <div class="hero-rail">
+            <p class="hero-copy">分派并行任务、生成中途随时插话，在运行前确认命令，本机与远程节点一键切换。</p>
+            <div class="hero-action">
+              <div class="hero-cta-row">
+                <a class="btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"/></svg>
+                  下载 Mac 版
+                </a>
+                <a class="hero-demo-link" href="#walkthrough-video" data-jump-video>
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+                  观看 30 秒演示
+                </a>
+              </div>
+              <span class="hero-meta">macOS 11+ · <span class="nowrap">Apple Silicon 与 Intel</span> · <span class="nowrap">MIT 开源独立客户端</span><span class="nowrap">（需配合 Hermes Agent）</span></span>
+            </div>
 
-        <div class="stage">
-          <a class="shot shot-light" href="../assets/img/workspace-light.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：Dermes 窗口">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="../assets/img/workspace-dark.jpg" width="1600" height="1010">
-              <img src="../assets/img/workspace-light.jpg" width="1600" height="1010" alt="Dermes 窗口：左侧是分身和日程列表，右侧是对话，Developer 分身用一张表格回答关于路线搜索速度的问题">
-            </picture>
-          </a>
-          <a class="shot shot-dark" href="../assets/img/workspace-dark.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：Dermes 窗口">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="../assets/img/workspace-dark.jpg" width="1600" height="1010">
-              <img src="../assets/img/workspace-light.jpg" width="1600" height="1010" alt="Dermes 窗口：左侧是分身和日程列表，右侧是对话，Developer 分身用一张表格回答关于路线搜索速度的问题">
-            </picture>
-          </a>
-        </div>
+            <div class="hero-lenses js-only" role="tablist" aria-label="首屏实景镜头">
+              <button type="button" class="hero-lens" role="tab" id="hero-tab-1" aria-selected="true" aria-controls="hero-pane-1" tabindex="0">
+                <span class="hero-lens-title">命令审批</span>
+                <span class="hero-lens-desc">左侧切换分身与会话，对话内就地确认终端命令</span>
+              </button>
+              <button type="button" class="hero-lens" role="tab" id="hero-tab-2" aria-selected="false" aria-controls="hero-pane-2" tabindex="-1">
+                <span class="hero-lens-title">并行任务</span>
+                <span class="hero-lens-desc">展开最近 30 行测试输出，单独插话或叫停</span>
+              </button>
+              <button type="button" class="hero-lens" role="tab" id="hero-tab-3" aria-selected="false" aria-controls="hero-pane-3" tabindex="-1">
+                <span class="hero-lens-title">远程节点</span>
+                <span class="hero-lens-desc">顶栏切换本机网关、SSH 工作站与团队服务器</span>
+              </button>
+            </div>
+          </div>
 
-        <div class="notice">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-5M12 8h.01"/></svg>
-          <p><strong>独立且非官方。</strong> Dermes 是 Nous Research 的 <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a> 的客户端。Dermes 是独立项目，与 Nous Research 没有关联，也未获其背书。</p>
+          <div class="hero-stage">
+            <div class="hero-pane" id="hero-pane-1" role="tabpanel" aria-labelledby="hero-tab-1">
+              <div class="hero-desktop-crop">
+                <a class="hero-window" href="../assets/img/workspace-light.jpg" target="_blank" rel="noopener"
+                  data-lightbox-shot data-caption="Dermes 主工作区窗口"
+                  data-adaptive-shot data-light-src="../assets/img/workspace-light.jpg" data-dark-src="../assets/img/workspace-dark.jpg"
+                  aria-label="查看大图：Dermes 主工作区窗口">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="../assets/img/workspace-dark.jpg" width="1800" height="1137">
+                    <img src="../assets/img/workspace-light.jpg" width="1800" height="1137" alt="Dermes 窗口：左侧为多位分身与会话列表，右侧为 Developer 分身输出的路线搜索耗时对比表">
+                  </picture>
+                </a>
+              </div>
+              <div class="hero-mobile-crop">
+                <a class="hero-window" href="../assets/img/detail-stage-light.jpg" target="_blank" rel="noopener"
+                  data-lightbox-shot data-caption="对话主舞台与性能对比结果表"
+                  data-adaptive-shot data-light-src="../assets/img/detail-stage-light.jpg" data-dark-src="../assets/img/detail-stage-dark.jpg"
+                  aria-label="查看大图：Dermes 对话与对比表局部">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="../assets/img/detail-stage-dark.jpg" width="1280" height="1012">
+                    <img src="../assets/img/detail-stage-light.jpg" width="1280" height="1012" alt="Dermes 对话区特写，清晰展示移动端路线搜索延迟对比表格与改动要点">
+                  </picture>
+                </a>
+              </div>
+              <div class="hero-macro">
+                <a href="../assets/img/approval.jpg" target="_blank" rel="noopener"
+                  data-lightbox-shot data-caption="对话内就地审批终端命令"
+                  aria-label="查看大图：对话内终端命令审批卡片">
+                  <img src="../assets/img/detail-approval.jpg" width="1280" height="646" alt="对话中的审批卡片，请求执行搜索测试，提供允许一次、本会话允许和拒绝三个选项">
+                  <div class="hero-macro-bar">
+                    <span>终端命令审批</span>
+                    <span>允许一次 · 本会话 · 拒绝</span>
+                  </div>
+                </a>
+              </div>
+            </div>
+
+            <div class="hero-pane" id="hero-pane-2" role="tabpanel" aria-labelledby="hero-tab-2" hidden>
+              <a class="hero-window" href="../assets/img/agents.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="三个并行子代理同时运行，展开实时测试日志与单独插话框"
+                aria-label="查看大图：并行子代理">
+                <img src="../assets/img/detail-subagents.jpg" width="1280" height="787" alt="三个子代理并行执行任务，第二个子代理展开显示 30 行终端测试输出与单独插话输入框" loading="lazy" decoding="async">
+              </a>
+            </div>
+
+            <div class="hero-pane" id="hero-pane-3" role="tabpanel" aria-labelledby="hero-tab-3" hidden>
+              <a class="hero-window" href="../assets/img/nodes.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="连接节点设置：本机网关、SSH 远程工作站与团队服务器"
+                aria-label="查看大图：连接节点设置">
+                <img src="../assets/img/nodes.jpg" width="1800" height="1260" alt="连接节点设置页，展示当前使用的 4ms 本机网关、经 SSH 连接的远程工作站以及团队 HTTP 服务器" loading="lazy" decoding="async">
+              </a>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="features">
+    <section class="section section-alt" id="features">
       <div class="container">
-        <h2>能做什么</h2>
-        <p class="section-intro">模型和工具由 Hermes Agent 运行。查看进度、做出决定、随时介入，都在 Dermes 里。</p>
-        <ul class="features">
-          <li class="card">
-            <a class="shot" href="../assets/img/agents.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：跟进并行的子代理"><img src="../assets/img/agents.jpg" width="1600" height="1176" alt="三个子代理并行工作：第一个已完成，第二个展开显示测试日志和补充要求的输入框，第三个还在运行" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>跟进并行的子代理</h3>
-              <p>请一位分身分派任务，它会同时启动多个子代理，每个都显示状态、所用模型和最近的日志。可以单独给某一个补充要求，或让它停下，不影响其他任务。</p>
+        <div class="section-head">
+          <h2>在同一个窗口里分派任务、中途插话、就地审批与排程</h2>
+          <p>模型与工具由本机或服务器上的 Hermes Agent 运行；查看进度、补充要求和拍板决定都在 Dermes 里完成。你可以直接操作下方窗口体验四个高频场景。</p>
+        </div>
+
+        <div class="workbench" data-workbench>
+          <div class="wb-titlebar">
+            <div class="wb-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="segmented js-only" role="radiogroup" aria-label="切换当前连接节点">
+              <button type="button" role="radio" aria-checked="true" data-node-option
+                data-node-title="Local Hermes · 本机网关 · 4ms"
+                data-node-cap="完整工作区能力：支持并行子代理实时日志、生成中途插话、@文件引用与 /rollback 检查点恢复。">本机网关</button>
+              <button type="button" role="radio" aria-checked="false" data-node-option
+                data-node-title="Remote Workstation · SSH 隧道 · 18ms"
+                data-node-cap="经 SSH 端口转发：支持流式日志、命令审批、远程工作区 @文件引用、记忆编辑与检查点对比。">SSH 工作站</button>
+              <button type="button" role="radio" aria-checked="false" data-node-option
+                data-node-title="Team Server · HTTP Runs 接口"
+                data-node-cap="HTTP API 连接：支持对话、Runs 命令审批与远端会话历史；本地 @文件引用与 /rollback 需 Gateway 连接。">团队 HTTP</button>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/roundtable.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：请几位分身坐到一张桌前"><img src="../assets/img/roundtable.jpg" width="1600" height="1160" alt="圆桌讨论：Developer、Editor 和 Designer 三位分身依次回答同一个问题" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>请几位分身坐到一张桌前</h3>
-              <p>每位分身有自己的空间，各自保存指令、模型、技能和记忆。邀请 2 到 4 位进入圆桌，它们会轮流讨论同一个问题。</p>
+            <div class="segmented wb-tabs js-only" role="tablist" aria-label="交互功能场景">
+              <button type="button" role="tab" id="wb-tab-agents" aria-selected="true" aria-controls="wb-panel-agents" tabindex="0">多分身与插话</button>
+              <button type="button" role="tab" id="wb-tab-approval" aria-selected="false" aria-controls="wb-panel-approval" tabindex="-1">就地审批</button>
+              <button type="button" role="tab" id="wb-tab-review" aria-selected="false" aria-controls="wb-panel-review" tabindex="-1">圆桌与回滚</button>
+              <button type="button" role="tab" id="wb-tab-routines" aria-selected="false" aria-controls="wb-panel-routines" tabindex="-1">日程与体检</button>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/nodes.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：本地和远程都能用"><img src="../assets/img/nodes.jpg" width="1600" height="1147" alt="「连接节点」设置：本机网关标记为当前使用，另有经 SSH 连接的工作站和一台团队服务器" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>本地和远程都能用</h3>
-              <p>Hermes Agent 可以跑在本机、经 SSH 访问的工作站上，或放在 HTTP API 后面。每个节点保存一次，四步只读体检确认连通，顶栏随时切换。密钥可以存进 macOS 钥匙串。</p>
+          </div>
+
+          <div class="wb-node-banner">
+            <span class="wb-node-status"><span class="wb-dot-ok" aria-hidden="true"></span><span data-node-label>Local Hermes · 本机网关 · 4ms</span></span>
+            <span data-node-note>完整工作区能力：支持并行子代理实时日志、生成中途插话、@文件引用与 /rollback 检查点恢复。</span>
+          </div>
+
+          <div class="wb-panel" id="wb-panel-agents" role="tabpanel" aria-labelledby="wb-tab-agents">
+            <div class="wb-split">
+              <div class="wb-agent-list" role="tablist" aria-label="分身空间列表">
+                <button type="button" class="wb-agent-btn" role="tab" id="ag-tab-dev" aria-selected="true" aria-controls="ag-pane-dev" tabindex="0">
+                  <span class="wb-agent-name">Developer · @coder</span>
+                  <span class="wb-agent-role">GPT-5.4 · 高思考强度</span>
+                </button>
+                <button type="button" class="wb-agent-btn" role="tab" id="ag-tab-ed" aria-selected="false" aria-controls="ag-pane-ed" tabindex="-1">
+                  <span class="wb-agent-name">Editor · @writer</span>
+                  <span class="wb-agent-role">Claude Sonnet 4.6</span>
+                </button>
+                <button type="button" class="wb-agent-btn" role="tab" id="ag-tab-des" aria-selected="false" aria-controls="ag-pane-des" tabindex="-1">
+                  <span class="wb-agent-name">Designer · @design</span>
+                  <span class="wb-agent-role">Gemini 3.1 Pro</span>
+                </button>
+                <div class="wb-agent-meta">
+                  <strong>每位分身拥有独立空间</strong>
+                  <span>各自保存常驻指令（SOUL.md）、模型、技能、记忆与周期任务，按 <kbd>⌘1</kbd> 至 <kbd>⌘9</kbd> 快速切换。</span>
+                </div>
+              </div>
+
+              <div class="wb-stage-col">
+                <div id="ag-pane-dev" role="tabpanel" aria-labelledby="ag-tab-dev" class="wb-chat">
+                  <div class="wb-user-msg">并行检查搜索索引、离线缓存和地图加载逻辑。</div>
+                  <div class="wb-trace">
+                    <div class="wb-sub-row">
+                      <span><strong>子代理 #1</strong> · 检查搜索索引复用</span>
+                      <span class="wb-sub-state is-done">已完成 · 12.4s</span>
+                    </div>
+                    <div class="wb-sub-row">
+                      <span><strong>子代理 #2</strong> · 测试离线缓存（gpt-5.4-mini）</span>
+                      <span>
+                        <button type="button" class="wb-link-action js-only" data-toggle-sublog
+                          aria-expanded="true" data-text-show="展开 30 行实时日志" data-text-hide="收起日志">收起日志</button>
+                      </span>
+                    </div>
+                    <pre data-sublog-box><code>$ npm run test:search
+✓ search/index.test.ts    18 passed
+✓ search/filter.test.ts   12 passed
+&gt; Running search/offline.test.ts</code></pre>
+                    <div class="wb-sub-row">
+                      <span><strong>子代理 #3</strong> · 核对地图按需加载</span>
+                      <span class="wb-sub-state">运行中 · read_file</span>
+                    </div>
+                  </div>
+
+                  <p>全部 <strong>30 项在线测试已通过</strong>，正在切换飞行模式验证本地缓存路线。</p>
+
+                  <div class="wb-steer-bar js-only">
+                    <span>分身还在回答时突然想到漏测了一个边界条件？</span>
+                    <button type="button" class="wb-steer-trigger" data-trigger-steer>+ 中途插话：顺便测一下首次安装即断网的场景</button>
+                  </div>
+
+                  <div class="wb-steer-inserted" data-steer-output hidden>
+                    <div><strong>已锚定中途插话：</strong>「顺便测一下首次安装即无网络连接的场景。」</div>
+                    <table class="wb-table">
+                      <thead>
+                        <tr><th>测试场景</th><th>应用表现</th><th>结果</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr><td>搜索后进入离线</td><td>直接复用本地缓存索引</td><td>通过</td></tr>
+                        <tr><td>首次安装即离线</td><td>提示「连接网络以加载路线」而非一直转圈</td><td>通过</td></tr>
+                        <tr><td>重新恢复联网</td><td>自动刷新最新路线列表</td><td>通过</td></tr>
+                      </tbody>
+                    </table>
+                    <div style="margin-top:0.55rem">
+                      <button type="button" class="wb-link-action" data-reset-steer>重置插话演示</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="ag-pane-ed" role="tabpanel" aria-labelledby="ag-tab-ed" class="wb-chat" hidden>
+                  <div class="wb-user-msg">起草 1.8 版本的离线路线搜索发布说明。</div>
+                  <p><strong>已保存区域的路线支持无信号搜索。</strong>出发前打开过的骑行区域会自动缓存索引；若在全新安装且无信号时首次打开，界面会直接提示先联网一次以下载区域索引。</p>
+                  <p class="hero-meta">分身记忆约定：句子简短直接，不使用感叹号，明确写出离线生效前提。</p>
+                </div>
+
+                <div id="ag-pane-des" role="tabpanel" aria-labelledby="ag-tab-des" class="wb-chat" hidden>
+                  <div class="wb-user-msg">核对深色暖纸主题下离线空状态的对比度。</div>
+                  <p><strong>空状态核查结论：</strong>文字在 <code>#191816</code> 深色暖纸画布上的对比度为 <code>7.4:1</code>。飞行模式下隐藏重试按钮，避免骑行者点击后立刻看到失败提示。</p>
+                  <p class="hero-meta">已启用技能：<code>ui-contrast-audit</code> · 画布预设：暖纸（Warm paper）。</p>
+                </div>
+              </div>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/approval.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：命令先审批，再运行"><img src="../assets/img/approval.jpg" width="1600" height="1176" alt="对话里的审批卡片，请求运行搜索测试，提供允许一次、本会话允许和拒绝三个选项" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>命令先审批，再运行</h3>
-              <p>Hermes 要执行终端命令时，请求会停在对话里等你决定：允许一次、本会话允许或拒绝。你在别的应用里干活时，macOS 会提醒你有事项待决。</p>
+          </div>
+
+          <div class="wb-panel" id="wb-panel-approval" role="tabpanel" aria-labelledby="wb-tab-approval" hidden>
+            <div class="wb-chat">
+              <div class="wb-user-msg">审查 @diff 和 @src/App.tsx，然后运行搜索测试。</div>
+              <p>新搜索逻辑复用了上一次保存的路线索引，不再每次按键重建。执行项目终端测试前需要你的授权确认：</p>
+
+              <div class="wb-approval-box" data-approval-card>
+                <div class="wb-approval-head">
+                  <span>Hermes 请求执行终端命令 · 等待审批</span>
+                  <span>工作目录：/Projects/trailhead</span>
+                </div>
+                <pre><code>npm run test:search -- --run</code></pre>
+                <div class="wb-approval-actions">
+                  <button type="button" class="wb-choice is-primary" data-approve-choice="once">允许一次 (Y)</button>
+                  <button type="button" class="wb-choice" data-approve-choice="session">本会话允许 (S)</button>
+                  <button type="button" class="wb-choice is-deny" data-approve-choice="deny">拒绝 (N)</button>
+                </div>
+              </div>
+
+              <div class="wb-result-note" data-approval-result hidden
+                data-msg-once="已允许一次。终端执行 npm run test:search 完毕：30 项测试全部通过，离线缓存路径无回归。"
+                data-msg-session="已设为本会话允许。当前对话内相同的测试命令将直接运行，关闭或重置会话后恢复询问。"
+                data-msg-deny="已拒绝执行终端命令。Developer 未运行外部命令，改为基于 src/search.ts 的静态代码差异输出审查结果。">
+                <span data-approval-result-text></span>
+                <button type="button" class="wb-link-action" data-approval-reset>重新选择审批动作</button>
+              </div>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/routines.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：把周期工作排进日程"><img src="../assets/img/routines.jpg" width="1600" height="1132" alt="例行任务档案台：每早的构建简报、已暂停且上次超时的页面速度检查、每周的发布说明草稿" loading="lazy" decoding="async"></a>
-            <div class="card-body">
+          </div>
+
+          <div class="wb-panel" id="wb-panel-review" role="tabpanel" aria-labelledby="wb-tab-review" hidden>
+            <div class="wb-split">
+              <div>
+                <h3>多智能体圆桌 · <code>/group</code></h3>
+                <p class="hero-meta" style="margin-bottom:0.85rem">邀请 2 到 4 位分身围绕同一议题轮流发言（最多两轮共 6 条回复，按 <kbd>Esc</kbd> 随时结束）。</p>
+                <div class="wb-turn-list">
+                  <div class="wb-turn">
+                    <strong>Developer</strong><span class="wb-turn-handle">@coder</span>
+                    <p>建议在 1.8 发布离线地图。缓存回退路径已有测试覆盖，只剩过期提示一处小改动。</p>
+                  </div>
+                  <div class="wb-turn">
+                    <strong>Editor</strong><span class="wb-turn-handle">@writer</span>
+                    <p>同意按期发版，前提是在更新说明里讲清楚首次使用需先联网打开过对应路线区域。</p>
+                  </div>
+                  <div class="wb-turn">
+                    <strong>Designer</strong><span class="wb-turn-handle">@design</span>
+                    <p>发版前需补上首次离线打开的引导提示，防止新用户看到空白地图误以为加载卡死。</p>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <h3>文件检查点与差异 · <code>/rollback</code></h3>
+                <p class="hero-meta" style="margin-bottom:0.85rem">Gateway 按目录记录文件检查点。为防误删手动修改，恢复操作固定经过两步确认。</p>
+                <pre><code>检查点 ab258ffd · src/search.ts (+4 -2)
+ export function search(query: string) {
+<span class="diff-del">-  const index = buildIndex(routes);</span>
+<span class="diff-del">-  return index.find(query);</span>
+<span class="diff-add">+  const term = query.trim();</span>
+<span class="diff-add">+  return term ? index.find(term) : [];</span>
+ }</code></pre>
+                <div style="margin-top:0.85rem" class="js-only">
+                  <button type="button" class="wb-steer-trigger" data-restore-start>恢复此检查点…</button>
+                  <div class="wb-confirm-bar" data-restore-confirm hidden>
+                    <span>第 2 步确认：恢复将覆盖磁盘文件并可能移除最近对话回合。</span>
+                    <span>
+                      <button type="button" class="wb-choice is-primary" data-restore-apply>确认恢复</button>
+                      <button type="button" class="wb-choice" data-restore-cancel>取消</button>
+                    </span>
+                  </div>
+                  <div class="wb-result-note" data-restore-done hidden>
+                    <span>已将工作区恢复至检查点 ab258ffd（src/search.ts、tests/search.test.ts）。</span>
+                    <button type="button" class="wb-link-action" data-restore-reset>重置演示</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="wb-panel" id="wb-panel-routines" role="tabpanel" aria-labelledby="wb-tab-routines" hidden>
+            <div class="wb-routines-grid">
+              <div>
+                <h3>周期例行任务 · <code>⌘I</code></h3>
+                <ul class="wb-job-list">
+                  <li>
+                    <div class="wb-job-head"><span>晨间构建简报</span><code>0 9 * * 1-5</code></div>
+                    <div class="hero-meta">已启用 · 上次运行成功 · 结果投递至收件箱</div>
+                  </li>
+                  <li>
+                    <div class="wb-job-head"><span>移动端页面测速</span><code>0 8 * * 1</code></div>
+                    <div class="wb-job-fail">已暂停 · 上次运行失败：Request timed out</div>
+                  </li>
+                  <li>
+                    <div class="wb-job-head"><span>整理每周发布说明草稿</span><code>30 17 * * 5</code></div>
+                    <div class="hero-meta">已启用 · 下次运行周五 17:30 UTC · 本地会话</div>
+                  </li>
+                </ul>
+              </div>
+
+              <div class="wb-diag-pane">
+                <h3>四步只读连接体检</h3>
+                <p class="hero-meta">逐项验证连通性与路由，全程只读，不会擅自启动或重启远端守护进程。</p>
+                <ul class="wb-diag-list">
+                  <li><span>1. 网络与 SSH 隧道</span><span data-diag-step data-pass-label="通过 · 4ms">待检</span></li>
+                  <li><span>2. 引擎传输协议</span><span data-diag-step data-pass-label="通过 · Gateway WS">待检</span></li>
+                  <li><span>3. 身份与钥匙串凭据</span><span data-diag-step data-pass-label="通过 · 票据有效">待检</span></li>
+                  <li><span>4. 模型与分身路由</span><span data-diag-step data-pass-label="通过 · 7 个可用模型">待检</span></li>
+                </ul>
+                <button type="button" class="wb-steer-trigger js-only" data-run-diag data-done-label="4 项只读连接体检全部通过">运行四步连接体检</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="gallery-lead editorial-rows">
+          <div class="ed-feature">
+            <div class="ed-copy">
+              <h3>并行子代理分工与多位分身圆桌讨论</h3>
+              <p>让分身将排查工作拆给多个并行子代理，随时展开最近 30 行输出日志；遇到需要多视角权衡的方案时，邀请 2 到 4 位分身坐进同一场圆桌依次表态。</p>
+            </div>
+            <div class="ed-shots-pair">
+              <a class="shot-frame" href="../assets/img/agents.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="并行子代理同时推进，展开测试日志与单独插话栏"
+                aria-label="查看大图：跟进并行的子代理">
+                <img src="../assets/img/agents.jpg" width="1652" height="1184" alt="三个子代理并行工作：第一个已完成，第二个展开显示测试日志与补充要求输入框，第三个仍在运行" loading="lazy" decoding="async">
+              </a>
+              <a class="shot-frame" href="../assets/img/roundtable.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="Developer、Editor 与 Designer 三位分身的圆桌讨论"
+                aria-label="查看大图：多位分身圆桌讨论">
+                <img src="../assets/img/roundtable.jpg" width="1800" height="1275" alt="圆桌讨论界面：Developer、Editor 和 Designer 依次围绕离线地图发版节奏给出各自判断" loading="lazy" decoding="async">
+              </a>
+            </div>
+          </div>
+
+          <div class="ed-feature is-reversed">
+            <div class="ed-copy">
+              <h3>回答中途随时插话，恢复文件前先看逐行差异</h3>
+              <p>无需打断重来，生成中途发出的补充要求会直接留在当时的回答段落旁。用 <code>@</code> 引用工作区文件或 <code>@diff</code>，并通过 <code>/rollback</code> 逐行核对检查点代码增删。</p>
+            </div>
+            <div class="ed-shots-pair">
+              <a class="shot-frame" href="../assets/img/steering.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="回答中途追加的首次离线测试要求锚定在结果表格上方"
+                aria-label="查看大图：生成中途插话">
+                <img src="../assets/img/steering.jpg" width="1652" height="1220" alt="对话中途追加首次安装断网测试的插话气泡，紧接下方输出更新后的三项离线测试结果表" loading="lazy" decoding="async">
+              </a>
+              <a class="shot-frame" href="../assets/img/rollback.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="文件检查点浏览器对比 src/search.ts 的两版代码差异"
+                aria-label="查看大图：文件检查点与差异对比">
+                <img src="../assets/img/rollback.jpg" width="970" height="720" alt="文件检查点弹窗，展示 src/search.ts 的逐行增删对比与底部恢复提示" loading="lazy" decoding="async">
+              </a>
+            </div>
+          </div>
+
+          <div class="ed-strip">
+            <div class="ed-strip-item">
+              <a class="shot-frame" href="../assets/img/lens.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="算力透镜（⌘M）：按渠道筛选模型并调整当前会话思考强度"
+                aria-label="查看大图：算力透镜模型选择">
+                <img src="../assets/img/lens.jpg" width="780" height="612" alt="算力透镜面板，支持按渠道筛选并切换模型与思考强度档位" loading="lazy" decoding="async">
+              </a>
+              <h3>按 <code>⌘M</code> 选模型与思考强度</h3>
+              <p>按渠道快速检索、置顶常用模型，并为当前对话单独调整推理思考档位，手不离键盘。</p>
+            </div>
+
+            <div class="ed-strip-item">
+              <a class="shot-frame" href="../assets/img/routines.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="例行任务档案台：cron 周期计划、收件箱投递与失败原因"
+                aria-label="查看大图：周期任务管理台">
+                <img src="../assets/img/routines.jpg" width="1800" height="1242" alt="例行任务档案台：列出每早构建简报、因超时暂停的页面速度检查以及每周发布说明任务" loading="lazy" decoding="async">
+              </a>
               <h3>把周期工作排进日程</h3>
-              <p>用 cron 表达式给分身安排周期任务，并选择结果投递到哪里。侧栏提示未读结果和失败的运行；档案台列出下次运行时间、上次结果和失败原因。</p>
+              <p>用 cron 表达式安排定时任务并指定投递位置，侧栏提醒未读结果，档案台直接写明超时或失败原因。</p>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/settings.jpg" target="_blank" rel="noopener" aria-label="查看大图（在新标签页打开）：一次设好"><img src="../assets/img/settings.jpg" width="1600" height="1147" alt="「通用」设置：颜色主题、画布、回答字体、阅读字号和显示语言" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>一次设好</h3>
-              <p>外观与语言、发送键与通知、节点、渠道与模型，都在同一个设置窗口里。浅色、深色或暖纸主题，三种界面语言，三档阅读字号。</p>
+
+            <div class="ed-strip-item">
+              <a class="shot-frame" href="../assets/img/settings.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="偏好设置（⌘,）：浅色、深色与暖纸画布、衬线回答字体与三语界面"
+                aria-label="查看大图：通用偏好设置">
+                <img src="../assets/img/settings.jpg" width="1800" height="1260" alt="通用设置窗口：包含浅色与深色主题、中性与暖纸画布、回答字体、三档阅读字号与显示语言" loading="lazy" decoding="async">
+              </a>
+              <h3>外观与阅读舒适度一次设好</h3>
+              <p>集中管理浅色、深色或暖纸画布，无衬线或衬线回答排版、三档阅读字号以及中英日三语界面。</p>
             </div>
-          </li>
-        </ul>
+          </div>
+        </div>
+
+        <div class="video-band" id="walkthrough-video">
+          <div>
+            <h3>观看 30 秒实机操作短片</h3>
+            <p>基于模拟环境与虚构骑行应用 Trailhead 示例数据实录。按需加载，点击下方按钮后才请求视频文件（1.3 MB MP4，静音带英文字幕）。</p>
+          </div>
+          <a class="video-trigger" href="../assets/media/dermes-30s.mp4" data-video-trigger aria-expanded="false" aria-controls="walkthrough-stage">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+            加载并播放 30 秒短片
+          </a>
+          <div class="video-stage" id="walkthrough-stage" data-video-stage hidden>
+            <video controls playsinline preload="none" data-video-player data-src="../assets/media/dermes-30s.mp4"
+              aria-label="Dermes 30 秒操作演示：多智能体切换、并行子代理日志、终端命令审批、节点切换与周期任务"></video>
+          </div>
+        </div>
       </div>
     </section>
 
     <section class="section" id="how-it-works">
       <div class="container">
-        <h2>工作原理</h2>
-        <p class="section-intro">Dermes 是对话窗口。分身跑在你放置它的地方：本机或服务器。</p>
-        <ol class="flow">
-          <li>
-            <h3>界面</h3>
-            <p>React 界面，由系统自带的 WebKit 渲染，自己不请求 Hermes。</p>
+        <div class="section-head">
+          <h2>界面、本地凭据与推理引擎分层隔离</h2>
+          <p>Dermes 是纯粹的本地原生对话窗口，分身运行在你自己部署的本机或远端服务器上。</p>
+        </div>
+
+        <ol class="arch-pipeline">
+          <li class="arch-node">
+            <h3>React 界面层（系统 WebKit）</h3>
+            <p>由 macOS 系统自带的 WebKit 渲染对话、代码差异与命令面板。网页视图从不直接请求 Hermes，也不接触已保存的 API 密钥。</p>
+            <span class="arch-meta">System WebKit · 严格 CSP</span>
           </li>
-          <li>
-            <h3>Rust 后端</h3>
-            <p>所有请求和事件流都经过 Rust 命令。API 密钥不进入网页视图，也不需要配置 CORS。</p>
+          <li class="arch-conn" aria-hidden="true">
+            <svg viewBox="0 0 40 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h34M30 3l6 6-6 6"/></svg>
           </li>
-          <li>
+          <li class="arch-node">
+            <h3>Rust 本地后端（Tauri 2）</h3>
+            <p>所有请求、事件流与 SSH 隧道转发都经由 Rust 命令执行。密钥保存在权限为 <code>0600</code> 的本地文件或 macOS 钥匙串中，无需配置 CORS。</p>
+            <span class="arch-meta">Rust IPC · 钥匙串与 SSH</span>
+          </li>
+          <li class="arch-conn" aria-hidden="true">
+            <svg viewBox="0 0 40 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h34M30 3l6 6-6 6"/></svg>
+          </li>
+          <li class="arch-node">
             <h3>Hermes Agent</h3>
-            <p>运行模型和工具。对话上下文以服务端为准，Dermes 只在本地保存一份对话内容的副本。</p>
+            <p>在本机或服务器上实际运行模型、技能与工具。对话上下文以服务端为准，Dermes 仅在本地保留一份会话内容副本。</p>
+            <span class="arch-meta">对照 Hermes v1.1.1 测试</span>
           </li>
         </ol>
-        <p class="fine">基于 <a href="https://v2.tauri.app/">Tauri 2</a>、React 和 Rust 构建，对照 Hermes Agent v1.1.1 测试。</p>
+
+        <p class="section-foot">基于 <a href="https://v2.tauri.app/">Tauri 2</a>、React 与 Rust 构建。日常连接探测全程只读，不会在后台自动拉起或重启远端守护进程。</p>
       </div>
     </section>
 
-    <section class="section" id="install">
+    <section class="section section-alt" id="install">
       <div class="container">
-        <h2>安装前须知</h2>
-        <p class="section-intro">Dermes 是一个小型的独立项目。下载之前，先了解下面这些限制。</p>
-        <ul class="facts">
+        <div class="section-head">
+          <h2>安装前须知</h2>
+          <p>Dermes 是一个小型的独立开源项目。下载之前，请先了解以下前提与限制。</p>
+        </div>
+
+        <ul class="ledger">
           <li>
-            <strong>与 Nous Research 没有关联</strong>
-            <p>Dermes 是独立、非官方的客户端，与 Hermes Agent 的开发方 Nous Research 没有关联，也未获其背书。</p>
+            <h3>独立开源项目</h3>
+            <p>Dermes 是 <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>（Nous Research 项目）的非官方客户端，与 Nous Research 无关联，也未获其背书。</p>
           </li>
           <li>
-            <strong>需要 macOS 11 或更高版本</strong>
-            <p>提供 Apple Silicon 和 Intel 两种构建。Apple Silicon 版在实机上测试过；Intel 版是交叉编译的，没有在 Intel 机器上测试过。</p>
+            <h3>需要 macOS 11 或更高版本</h3>
+            <p>提供 Apple Silicon 与 Intel 两种构建包。Apple Silicon 版已在实机上验证；Intel 版为交叉编译构建，尚未在 Intel 实机硬件上测试。</p>
           </li>
           <li>
-            <strong>临时签名，未经公证</strong>
-            <p>请用发布页的 <code>SHA256SUMS.txt</code> 校验下载文件。如果 macOS 阻止首次打开，在「系统设置 → 隐私与安全性」里为 Dermes 选择「仍要打开」。</p>
+            <h3>临时签名，未经 Apple 公证</h3>
+            <p>请先用发布页的 <code>SHA256SUMS.txt</code> 校验下载文件。若 macOS 拦截首次启动，前往「系统设置 → 隐私与安全性」为 Dermes 选择「仍要打开」。</p>
           </li>
           <li>
-            <strong>不自带模型</strong>
-            <p>你需要一个运行中的 Hermes Agent，在本机或服务器上，并配置好它自己的模型和密钥。Dermes 对照 Hermes Agent v1.1.1 测试。</p>
+            <h3>不自带模型</h3>
+            <p>你需要在本机或服务器上准备一个运行中的 Hermes Agent，并在服务端配好模型与密钥。当前对照 Hermes Agent v1.1.1 测试。</p>
           </li>
           <li>
-            <strong>暂时没有 Homebrew tap</strong>
-            <p>目前请从 GitHub Releases 下载磁盘镜像。每个发行版都已附带 Cask 文件，只是 tap 还没有发布。</p>
+            <h3>暂时没有 Homebrew tap</h3>
+            <p>目前请直接从 GitHub Releases 下载磁盘镜像。每次发行版都已附带 Cask 定义文件，但公开的 Homebrew tap 尚未发布。</p>
           </li>
           <li>
-            <strong>密钥由你保管</strong>
-            <p>界面不直接访问 Hermes，而是由 Rust 后端代为请求，密钥保存在权限为 <code>0600</code> 的文件或 macOS 钥匙串里。只有你点「检查更新」，或打开了每 7 天最多一次的检查时，Dermes 才会访问 GitHub。</p>
+            <h3>密钥由你自己保管</h3>
+            <p>凭据保存在本地 <code>0600</code> 权限文件或 macOS 钥匙串中。仅当你手动点击「检查更新」，或开启最多每 7 天一次的检查时，Dermes 才会请求 GitHub。</p>
           </li>
         </ul>
-        <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">获取最新发行版</a>
-          <a class="btn btn-secondary" href="https://github.com/Arismemo/Dermes/blob/main/README.zh-CN.md#安装">安装详情</a>
+
+        <div class="section-actions">
+          <a class="btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">获取最新发行版</a>
+          <a class="text-cta" href="#install-details">查看站内安装与校验步骤</a>
         </div>
+
+        <details class="install-guide" id="install-details" open>
+          <summary>macOS 安装包选择、SHA-256 校验与首次打开放行步骤</summary>
+          <div class="install-guide-body">
+            <div class="install-block">
+              <h3>按本机芯片从 GitHub Releases 下载</h3>
+              <p>前往 <a href="https://github.com/Arismemo/Dermes/releases/latest">最新发行版页面</a>（或查看 <a href="https://github.com/Arismemo/Dermes/releases">全部历史发行版</a>），对照苹果菜单「关于本机」选择对应文件：</p>
+              <table class="pkg-table">
+                <thead>
+                  <tr><th>Mac 处理器架构</th><th>磁盘镜像（DMG）</th><th>应用归档包</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>Apple Silicon（M1 至 M4）</td><td><code>Dermes_&lt;版本&gt;_aarch64.dmg</code></td><td><code>..._aarch64.app.tar.gz</code></td></tr>
+                  <tr><td>Intel（交叉编译）</td><td><code>Dermes_&lt;版本&gt;_x86_64.dmg</code></td><td><code>..._x86_64.app.tar.gz</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="install-block">
+              <h3>校验文件摘要并允许首次运行</h3>
+              <p>从同一发布页下载 <code>SHA256SUMS.txt</code> 放入同一文件夹，在终端执行校验后将 Dermes 拖入「应用程序」：</p>
+              <pre><code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing</code></pre>
+              <p>由于发行版采用 ad-hoc 临时签名且未经 Apple 公证，首次打开时 macOS 会提示无法验证开发者。确认哈希校验无误后，打开<strong>「系统设置 → 隐私与安全性」</strong>，在安全性区域找到 Dermes 并点击<strong>「仍要打开」</strong>。</p>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
 
     <section class="section" id="get-started">
       <div class="container">
-        <h2>三步上手</h2>
-        <p class="section-intro">配置、快捷键和全部命令，都在 <a href="https://github.com/Arismemo/Dermes/blob/main/README.zh-CN.md">README</a> 里。</p>
-        <ol class="steps">
+        <div class="section-head">
+          <h2>三步快速上手</h2>
+          <p>把 Dermes 拖进「应用程序」后，一分钟内即可连上本机或远端节点开始对话。</p>
+        </div>
+
+        <ol class="steps-grid">
           <li>
-            <h3>下载并校验</h3>
-            <p>Apple 芯片选 <code>aarch64.dmg</code>，Intel 选 <code>x86_64.dmg</code>，校验后把 Dermes 拖进「应用程序」。</p>
+            <h3>下载并校验镜像</h3>
+            <p>从 <a href="https://github.com/Arismemo/Dermes/releases/latest">GitHub Releases</a> 下载 <code>aarch64.dmg</code>（Apple 芯片）或 <code>x86_64.dmg</code>（Intel），对照 <code>SHA256SUMS.txt</code> 校验后拖入「应用程序」。</p>
           </li>
           <li>
-            <h3>连接</h3>
-            <p>在本机执行 <code>hermes gateway</code> 启动网关，或按 <code>⌘,</code> 进入「连接节点」，添加经 SSH 访问的工作站或 HTTP API。</p>
+            <h3>连接 Hermes 节点</h3>
+            <p>在本机终端启动网关，或按 <kbd>⌘,</kbd> 打开「连接节点」，添加经 SSH 连接的工作站或 HTTP API 服务。</p>
+            <pre><code>hermes gateway</code></pre>
           </li>
           <li>
-            <h3>发出任务</h3>
-            <p>输入 <code>/</code> 查看命令，用 <code>@</code> 引用文件，按 <code>⌘M</code> 为当前对话选择模型。</p>
+            <h3>从键盘发出任务</h3>
+            <p>输入 <code>/</code> 浏览命令，输入 <code>@</code> 引用项目文件或 <code>@diff</code>，按 <kbd>⌘M</kbd> 为当前会话选择模型，按 <kbd>⌘K</kbd> 打开命令面板。</p>
           </li>
         </ol>
-        <div class="cta-row">
-          <a class="btn btn-secondary" href="https://github.com/Arismemo/Dermes/blob/main/README.zh-CN.md#60-秒快速上手">阅读快速上手</a>
+
+        <div class="section-actions">
+          <a class="text-cta" href="https://github.com/Arismemo/Dermes/blob/main/README.zh-CN.md#60-秒快速上手">在中文 README 中阅读 60 秒快速上手与快捷键全表</a>
         </div>
       </div>
     </section>
 
-    <section class="section" id="contribute">
+    <section class="section section-alt" id="contribute">
       <div class="container">
-        <h2>参与贡献</h2>
-        <p class="section-intro">Dermes 是一个独立维护、依靠社区的项目，采用 MIT 许可证。欢迎报告问题、提出建议、完善文档和提交代码。</p>
-        <ul class="links">
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">贡献指南</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/issues">报告问题</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/SECURITY.md">报告安全问题</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/ROADMAP.md">路线图</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/CODE_OF_CONDUCT.md">行为准则</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/CHANGELOG.md">更新日志</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/LICENSE">MIT 许可证</a></li>
-        </ul>
-        <p class="fine">本官网在仓库的 <code>site/</code> 目录里，不需要构建。在仓库根目录执行 <code>python3 -m http.server 8000 --directory site</code>，再打开 <code>http://localhost:8000/</code> 即可预览。</p>
+        <div class="section-head">
+          <h2>参与贡献</h2>
+          <p>Dermes 由社区独立维护，采用 MIT 许可证。欢迎反馈缺陷、补充设备兼容性记录、改进三语文档或提交代码。</p>
+        </div>
+
+        <div class="contrib-layout">
+          <div class="contrib-start">
+            <h3>从新手任务入手，或直接在浏览器运行演示环境</h3>
+            <p>无需安装 Rust 工具链或配置真实 Hermes 服务，克隆仓库后即可在本地浏览器体验完整模拟界面并调试前端改动：</p>
+            <pre><code>git clone https://github.com/Arismemo/Dermes.git
+cd Dermes &amp;&amp; npm ci &amp;&amp; npm run demo</code></pre>
+            <div class="contrib-entry-links">
+              <a href="https://github.com/Arismemo/Dermes/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">新手任务（Good first issues）</a>
+              <a href="https://github.com/Arismemo/Dermes/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22">招募协助（Help wanted）</a>
+              <a href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">阅读贡献指南</a>
+            </div>
+          </div>
+
+          <ul class="doc-directory">
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">贡献指南</a><span>环境准备、浏览器演示与自动化测试套件</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/issues">问题追踪（Issues）</a><span>提交缺陷报告、兼容性反馈与功能讨论</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/ROADMAP.md">路线图</a><span>近期规划与明确不做的产品边界</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/ARCHITECTURE.md">架构说明</a><span>React 界面、Rust 命令与传输协议分工</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/DESIGN.md">界面设计规范</a><span>交互准则、主题体系与键盘无障碍要求</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/SECURITY.md">安全策略</a><span>如何私密报告安全隐患</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/CODE_OF_CONDUCT.md">行为准则</a><span>社区协作规范</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/CHANGELOG.md">更新日志</a><span>截至 v1.3.2 的版本变更记录</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/LICENSE">MIT 许可证</a><span>开源授权条款</span></li>
+          </ul>
+        </div>
       </div>
     </section>
 
     <section class="section" id="faq">
-      <div class="container">
-        <h2>常见问题</h2>
-        <div class="faq">
+      <div class="container faq-layout">
+        <div>
+          <h2>常见问题</h2>
+        </div>
+        <div class="faq-list">
           <details>
-            <summary>Dermes 是 Nous Research 出品的吗？</summary>
-            <p>不是。Dermes 是独立、非官方的 Hermes Agent 客户端。Hermes Agent 是 Nous Research 的项目，Dermes 与它没有关联，也未获其背书。</p>
+            <summary>Dermes 自带大模型吗？</summary>
+            <p>不自带。Dermes 是 macOS 上的对话工作窗口，你需要准备一个在本机或服务器上运行的 Hermes Agent，并在服务端配好模型和密钥。</p>
           </details>
           <details>
-            <summary>Dermes 自带模型吗？</summary>
-            <p>不带。Dermes 只是对话窗口，你需要自己准备一个运行中的 Hermes Agent，在本机或服务器上，并配好模型。</p>
+            <summary>支持哪些节点连接方式？</summary>
+            <p>支持本机 Hermes 网关、经 SSH 隧道连接的远程网关，以及使用 Runs 或 Responses 端点的 HTTP API。各节点保存一次即可在顶栏随时切换。</p>
           </details>
           <details>
-            <summary>支持哪些连接方式？</summary>
-            <p>本机 Hermes 网关、经 SSH 隧道访问的远程网关，以及使用 Runs 或 Responses 端点的 HTTP API。每个节点选一种，保存后可以随时切换。</p>
+            <summary>为什么首次打开时 macOS 提示无法打开？</summary>
+            <p>发行版采用 ad-hoc 签名，尚未经过 Apple 公证。请先对照发布页的 <code>SHA256SUMS.txt</code> 校验文件哈希，再到「系统设置 → 隐私与安全性」为 Dermes 点击「仍要打开」。</p>
           </details>
           <details>
-            <summary>为什么 macOS 不让首次打开？</summary>
-            <p>发行版采用 ad-hoc 签名，未经 Apple 公证。先用 <code>SHA256SUMS.txt</code> 校验文件，再到「系统设置 → 隐私与安全性」选择「仍要打开」。</p>
+            <summary>可以通过 Homebrew Cask 安装吗？</summary>
+            <p>暂时不能。每次发布已附带 Cask 定义文件，但公开的 tap 尚未上线，目前请直接从 GitHub Releases 下载磁盘镜像。</p>
           </details>
           <details>
-            <summary>有 Homebrew Cask 吗？</summary>
-            <p>暂时没有。每个发行版都附带 Cask 文件，但 tap 还没有发布，目前请从 GitHub Releases 下载磁盘镜像。</p>
-          </details>
-          <details>
-            <summary>界面有哪些语言？</summary>
-            <p>英文、简体中文和日文。默认跟随系统语言，也可以在设置里指定。</p>
+            <summary>客户端界面支持哪些语言？</summary>
+            <p>支持简体中文、英文与日文。默认跟随 macOS 系统语言，也可随时在偏好设置里单独指定。</p>
           </details>
         </div>
       </div>
@@ -266,14 +677,26 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p>Dermes 是独立、非官方的 Hermes Agent 客户端，与 Nous Research 没有关联，也未获其背书，基于 MIT 许可证发布。截图为英文界面，数据来自虚构应用的模拟环境。</p>
+      <p><a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a> 的独立开源客户端（与 Nous Research 无关联），采用 MIT 许可证。截图使用虚构应用的模拟数据。</p>
       <ul class="footer-links">
-        <li><a href="https://github.com/Arismemo/Dermes">仓库</a></li>
+        <li><a href="https://github.com/Arismemo/Dermes">代码仓库</a></li>
         <li><a href="https://github.com/Arismemo/Dermes/releases">发行版</a></li>
-        <li><a href="https://github.com/Arismemo/Dermes/issues">问题</a></li>
-        <li><a href="https://github.com/Arismemo/Dermes/blob/main/README.zh-CN.md">README</a></li>
+        <li><a href="https://github.com/Arismemo/Dermes/issues">问题反馈</a></li>
+        <li><a href="https://github.com/Arismemo/Dermes/blob/main/README.zh-CN.md">中文 README</a></li>
+        <li><a href="../" hreflang="en" lang="en">English</a></li>
+        <li><a href="../ja/" hreflang="ja" lang="ja">日本語</a></li>
       </ul>
     </div>
   </footer>
+
+  <dialog class="lightbox" data-lightbox aria-label="截图大图预览">
+    <div class="lightbox-bar">
+      <span data-lightbox-caption></span>
+      <button type="button" class="lightbox-close" data-lightbox-close>关闭</button>
+    </div>
+    <div class="lightbox-body">
+      <img src="../assets/img/workspace-light.jpg" alt="">
+    </div>
+  </dialog>
 </body>
 </html>

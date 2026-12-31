@@ -94,6 +94,7 @@ export const RoundtableModal: React.FC<RoundtableModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label={t("close")}
             className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
           >
             <X className="w-4 h-4" />

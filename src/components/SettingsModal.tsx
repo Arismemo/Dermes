@@ -680,7 +680,7 @@ export function SettingsModal({
                               type="button"
                               className={compactAction}
                               onClick={() =>
-                                void invoke("reveal_hermes_home_in_finder").catch(err => setError(String(err)))
+                                void invoke("reveal_hermes_home_in_finder").catch(err => setError(errorText(err, locale)))
                               }
                             >
                               <FolderOpen size={13.5} />

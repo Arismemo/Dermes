@@ -3,33 +3,38 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Dermes · Hermes Agent の macOS クライアント</title>
-  <meta name="description" content="Dermes はオープンソースの Hermes Agent クライアントです。1 つのウィンドウで複数のエージェントを管理し、並列サブエージェント、承認、スケジュール、ローカルとリモートのノードを切り替えられます。">
+  <title>Dermes · Hermes Agent のための macOS ワークスペース</title>
+  <meta name="description" content="Dermes はオープンソースの Hermes Agent 用 macOS クライアントです。1 つのウィンドウで複数のエージェントを管理し、並列サブエージェントへの追加指示、コマンド承認、ローカルや SSH ノードの切り替えを行えます。">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#6665f1">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f5f1">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0c0e">
   <link rel="icon" href="../assets/img/favicon-32.png" sizes="32x32">
   <link rel="apple-touch-icon" href="../assets/img/apple-touch-icon.png">
   <link rel="stylesheet" href="../assets/css/site.css">
-  <link rel="alternate" hreflang="en" href="../index.html" title="English">
-  <link rel="alternate" hreflang="zh-CN" href="../zh-CN/index.html" title="简体中文">
-  <link rel="alternate" hreflang="ja" href="index.html" title="日本語">
-  <link rel="alternate" hreflang="x-default" href="../index.html">
+  <link rel="canonical" href="https://arismemo.github.io/Dermes/ja/">
+  <link rel="alternate" hreflang="en" href="https://arismemo.github.io/Dermes/" title="English">
+  <link rel="alternate" hreflang="zh-CN" href="https://arismemo.github.io/Dermes/zh-CN/" title="简体中文">
+  <link rel="alternate" hreflang="ja" href="https://arismemo.github.io/Dermes/ja/" title="日本語">
+  <link rel="alternate" hreflang="x-default" href="https://arismemo.github.io/Dermes/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Dermes">
-  <meta property="og:title" content="Dermes · Hermes Agent の macOS クライアント">
-  <meta property="og:description" content="複数のエージェントを 1 つのウィンドウに。コマンドは承認してから実行し、定期ジョブを計画し、ローカルとリモートのノードを切り替えます。">
-  <meta property="og:image" content="../assets/img/social-cover.jpg">
+  <meta property="og:title" content="Dermes · Hermes Agent のための macOS ワークスペース">
+  <meta property="og:description" content="複数の Hermes エージェントを 1 つの Mac ウィンドウに。実行中の追加指示、会話内でのコマンド承認、ローカルと SSH ノードの切り替えに対応。">
+  <meta property="og:url" content="https://arismemo.github.io/Dermes/ja/">
+  <meta property="og:image" content="https://arismemo.github.io/Dermes/assets/img/social-cover.jpg">
   <meta property="og:image:width" content="1600">
   <meta property="og:image:height" content="840">
-  <meta property="og:image:alt" content="紫の背景に、Dermes のアイコンと名前、その横にアプリのウィンドウ">
+  <meta property="og:image:alt" content="macOS 上の Dermes ウィンドウ。左側にエージェント一覧、右側に検索速度の比較表とターミナルコマンドの承認カードが表示されている">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://arismemo.github.io/Dermes/assets/img/social-cover.jpg">
+  <script src="../assets/js/site.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">本文へ移動</a>
 
   <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="index.html"><img src="../assets/img/icon.png" alt="" width="28" height="28">Dermes</a>
+      <a class="brand" href="./"><img src="../assets/img/icon.png" alt="" width="30" height="30">Dermes</a>
       <nav class="site-nav" aria-label="サイト内メニュー">
         <a href="#features">機能</a>
         <a href="#how-it-works">仕組み</a>
@@ -37,227 +42,633 @@
         <a href="#get-started">使い始める</a>
         <a href="#contribute">貢献する</a>
       </nav>
-      <nav class="langs" aria-label="言語">
-        <a href="../index.html" hreflang="en" lang="en">English</a>
-        <a href="../zh-CN/index.html" hreflang="zh-CN" lang="zh-CN">简体中文</a>
-        <a href="index.html" hreflang="ja" lang="ja" aria-current="page">日本語</a>
-      </nav>
-      <a class="btn btn-primary btn-sm header-cta" href="https://github.com/Arismemo/Dermes/releases/latest">Mac 版をダウンロード</a>
+      <div class="header-tools">
+        <nav class="langs" aria-label="言語">
+          <a href="../" hreflang="en" lang="en">English</a>
+          <a href="../zh-CN/" hreflang="zh-CN" lang="zh-CN">简体中文</a>
+          <a href="./" hreflang="ja" lang="ja" aria-current="page">日本語</a>
+        </nav>
+        <button type="button" class="theme-toggle" data-theme-toggle hidden
+          aria-label="ダーク外観に切り替える"
+          data-label-light="ライト外観に切り替える"
+          data-label-dark="ダーク外観に切り替える">
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg>
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+        </button>
+        <a class="btn-primary btn-header header-cta" href="https://github.com/Arismemo/Dermes/releases/latest">Mac 版をダウンロード</a>
+      </div>
     </div>
   </header>
 
   <main id="main">
     <section class="hero">
       <div class="container">
-        <p class="eyebrow">オープンソース · macOS · MIT ライセンス</p>
-        <h1>すべての Hermes エージェントを、1 つのウィンドウに</h1>
-        <p class="lede">Dermes は Hermes Agent の macOS クライアントです。複数のエージェントとの会話、並列サブエージェントへの委任、コマンドの承認、定期ジョブの計画、ローカルとリモートのノードの切り替えを、1 つの会話ウィンドウで行えます。</p>
-        <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">Mac 版をダウンロード</a>
-          <a class="btn btn-secondary" href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">GitHub で貢献する</a>
-        </div>
-        <p class="fine">ディスクイメージは GitHub Releases からダウンロードします。macOS 11 以降と、動作中の Hermes Agent が必要です。</p>
+        <h1 class="hero-headline">
+          <span class="hero-line">すべての Hermes <span class="nowrap">エージェントを</span></span>
+          <span class="hero-line">ひとつの Mac <span class="nowrap">ウィンドウで</span></span>
+        </h1>
+        <div class="hero-grid">
+          <div class="hero-rail">
+            <p class="hero-copy">並列タスクへの追加指示も、実行前のコマンド確認も、この Mac とリモート先の切り替えもひとつの会話画面で。</p>
+            <div class="hero-action">
+              <div class="hero-cta-row">
+                <a class="btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"/></svg>
+                  Mac 版をダウンロード
+                </a>
+                <a class="hero-demo-link" href="#walkthrough-video" data-jump-video>
+                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+                  30 秒デモを見る
+                </a>
+              </div>
+              <span class="hero-meta">macOS 11 以降 · <span class="nowrap">Apple Silicon &amp; Intel</span> · <span class="nowrap">MIT 独立クライアント</span><span class="nowrap">（Hermes Agent が必要）</span></span>
+            </div>
 
-        <div class="stage">
-          <a class="shot shot-light" href="../assets/img/workspace-light.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：Dermes のウィンドウ">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="../assets/img/workspace-dark.jpg" width="1600" height="1010">
-              <img src="../assets/img/workspace-light.jpg" width="1600" height="1010" alt="Dermes のウィンドウ。左にエージェントとスケジュールの一覧、右に会話があり、Developer が表を使って経路検索の速度について答えている">
-            </picture>
-          </a>
-          <a class="shot shot-dark" href="../assets/img/workspace-dark.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：Dermes のウィンドウ">
-            <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="../assets/img/workspace-dark.jpg" width="1600" height="1010">
-              <img src="../assets/img/workspace-light.jpg" width="1600" height="1010" alt="Dermes のウィンドウ。左にエージェントとスケジュールの一覧、右に会話があり、Developer が表を使って経路検索の速度について答えている">
-            </picture>
-          </a>
-        </div>
+            <div class="hero-lenses js-only" role="tablist" aria-label="ワークスペース表示の切り替え">
+              <button type="button" class="hero-lens" role="tab" id="hero-tab-1" aria-selected="true" aria-controls="hero-pane-1" tabindex="0">
+                <span class="hero-lens-title">コマンド承認</span>
+                <span class="hero-lens-desc">左でエージェントを選び、実行前にその場で確認</span>
+              </button>
+              <button type="button" class="hero-lens" role="tab" id="hero-tab-2" aria-selected="false" aria-controls="hero-pane-2" tabindex="-1">
+                <span class="hero-lens-title">並列タスク</span>
+                <span class="hero-lens-desc">テスト出力を開き、特定の 1 体に指示を送信</span>
+              </button>
+              <button type="button" class="hero-lens" role="tab" id="hero-tab-3" aria-selected="false" aria-controls="hero-pane-3" tabindex="-1">
+                <span class="hero-lens-title">リモート接続</span>
+                <span class="hero-lens-desc">ローカルと SSH ノードを上部のバーで切り替え</span>
+              </button>
+            </div>
+          </div>
 
-        <div class="notice">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-5M12 8h.01"/></svg>
-          <p><strong>独立した非公式プロジェクトです。</strong> Dermes は Nous Research の <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a> のクライアントです。独立したプロジェクトであり、Nous Research との提携や同社による承認はありません。</p>
+          <div class="hero-stage">
+            <div class="hero-pane" id="hero-pane-1" role="tabpanel" aria-labelledby="hero-tab-1">
+              <div class="hero-desktop-crop">
+                <a class="hero-window" href="../assets/img/workspace-light.jpg" target="_blank" rel="noopener"
+                  data-lightbox-shot data-caption="Dermes メインワークスペース"
+                  data-adaptive-shot data-light-src="../assets/img/workspace-light.jpg" data-dark-src="../assets/img/workspace-dark.jpg"
+                  aria-label="拡大表示：Dermes のワークスペースウィンドウ">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="../assets/img/workspace-dark.jpg" width="1800" height="1137">
+                    <img src="../assets/img/workspace-light.jpg" width="1800" height="1137" alt="Dermes のウィンドウ。左にエージェントと会話の一覧、右に経路検索の速度比較表が表示されている">
+                  </picture>
+                </a>
+              </div>
+              <div class="hero-mobile-crop">
+                <a class="hero-window" href="../assets/img/detail-stage-light.jpg" target="_blank" rel="noopener"
+                  data-lightbox-shot data-caption="会話ステージと検索速度の比較表"
+                  data-adaptive-shot data-light-src="../assets/img/detail-stage-light.jpg" data-dark-src="../assets/img/detail-stage-dark.jpg"
+                  aria-label="拡大表示：Dermes の会話ステージ">
+                  <picture>
+                    <source media="(prefers-color-scheme: dark)" srcset="../assets/img/detail-stage-dark.jpg" width="1280" height="1012">
+                    <img src="../assets/img/detail-stage-light.jpg" width="1280" height="1012" alt="Dermes 会話画面の拡大表示。モバイル経路検索の応答時間比較表が読み取れる">
+                  </picture>
+                </a>
+              </div>
+              <div class="hero-macro">
+                <a href="../assets/img/approval.jpg" target="_blank" rel="noopener"
+                  data-lightbox-shot data-caption="会話の中でターミナルコマンドを承認"
+                  aria-label="拡大表示：コマンド承認カード">
+                  <img src="../assets/img/detail-approval.jpg" width="1280" height="646" alt="検索テスト実行の承認カード。今回のみ許可、このセッションで許可、拒否の選択肢が並ぶ">
+                  <div class="hero-macro-bar">
+                    <span>コマンド承認</span>
+                    <span>今回のみ · セッション · 拒否</span>
+                  </div>
+                </a>
+              </div>
+            </div>
+
+            <div class="hero-pane" id="hero-pane-2" role="tabpanel" aria-labelledby="hero-tab-2" hidden>
+              <a class="hero-window" href="../assets/img/agents.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="並列で動く 3 体のサブエージェントとテスト出力ログ"
+                aria-label="拡大表示：並列サブエージェント">
+                <img src="../assets/img/detail-subagents.jpg" width="1280" height="787" alt="3 体のサブエージェントが並列実行中。2 体目のテストログと追加指示の入力欄が開いている" loading="lazy" decoding="async">
+              </a>
+            </div>
+
+            <div class="hero-pane" id="hero-pane-3" role="tabpanel" aria-labelledby="hero-tab-3" hidden>
+              <a class="hero-window" href="../assets/img/nodes.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="接続ノード設定：ローカルゲートウェイ、SSH ワークステーション、チームサーバー"
+                aria-label="拡大表示：接続ノードの設定">
+                <img src="../assets/img/nodes.jpg" width="1800" height="1260" alt="接続ノード画面。使用中のローカルゲートウェイ、SSH 経由のワークステーション、チームサーバーが並ぶ" loading="lazy" decoding="async">
+              </a>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="features">
+    <section class="section section-alt" id="features">
       <div class="container">
-        <h2>できること</h2>
-        <p class="section-intro">モデルとツールは Hermes Agent が動かします。進捗の確認、判断、途中からの介入は Dermes で行います。</p>
-        <ul class="features">
-          <li class="card">
-            <a class="shot" href="../assets/img/agents.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：並列サブエージェントを追う"><img src="../assets/img/agents.jpg" width="1600" height="1176" alt="3 つのサブエージェントが並列で作業している。1 体目は完了、2 体目はテストログと指示の入力欄を展開、3 体目は実行中" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>並列サブエージェントを追う</h3>
-              <p>委任を頼むと、エージェントは複数のサブエージェントを同時に起動します。それぞれの状態、モデル、直近のログが表示され、特定の 1 体だけに指示を送ったり停止を求めたりできます。</p>
+        <div class="section-head">
+          <h2>委任、<span class="nowrap">追加指示、</span><span class="nowrap">コマンド承認、</span><span class="nowrap">定期実行を</span><span class="nowrap">ひとつの画面で</span></h2>
+          <p>モデルとツールは Mac またはサーバー上の Hermes Agent が動かします。進捗の追跡、途中からの軌道修正、実行前の判断は Dermes で行います。下のウィンドウを操作して試せます。</p>
+        </div>
+
+        <div class="workbench" data-workbench>
+          <div class="wb-titlebar">
+            <div class="wb-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <div class="segmented js-only" role="radiogroup" aria-label="接続先ノードの切り替え">
+              <button type="button" role="radio" aria-checked="true" data-node-option
+                data-node-title="Local Hermes · ローカル Gateway · 4ms"
+                data-node-cap="全機能に対応：並列サブエージェントのログ、生成中の追加指示、@ファイル参照、/rollback チェックポイント復元が利用できます。">ローカル Gateway</button>
+              <button type="button" role="radio" aria-checked="false" data-node-option
+                data-node-title="Remote Workstation · SSH トンネル · 18ms"
+                data-node-cap="SSH 転送接続：ストリーミングログ、コマンド承認、リモートの @ファイル参照、メモリ編集、チェックポイント比較に対応します。">SSH ワークステーション</button>
+              <button type="button" role="radio" aria-checked="false" data-node-option
+                data-node-title="Team Server · HTTP Runs API"
+                data-node-cap="HTTP API 接続：会話、Runs の承認、サーバー履歴に対応します。@ファイル参照と /rollback には Gateway 接続が必要です。">チーム HTTP</button>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/roundtable.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：複数のエージェントを 1 つのテーブルに"><img src="../assets/img/roundtable.jpg" width="1600" height="1160" alt="ラウンドテーブルの会話。Developer、Editor、Designer が同じ質問に順番に答えている" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>複数のエージェントを 1 つのテーブルに</h3>
-              <p>各エージェントには独自のスペースがあり、指示、モデル、スキル、メモリをそれぞれ保持します。2 ～ 4 体をラウンドテーブルに招くと、同じ質問について順番に発言します。</p>
+            <div class="segmented wb-tabs js-only" role="tablist" aria-label="操作シナリオの切り替え">
+              <button type="button" role="tab" id="wb-tab-agents" aria-selected="true" aria-controls="wb-panel-agents" tabindex="0">エージェントと追加指示</button>
+              <button type="button" role="tab" id="wb-tab-approval" aria-selected="false" aria-controls="wb-panel-approval" tabindex="-1">コマンド承認</button>
+              <button type="button" role="tab" id="wb-tab-review" aria-selected="false" aria-controls="wb-panel-review" tabindex="-1">討議と差分復元</button>
+              <button type="button" role="tab" id="wb-tab-routines" aria-selected="false" aria-controls="wb-panel-routines" tabindex="-1">定期実行と診断</button>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/nodes.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：ローカルでもリモートでも"><img src="../assets/img/nodes.jpg" width="1600" height="1147" alt="「接続ノード」の設定。ローカルのゲートウェイが使用中で、SSH 経由のワークステーションとチームサーバーが並ぶ" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>ローカルでもリモートでも</h3>
-              <p>Hermes Agent はこの Mac、SSH 経由のワークステーション、HTTP API のどこでも動かせます。ノードは一度保存すればよく、読み取り専用の 4 段階の診断で接続を確認し、タイトルバーで切り替えます。キーは macOS キーチェーンに置けます。</p>
+          </div>
+
+          <div class="wb-node-banner">
+            <span class="wb-node-status"><span class="wb-dot-ok" aria-hidden="true"></span><span data-node-label>Local Hermes · ローカル Gateway · 4ms</span></span>
+            <span data-node-note>全機能に対応：並列サブエージェントのログ、生成中の追加指示、@ファイル参照、/rollback チェックポイント復元が利用できます。</span>
+          </div>
+
+          <div class="wb-panel" id="wb-panel-agents" role="tabpanel" aria-labelledby="wb-tab-agents">
+            <div class="wb-split">
+              <div class="wb-agent-list" role="tablist" aria-label="エージェント一覧">
+                <button type="button" class="wb-agent-btn" role="tab" id="ag-tab-dev" aria-selected="true" aria-controls="ag-pane-dev" tabindex="0">
+                  <span class="wb-agent-name">Developer · @coder</span>
+                  <span class="wb-agent-role">GPT-5.4 · 推論レベル High</span>
+                </button>
+                <button type="button" class="wb-agent-btn" role="tab" id="ag-tab-ed" aria-selected="false" aria-controls="ag-pane-ed" tabindex="-1">
+                  <span class="wb-agent-name">Editor · @writer</span>
+                  <span class="wb-agent-role">Claude Sonnet 4.6</span>
+                </button>
+                <button type="button" class="wb-agent-btn" role="tab" id="ag-tab-des" aria-selected="false" aria-controls="ag-pane-des" tabindex="-1">
+                  <span class="wb-agent-name">Designer · @design</span>
+                  <span class="wb-agent-role">Gemini 3.1 Pro</span>
+                </button>
+                <div class="wb-agent-meta">
+                  <strong>エージェントごとに独立した空間</strong>
+                  <span>指示（SOUL.md）、モデル、スキル、メモリ、定期ジョブを個別に保持し、<kbd>⌘1</kbd> から <kbd>⌘9</kbd> で移動できます。</span>
+                </div>
+              </div>
+
+              <div class="wb-stage-col">
+                <div id="ag-pane-dev" role="tabpanel" aria-labelledby="ag-tab-dev" class="wb-chat">
+                  <div class="wb-user-msg">検索インデックス、オフラインキャッシュ、地図の読み込みを並列で確認して。</div>
+                  <div class="wb-trace">
+                    <div class="wb-sub-row">
+                      <span><strong>サブエージェント #1</strong> · 検索インデックスの確認</span>
+                      <span class="wb-sub-state is-done">完了 · 12.4s</span>
+                    </div>
+                    <div class="wb-sub-row">
+                      <span><strong>サブエージェント #2</strong> · オフラインキャッシュのテスト（gpt-5.4-mini）</span>
+                      <span>
+                        <button type="button" class="wb-link-action js-only" data-toggle-sublog
+                          aria-expanded="true" data-text-show="30 行のログを表示" data-text-hide="ログを閉じる">ログを閉じる</button>
+                      </span>
+                    </div>
+                    <pre data-sublog-box><code>$ npm run test:search
+✓ search/index.test.ts    18 passed
+✓ search/filter.test.ts   12 passed
+&gt; Running search/offline.test.ts</code></pre>
+                    <div class="wb-sub-row">
+                      <span><strong>サブエージェント #3</strong> · 地図タイルの遅延読み込み確認</span>
+                      <span class="wb-sub-state">実行中 · read_file</span>
+                    </div>
+                  </div>
+
+                  <p><strong>オンラインの 30 テストがすべて通過</strong>しました。機内モードに切り替えてキャッシュ済みのルートを検証します。</p>
+
+                  <div class="wb-steer-bar js-only">
+                    <span>回答の生成中に、もう 1 つ試したい条件を思いついたら：</span>
+                    <button type="button" class="wb-steer-trigger" data-trigger-steer>+ 実行中に指示を追加：新規インストール直後のオフライン起動も確認</button>
+                  </div>
+
+                  <div class="wb-steer-inserted" data-steer-output hidden>
+                    <div><strong>回答の途中に追加された指示：</strong>「通信がない状態での初回起動も試してください。」</div>
+                    <table class="wb-table">
+                      <thead>
+                        <tr><th>条件</th><th>アプリの挙動</th><th>結果</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr><td>検索後にオフラインへ移行</td><td>保存済みインデックスを使用</td><td>合格</td></tr>
+                        <tr><td>初回起動時からオフライン</td><td>「接続してルートを読み込む」と案内</td><td>合格</td></tr>
+                        <tr><td>再接続</td><td>ルート一覧を更新</td><td>合格</td></tr>
+                      </tbody>
+                    </table>
+                    <div style="margin-top:0.55rem">
+                      <button type="button" class="wb-link-action" data-reset-steer>追加指示のデモをリセット</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="ag-pane-ed" role="tabpanel" aria-labelledby="ag-tab-ed" class="wb-chat" hidden>
+                  <div class="wb-user-msg">1.8 リリースノート用にオフライン経路検索の説明を書いて。</div>
+                  <p><strong>保存済みのルートを圏外でも検索できるようになりました。</strong>出発前に一度開いた地域のインデックスは端末に保持されます。インストール直後に圏外で起動した場合は、初回のみ接続を求める案内が表示されます。</p>
+                  <p class="hero-meta">エージェントのメモリ設定：短い文で記述し、感嘆符を使わず、利用条件を明記する。</p>
+                </div>
+
+                <div id="ag-pane-des" role="tabpanel" aria-labelledby="ag-tab-des" class="wb-chat" hidden>
+                  <div class="wb-user-msg">ダークの暖色紙テーマでオフライン空状態のコントラストを確認して。</div>
+                  <p><strong>コントラスト確認結果：</strong>背景 <code>#191816</code> に対する本文コントラスト比は <code>7.4:1</code> です。機内モード中は失敗する再試行ボタンを隠し、案内文のみを表示する構成を推奨します。</p>
+                  <p class="hero-meta">有効なスキル：<code>ui-contrast-audit</code> · キャンバス：暖色の紙（Warm paper）。</p>
+                </div>
+              </div>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/approval.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：コマンドは承認してから実行"><img src="../assets/img/approval.jpg" width="1600" height="1176" alt="会話の中の承認カード。検索テストの実行を求めており、今回のみ許可、このセッションで許可、拒否が並ぶ" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>コマンドは承認してから実行</h3>
-              <p>Hermes がターミナルコマンドを必要とするとき、要求は会話の中で待ちます。今回のみ許可、このセッションで許可、拒否のいずれかを選べます。別のアプリで作業している間は、macOS が判断待ちを知らせます。</p>
+          </div>
+
+          <div class="wb-panel" id="wb-panel-approval" role="tabpanel" aria-labelledby="wb-tab-approval" hidden>
+            <div class="wb-chat">
+              <div class="wb-user-msg">@diff と @src/App.tsx を確認してから、検索のテストを実行して。</div>
+              <p>新しい検索コードは入力のたびに索引を再構築せず、保存済みのルート索引を再利用します。プロジェクトフォルダでテストを実行する前に承認が必要です。</p>
+
+              <div class="wb-approval-box" data-approval-card>
+                <div class="wb-approval-head">
+                  <span>Hermes がターミナル実行の承認を求めています</span>
+                  <span>作業フォルダ：/Projects/trailhead</span>
+                </div>
+                <pre><code>npm run test:search -- --run</code></pre>
+                <div class="wb-approval-actions">
+                  <button type="button" class="wb-choice is-primary" data-approve-choice="once">今回のみ許可 (Y)</button>
+                  <button type="button" class="wb-choice" data-approve-choice="session">このセッションで許可 (S)</button>
+                  <button type="button" class="wb-choice is-deny" data-approve-choice="deny">拒否 (N)</button>
+                </div>
+              </div>
+
+              <div class="wb-result-note" data-approval-result hidden
+                data-msg-once="今回のみ許可しました。npm run test:search を実行し、全 30 件のテストが通過、オフライン経路の退行はありません。"
+                data-msg-session="このセッションで許可しました。この会話が続く間、同じテスト実行は確認なしで進行します。"
+                data-msg-deny="実行を拒否しました。Developer はコマンドを実行せず、src/search.ts の差分のみから静的レビューをまとめました。">
+                <span data-approval-result-text></span>
+                <button type="button" class="wb-link-action" data-approval-reset>別の選択を試す</button>
+              </div>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/routines.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：定期作業を計画する"><img src="../assets/img/routines.jpg" width="1600" height="1132" alt="定期ジョブの管理台。毎朝のビルドレポート、一時停止中で前回タイムアウトしたページ速度チェック、週次のリリースノート作成" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>定期作業を計画する</h3>
-              <p>cron 式でエージェントに定期ジョブを設定し、配信先も選べます。サイドバーは未読の結果と失敗した実行を示し、管理台には次回実行、前回の結果、失敗の理由が並びます。</p>
+          </div>
+
+          <div class="wb-panel" id="wb-panel-review" role="tabpanel" aria-labelledby="wb-tab-review" hidden>
+            <div class="wb-split">
+              <div>
+                <h3>ラウンドテーブル · <code>/group</code></h3>
+                <p class="hero-meta" style="margin-bottom:0.85rem">2 ～ 4 体のエージェントを招き、同じ課題に順番で回答させます（最大 2 周・計 6 回、<kbd>Esc</kbd> で終了）。</p>
+                <div class="wb-turn-list">
+                  <div class="wb-turn">
+                    <strong>Developer</strong><span class="wb-turn-handle">@coder</span>
+                    <p>1.8 での公開を提案します。キャッシュのフォールバックはテスト済みで、残りは期限表示だけです。</p>
+                  </div>
+                  <div class="wb-turn">
+                    <strong>Editor</strong><span class="wb-turn-handle">@writer</span>
+                    <p>事前にオンラインで地域を開く必要がある点をリリースノートに明記する条件で賛成します。</p>
+                  </div>
+                  <div class="wb-turn">
+                    <strong>Designer</strong><span class="wb-turn-handle">@design</span>
+                    <p>初回オフライン起動時に白紙の地図が出ないよう、空状態の案内シートを入れてから公開しましょう。</p>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <h3>ファイルのチェックポイント · <code>/rollback</code></h3>
+                <p class="hero-meta" style="margin-bottom:0.85rem">Gateway はフォルダ単位で変更履歴を記録します。復元は誤操作を防ぐため常に 2 段階の確認を経ます。</p>
+                <pre><code>チェックポイント ab258ffd · src/search.ts (+4 -2)
+ export function search(query: string) {
+<span class="diff-del">-  const index = buildIndex(routes);</span>
+<span class="diff-del">-  return index.find(query);</span>
+<span class="diff-add">+  const term = query.trim();</span>
+<span class="diff-add">+  return term ? index.find(term) : [];</span>
+ }</code></pre>
+                <div style="margin-top:0.85rem" class="js-only">
+                  <button type="button" class="wb-steer-trigger" data-restore-start>このチェックポイントに戻す…</button>
+                  <div class="wb-confirm-bar" data-restore-confirm hidden>
+                    <span>確認（2 / 2）：復元するとディスク上のファイルが上書きされ、直近の履歴が戻る場合があります。</span>
+                    <span>
+                      <button type="button" class="wb-choice is-primary" data-restore-apply>復元を実行</button>
+                      <button type="button" class="wb-choice" data-restore-cancel>キャンセル</button>
+                    </span>
+                  </div>
+                  <div class="wb-result-note" data-restore-done hidden>
+                    <span>チェックポイント ab258ffd（src/search.ts、tests/search.test.ts）を復元しました。</span>
+                    <button type="button" class="wb-link-action" data-restore-reset>リセット</button>
+                  </div>
+                </div>
+              </div>
             </div>
-          </li>
-          <li class="card">
-            <a class="shot" href="../assets/img/settings.jpg" target="_blank" rel="noopener" aria-label="拡大表示（新しいタブで開く）：設定は一度で"><img src="../assets/img/settings.jpg" width="1600" height="1147" alt="「一般」の設定。カラーテーマ、キャンバス、回答の書体、文字サイズ、表示言語" loading="lazy" decoding="async"></a>
-            <div class="card-body">
-              <h3>設定は一度で</h3>
-              <p>外観と言語、送信キーと通知、ノード、プロバイダとモデルを 1 つの設定ウィンドウで管理します。ライト、ダーク、暖色の紙から選べ、表示言語は 3 種類、文字サイズは 3 段階です。</p>
+          </div>
+
+          <div class="wb-panel" id="wb-panel-routines" role="tabpanel" aria-labelledby="wb-tab-routines" hidden>
+            <div class="wb-routines-grid">
+              <div>
+                <h3>定期ジョブ · <code>⌘I</code></h3>
+                <ul class="wb-job-list">
+                  <li>
+                    <div class="wb-job-head"><span>毎朝のビルドレポート</span><code>0 9 * * 1-5</code></div>
+                    <div class="hero-meta">有効 · 前回成功 · 受信トレイに配信</div>
+                  </li>
+                  <li>
+                    <div class="wb-job-head"><span>ページ表示速度の確認</span><code>0 8 * * 1</code></div>
+                    <div class="wb-job-fail">一時停止中 · 前回失敗の理由：Request timed out</div>
+                  </li>
+                  <li>
+                    <div class="wb-job-head"><span>週次リリースノートの下書き</span><code>30 17 * * 5</code></div>
+                    <div class="hero-meta">有効 · 次回 金曜 17:30 UTC · ローカル会話</div>
+                  </li>
+                </ul>
+              </div>
+
+              <div class="wb-diag-pane">
+                <h3>読み取り専用の 4 段階診断</h3>
+                <p class="hero-meta">リモートのデーモンを再起動することなく、接続とルーティングを順番に確認します。</p>
+                <ul class="wb-diag-list">
+                  <li><span>1. ネットワークと SSH トンネル</span><span data-diag-step data-pass-label="正常 · 4ms">待機中</span></li>
+                  <li><span>2. 接続トランスポート</span><span data-diag-step data-pass-label="正常 · Gateway WS">待機中</span></li>
+                  <li><span>3. 認証とキーチェーン</span><span data-diag-step data-pass-label="正常 · チケット有効">待機中</span></li>
+                  <li><span>4. モデルとエージェント経路</span><span data-diag-step data-pass-label="正常 · 7 モデル">待機中</span></li>
+                </ul>
+                <button type="button" class="wb-steer-trigger js-only" data-run-diag data-done-label="4 段階すべての診断を通過しました">4 段階の接続診断を実行</button>
+              </div>
             </div>
-          </li>
-        </ul>
+          </div>
+        </div>
+
+        <div class="gallery-lead editorial-rows">
+          <div class="ed-feature">
+            <div class="ed-copy">
+              <h3>並列サブエージェントとラウンドテーブル</h3>
+              <p>調査を複数のサブエージェントに分割して直近 30 行のログを追跡できます。複数の視点が欲しいときは、2 ～ 4 体のエージェントを 1 つのテーブルに招いて順番に意見を聞けます。</p>
+            </div>
+            <div class="ed-shots-pair">
+              <a class="shot-frame" href="../assets/img/agents.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="並列で作業するサブエージェントと展開されたテストログ"
+                aria-label="拡大表示：並列サブエージェントを追う">
+                <img src="../assets/img/agents.jpg" width="1652" height="1184" alt="3 つのサブエージェントが並列実行中。2 体目はテストログと追加指示の入力欄を展開している" loading="lazy" decoding="async">
+              </a>
+              <a class="shot-frame" href="../assets/img/roundtable.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="Developer、Editor、Designer の 3 体によるラウンドテーブル"
+                aria-label="拡大表示：ラウンドテーブルでの討議">
+                <img src="../assets/img/roundtable.jpg" width="1800" height="1275" alt="Developer、Editor、Designer が同じ質問に順番で回答しているラウンドテーブル画面" loading="lazy" decoding="async">
+              </a>
+            </div>
+          </div>
+
+          <div class="ed-feature is-reversed">
+            <div class="ed-copy">
+              <h3>生成中の追加指示と、復元前の差分確認</h3>
+              <p>回答の途中で送った指示は、その時点の段落の横に残ります。<code>@</code> でファイルや <code>@diff</code> を参照し、<code>/rollback</code> で行ごとの変更差分を見てから復元を判断できます。</p>
+            </div>
+            <div class="ed-shots-pair">
+              <a class="shot-frame" href="../assets/img/steering.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="回答途中に追加した初回オフラインテストの指示と更新後の結果表"
+                aria-label="拡大表示：実行中の追加指示">
+                <img src="../assets/img/steering.jpg" width="1652" height="1220" alt="生成途中に送信した初回オフライン起動テストの指示と、その下に続く結果表" loading="lazy" decoding="async">
+              </a>
+              <a class="shot-frame" href="../assets/img/rollback.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="チェックポイント管理画面での src/search.ts の差分比較"
+                aria-label="拡大表示：チェックポイントと差分">
+                <img src="../assets/img/rollback.jpg" width="970" height="720" alt="src/search.ts の追加行と削除行を比較するチェックポイント復元ダイアログ" loading="lazy" decoding="async">
+              </a>
+            </div>
+          </div>
+
+          <div class="ed-strip">
+            <div class="ed-strip-item">
+              <a class="shot-frame" href="../assets/img/lens.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="モデルと推論（⌘M）：プロバイダで絞り込み、推論レベルを選択"
+                aria-label="拡大表示：モデルと推論レベルの選択">
+                <img src="../assets/img/lens.jpg" width="780" height="612" alt="プロバイダ別の絞り込みと推論レベル High が選ばれたモデル選択画面" loading="lazy" decoding="async">
+              </a>
+              <h3><code>⌘M</code> でモデルと推論レベルを選択</h3>
+              <p>プロバイダで素早く絞り込み、よく使うモデルを上部に固定して、会話ごとに推論の深さを切り替えられます。</p>
+            </div>
+
+            <div class="ed-strip-item">
+              <a class="shot-frame" href="../assets/img/routines.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="定期ジョブの管理画面：cron スケジュール、配信先、失敗の理由"
+                aria-label="拡大表示：定期ジョブの管理台">
+                <img src="../assets/img/routines.jpg" width="1800" height="1242" alt="毎朝のビルドレポート、タイムアウトで一時停止中の速度確認、週次のリリースノート作成が並ぶ管理画面" loading="lazy" decoding="async">
+              </a>
+              <h3>定期作業をスケジュール</h3>
+              <p>cron 式と配信先を指定して定期実行。未読の結果や失敗した理由がサイドバーと管理台に明示されます。</p>
+            </div>
+
+            <div class="ed-strip-item">
+              <a class="shot-frame" href="../assets/img/settings.jpg" target="_blank" rel="noopener"
+                data-lightbox-shot data-caption="環境設定（⌘,）：ライト、ダーク、暖色の紙、明朝体回答、3 言語表示"
+                aria-label="拡大表示：一般設定ウィンドウ">
+                <img src="../assets/img/settings.jpg" width="1800" height="1260" alt="カラーテーマ、暖色の紙キャンバス、回答の書体、3 段階の文字サイズ、表示言語が並ぶ設定画面" loading="lazy" decoding="async">
+              </a>
+              <h3>読みやすさと外観をひとつの設定画面で</h3>
+              <p>ライト、ダーク、暖色の紙キャンバス、回答の書体、3 段階の文字サイズ、日英中 3 言語の切り替えに対応しています。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="video-band" id="walkthrough-video">
+          <div>
+            <h3>30 秒の操作ウォークスルー動画を見る</h3>
+            <p>架空アプリ Trailhead のサンプルデータで録画した画面映像です。再生ボタンを押したときにだけ読み込まれます（1.3 MB MP4、音声なし・英語字幕）。</p>
+          </div>
+          <a class="video-trigger" href="../assets/media/dermes-30s.mp4" data-video-trigger aria-expanded="false" aria-controls="walkthrough-stage">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z"/></svg>
+            30 秒の動画を読み込んで再生
+          </a>
+          <div class="video-stage" id="walkthrough-stage" data-video-stage hidden>
+            <video controls playsinline preload="none" data-video-player data-src="../assets/media/dermes-30s.mp4"
+              aria-label="Dermes の 30 秒ウォークスルー：複数エージェント、並列サブエージェント、コマンド承認、ノード切り替え、定期ジョブ"></video>
+          </div>
+        </div>
       </div>
     </section>
 
     <section class="section" id="how-it-works">
       <div class="container">
-        <h2>仕組み</h2>
-        <p class="section-intro">Dermes は会話の窓口です。エージェントはこの Mac かサーバー、好きな場所で動かせます。</p>
-        <ol class="flow">
-          <li>
-            <h3>インターフェース</h3>
-            <p>システムの WebKit で表示する React の画面です。画面から Hermes を直接呼ぶことはありません。</p>
+        <div class="section-head">
+          <h2>画面、認証キー、実行エンジンを分離する設計</h2>
+          <p>Dermes は会話のためのネイティブウィンドウです。エージェントはこの Mac でもリモートサーバーでも動かせます。</p>
+        </div>
+
+        <ol class="arch-pipeline">
+          <li class="arch-node">
+            <h3>WebKit 上の React 画面</h3>
+            <p>macOS 標準の WebKit で会話、差分、コマンドパレットを描画します。画面から Hermes を直接呼ぶことはなく、保存済みの API キーも渡りません。</p>
+            <span class="arch-meta">System WebKit · 厳格な CSP</span>
           </li>
-          <li>
-            <h3>Rust バックエンド</h3>
-            <p>すべてのリクエストとイベントは Rust のコマンドを経由します。API キーは Web ビューに渡らず、CORS の設定も不要です。</p>
+          <li class="arch-conn" aria-hidden="true">
+            <svg viewBox="0 0 40 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h34M30 3l6 6-6 6"/></svg>
           </li>
-          <li>
+          <li class="arch-node">
+            <h3>Tauri 2 の Rust バックエンド</h3>
+            <p>すべてのリクエスト、イベントストリーム、SSH 転送を Rust コマンドが仲介します。キーは権限 <code>0600</code> のファイルまたは macOS キーチェーンに置かれ、CORS 設定も不要です。</p>
+            <span class="arch-meta">Rust IPC · キーチェーンと SSH</span>
+          </li>
+          <li class="arch-conn" aria-hidden="true">
+            <svg viewBox="0 0 40 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9h34M30 3l6 6-6 6"/></svg>
+          </li>
+          <li class="arch-node">
             <h3>Hermes Agent</h3>
-            <p>モデルとツールを実行します。会話の正本はサーバー側にあり、Dermes は会話の控えをローカルに保存するだけです。</p>
+            <p>モデル、スキル、ツールを実行します。会話の正本はサーバー側に保たれ、Dermes は手元に会話の控えを保存します。</p>
+            <span class="arch-meta">Hermes v1.1.1 で動作確認</span>
           </li>
         </ol>
-        <p class="fine"><a href="https://v2.tauri.app/">Tauri 2</a>、React、Rust で構築し、Hermes Agent v1.1.1 で動作を確認しています。</p>
+
+        <p class="section-foot"><a href="https://v2.tauri.app/">Tauri 2</a>、React、Rust で構築。通常の接続確認は読み取り専用で、勝手にデーモンを起動・再起動することはありません。</p>
       </div>
     </section>
 
-    <section class="section" id="install">
+    <section class="section section-alt" id="install">
       <div class="container">
-        <h2>インストール前に</h2>
-        <p class="section-intro">Dermes は小さな独立プロジェクトです。ダウンロードの前に、次の点を知っておいてください。</p>
-        <ul class="facts">
+        <div class="section-head">
+          <h2>インストール前に知っておくこと</h2>
+          <p>Dermes は小さな独立系オープンソースプロジェクトです。ダウンロードの前に以下の制限をご確認ください。</p>
+        </div>
+
+        <ul class="ledger">
           <li>
-            <strong>Nous Research とは提携していません</strong>
-            <p>Dermes は独立した非公式のクライアントです。Hermes Agent を作った Nous Research とは提携しておらず、同社による承認もありません。</p>
+            <h3>独立したオープンソース開発</h3>
+            <p>Dermes は <a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a>（Nous Research 製）の非公式クライアントであり、同社との提携や承認はありません。</p>
           </li>
           <li>
-            <strong>macOS 11 以降が必要</strong>
-            <p>Apple Silicon と Intel のビルドがあります。Apple Silicon 版は実機で確認しています。Intel 版はクロスコンパイルで、Intel の実機では確認していません。</p>
+            <h3>macOS 11 以降が必要</h3>
+            <p>Apple Silicon 用と Intel 用のビルドを提供しています。Apple Silicon 版は実機で検証済みです。Intel 版はクロスコンパイルであり、Intel 実機での検証は行っていません。</p>
           </li>
           <li>
-            <strong>アドホック署名で、公証はありません</strong>
-            <p>リリースページの <code>SHA256SUMS.txt</code> でダウンロードを検証してください。初回起動がブロックされたら、「システム設定 → プライバシーとセキュリティ」で Dermes の「このまま開く」を選びます。</p>
+            <h3>アドホック署名であり、Apple の公証はありません</h3>
+            <p>リリースページの <code>SHA256SUMS.txt</code> でファイルを検証してください。初回起動がブロックされた場合は「システム設定 → プライバシーとセキュリティ」で Dermes の「このまま開く」を選びます。</p>
           </li>
           <li>
-            <strong>モデルは同梱していません</strong>
-            <p>この Mac かサーバーで動く Hermes Agent が必要です。モデルとキーはそちらで設定します。Dermes は Hermes Agent v1.1.1 で動作を確認しています。</p>
+            <h3>モデルは同梱していません</h3>
+            <p>この Mac またはサーバー上で動作する Hermes Agent と、そちらに設定されたモデル・キーが必要です。Hermes Agent v1.1.1 で動作を確認しています。</p>
           </li>
           <li>
-            <strong>Homebrew の tap はまだありません</strong>
-            <p>今のところ GitHub Releases からディスクイメージをダウンロードしてください。各リリースには Cask ファイルが含まれますが、tap はまだ公開されていません。</p>
+            <h3>Homebrew の tap はまだ公開されていません</h3>
+            <p>現在は GitHub Releases からディスクイメージをダウンロードしてください。各リリースに Cask ファイルは含まれますが、tap 自体は未公開です。</p>
           </li>
           <li>
-            <strong>キーは手元に残ります</strong>
-            <p>画面は Hermes に直接接続せず、Rust バックエンドが代わりに接続します。キーは権限 <code>0600</code> のファイルか macOS キーチェーンに保存されます。GitHub に接続するのは、更新の確認を求めたときか、7 日に 1 度までの確認をオンにした場合だけです。</p>
+            <h3>キーは手元の Mac に残ります</h3>
+            <p>キーは権限 <code>0600</code> のファイルか macOS キーチェーンに保存されます。GitHub に接続するのは、手動で更新を確認したときか、最大 7 日に 1 度の確認を有効にした場合のみです。</p>
           </li>
         </ul>
-        <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">最新リリースを入手</a>
-          <a class="btn btn-secondary" href="https://github.com/Arismemo/Dermes/blob/main/README.ja.md#インストール">インストールの詳細</a>
+
+        <div class="section-actions">
+          <a class="btn-primary" href="https://github.com/Arismemo/Dermes/releases/latest">最新リリースを入手</a>
+          <a class="text-cta" href="#install-details">インストールと検証の手順を見る</a>
         </div>
+
+        <details class="install-guide" id="install-details" open>
+          <summary>macOS パッケージの選び方、SHA-256 検証、初回起動の手順</summary>
+          <div class="install-guide-body">
+            <div class="install-block">
+              <h3>Mac のチップに合わせて GitHub Releases から入手</h3>
+              <p><a href="https://github.com/Arismemo/Dermes/releases/latest">最新リリースページ</a>（または<a href="https://github.com/Arismemo/Dermes/releases">すべてのリリース一覧</a>）を開き、Apple メニュー「この Mac について」に合わせて選択します：</p>
+              <table class="pkg-table">
+                <thead>
+                  <tr><th>Mac プロセッサ</th><th>ディスクイメージ（DMG）</th><th>アプリ書庫</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>Apple Silicon（M1 ～ M4）</td><td><code>Dermes_&lt;version&gt;_aarch64.dmg</code></td><td><code>..._aarch64.app.tar.gz</code></td></tr>
+                  <tr><td>Intel（クロスコンパイル）</td><td><code>Dermes_&lt;version&gt;_x86_64.dmg</code></td><td><code>..._x86_64.app.tar.gz</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="install-block">
+              <h3>チェックサムの検証と初回起動の許可</h3>
+              <p>同じフォルダに <code>SHA256SUMS.txt</code> をダウンロードし、ターミナルで検証してから Dermes を「アプリケーション」へドラッグします：</p>
+              <pre><code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing</code></pre>
+              <p>アドホック署名で Apple の公証がないため、初回起動時に macOS の保護機能で止められます。チェックサムの一致を確認したうえで、<strong>「システム設定 → プライバシーとセキュリティ」</strong>を開き、Dermes の横にある<strong>「このまま開く」</strong>を選択してください。</p>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
 
     <section class="section" id="get-started">
       <div class="container">
-        <h2>3 ステップで使い始める</h2>
-        <p class="section-intro">設定、ショートカット、コマンドの一覧は <a href="https://github.com/Arismemo/Dermes/blob/main/README.ja.md">README</a> にまとめています。</p>
-        <ol class="steps">
+        <div class="section-head">
+          <h2>3 ステップで使い始める</h2>
+          <p>「アプリケーション」に配置したら、ローカルまたはリモートの Hermes Agent へすぐに接続できます。</p>
+        </div>
+
+        <ol class="steps-grid">
           <li>
             <h3>ダウンロードして検証</h3>
-            <p>Apple Silicon は <code>aarch64.dmg</code>、Intel は <code>x86_64.dmg</code> を選び、チェックサムを確認して Dermes を「アプリケーション」に入れます。</p>
+            <p><a href="https://github.com/Arismemo/Dermes/releases/latest">GitHub Releases</a> から Apple Silicon は <code>aarch64.dmg</code>、Intel は <code>x86_64.dmg</code> を入手し、チェックサムを確認して「アプリケーション」に入れます。</p>
           </li>
           <li>
-            <h3>接続する</h3>
-            <p>この Mac では <code>hermes gateway</code> でゲートウェイを起動します。リモートなら <code>⌘,</code> の「接続ノード」で、SSH 経由のワークステーションや HTTP API を追加します。</p>
+            <h3>ノードに接続</h3>
+            <p>この Mac で使う場合はターミナルでゲートウェイを起動します。リモートなら <kbd>⌘,</kbd> の「接続ノード」から SSH 接続先や HTTP API を登録します。</p>
+            <pre><code>hermes gateway</code></pre>
           </li>
           <li>
-            <h3>タスクを送る</h3>
-            <p><code>/</code> でコマンド一覧を開き、<code>@</code> でファイルを参照し、<code>⌘M</code> で会話に使うモデルを選びます。</p>
+            <h3>最初のタスクを送る</h3>
+            <p><code>/</code> でコマンド一覧、<code>@</code> でファイルや <code>@diff</code> の参照、<kbd>⌘M</kbd> でモデル選択、<kbd>⌘K</kbd> でコマンドパレットを呼び出せます。</p>
           </li>
         </ol>
-        <div class="cta-row">
-          <a class="btn btn-secondary" href="https://github.com/Arismemo/Dermes/blob/main/README.ja.md#60-秒で接続する">クイックスタートを読む</a>
+
+        <div class="section-actions">
+          <a class="text-cta" href="https://github.com/Arismemo/Dermes/blob/main/README.ja.md#60-秒で接続する">日本語 README でクイックスタートとショートカット一覧を読む</a>
         </div>
       </div>
     </section>
 
-    <section class="section" id="contribute">
+    <section class="section section-alt" id="contribute">
       <div class="container">
-        <h2>貢献する</h2>
-        <p class="section-intro">Dermes は MIT ライセンスの、コミュニティで維持される独立プロジェクトです。不具合の報告、機能の提案、ドキュメントやコードの改善を歓迎します。</p>
-        <ul class="links">
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">コントリビュートガイド</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/issues">Issue を報告</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/SECURITY.md">セキュリティの報告</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/ROADMAP.md">ロードマップ</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/CODE_OF_CONDUCT.md">行動規範</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/CHANGELOG.md">変更履歴</a></li>
-          <li><a href="https://github.com/Arismemo/Dermes/blob/main/LICENSE">MIT ライセンス</a></li>
-        </ul>
-        <p class="fine">このサイトはリポジトリの <code>site/</code> フォルダにあり、ビルドは不要です。リポジトリのルートで <code>python3 -m http.server 8000 --directory site</code> を実行し、<code>http://localhost:8000/</code> を開くとプレビューできます。</p>
+        <div class="section-head">
+          <h2>プロジェクトに貢献する</h2>
+          <p>Dermes は MIT ライセンスのもと、コミュニティで維持されています。不具合の報告、動作環境の共有、ドキュメントやコードの改善を歓迎します。</p>
+        </div>
+
+        <div class="contrib-layout">
+          <div class="contrib-start">
+            <h3>初心者向けタスクから始める・ブラウザで画面を試す</h3>
+            <p>Rust や Hermes Agent を入れなくても、リポジトリを取得してブラウザ上で模擬バックエンド付きの画面をそのまま試せます：</p>
+            <pre><code>git clone https://github.com/Arismemo/Dermes.git
+cd Dermes &amp;&amp; npm ci &amp;&amp; npm run demo</code></pre>
+            <div class="contrib-entry-links">
+              <a href="https://github.com/Arismemo/Dermes/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22">初心者向けタスク（Good first issues）</a>
+              <a href="https://github.com/Arismemo/Dermes/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22">協力募集（Help wanted）</a>
+              <a href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">コントリビュートガイド</a>
+            </div>
+          </div>
+
+          <ul class="doc-directory">
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/CONTRIBUTING.md">コントリビュートガイド</a><span>開発環境の準備、ブラウザデモ、テスト手順</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/issues">Issue トラッカー</a><span>不具合報告、互換性レポート、機能の相談</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/ROADMAP.md">ロードマップ</a><span>今後の予定と、あえて作らない範囲</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/ARCHITECTURE.md">アーキテクチャ</a><span>React 画面、Rust コマンド、通信層の構成</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/DESIGN.md">デザインガイドライン</a><span>操作原則、テーマ設計、キーボード操作</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/SECURITY.md">セキュリティポリシー</a><span>脆弱性の非公開報告手順</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/CODE_OF_CONDUCT.md">行動規範</a><span>コミュニティでの振る舞い</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/CHANGELOG.md">変更履歴</a><span>v1.3.2 までのリリース記録</span></li>
+            <li><a href="https://github.com/Arismemo/Dermes/blob/main/LICENSE">MIT ライセンス</a><span>オープンソース利用条件</span></li>
+          </ul>
+        </div>
       </div>
     </section>
 
     <section class="section" id="faq">
-      <div class="container">
-        <h2>よくある質問</h2>
-        <div class="faq">
+      <div class="container faq-layout">
+        <div>
+          <h2>よくある質問</h2>
+        </div>
+        <div class="faq-list">
           <details>
-            <summary>Dermes は Nous Research 製ですか？</summary>
-            <p>ちがいます。Dermes は独立した非公式の Hermes Agent クライアントです。Hermes Agent は Nous Research のプロジェクトで、Dermes は同社と提携しておらず、承認も受けていません。</p>
+            <summary>AI モデルは同梱されていますか？</summary>
+            <p>同梱されていません。Dermes は会話のためのウィンドウです。この Mac またはサーバーで動く Hermes Agent を用意し、そちらでモデルを設定してください。</p>
           </details>
           <details>
-            <summary>モデルは含まれていますか？</summary>
-            <p>含まれていません。Dermes は会話の窓口です。この Mac かサーバーで動く Hermes Agent を用意し、モデルを設定してください。</p>
+            <summary>どの接続方式に対応していますか？</summary>
+            <p>ローカルの Hermes ゲートウェイ、SSH トンネル経由のリモートゲートウェイ、Runs または Responses エンドポイントを使う HTTP API に対応しています。保存したノードはタイトルバーから切り替えられます。</p>
           </details>
           <details>
-            <summary>どの接続に対応していますか？</summary>
-            <p>ローカルの Hermes ゲートウェイ、SSH トンネル経由のリモートゲートウェイ、Runs か Responses のエンドポイントを使う HTTP API です。ノードごとに選び、保存後に切り替えられます。</p>
+            <summary>初回起動が macOS にブロックされるのはなぜですか？</summary>
+            <p>リリースビルドはアドホック署名で、Apple の公証を受けていないためです。<code>SHA256SUMS.txt</code> でファイルを検証したあと、「システム設定 → プライバシーとセキュリティ」で「このまま開く」を選んでください。</p>
           </details>
           <details>
-            <summary>初回起動がブロックされるのはなぜですか？</summary>
-            <p>リリース版はアドホック署名で、Apple の公証を受けていません。<code>SHA256SUMS.txt</code> でファイルを検証し、「システム設定 → プライバシーとセキュリティ」で「このまま開く」を選んでください。</p>
+            <summary>Homebrew の Cask は使えますか？</summary>
+            <p>まだ公開されていません。各リリースに Cask ファイルは含まれていますが、公開 tap がないため GitHub Releases から DMG をダウンロードしてください。</p>
           </details>
           <details>
-            <summary>Homebrew の Cask はありますか？</summary>
-            <p>まだありません。各リリースに Cask ファイルは含まれますが、tap は未公開です。今は GitHub Releases からディスクイメージをダウンロードしてください。</p>
-          </details>
-          <details>
-            <summary>表示言語は何がありますか？</summary>
-            <p>英語、簡体字中国語、日本語です。初期設定ではシステムの言語に従い、設定で選ぶこともできます。</p>
+            <summary>どの表示言語に対応していますか？</summary>
+            <p>日本語、英語、簡体字中国語に対応しています。初期状態では macOS の言語設定に従い、環境設定からいつでも変更できます。</p>
           </details>
         </div>
       </div>
@@ -266,14 +677,26 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p>Dermes は独立した非公式の Hermes Agent クライアントで、Nous Research との提携や同社による承認はありません。MIT ライセンスで公開しています。スクリーンショットは英語の画面で、架空のアプリのサンプルデータをシミュレートした環境で描画したものです。</p>
+      <p><a href="https://github.com/NousResearch/hermes-agent">Hermes Agent</a> 向けの独立した非公式クライアント（Nous Research とは無関係）で、MIT ライセンスのもと公開しています。画面写真は模擬データによる表示例です。</p>
       <ul class="footer-links">
         <li><a href="https://github.com/Arismemo/Dermes">リポジトリ</a></li>
         <li><a href="https://github.com/Arismemo/Dermes/releases">リリース</a></li>
         <li><a href="https://github.com/Arismemo/Dermes/issues">Issues</a></li>
-        <li><a href="https://github.com/Arismemo/Dermes/blob/main/README.ja.md">README</a></li>
+        <li><a href="https://github.com/Arismemo/Dermes/blob/main/README.ja.md">日本語 README</a></li>
+        <li><a href="../" hreflang="en" lang="en">English</a></li>
+        <li><a href="../zh-CN/" hreflang="zh-CN" lang="zh-CN">简体中文</a></li>
       </ul>
     </div>
   </footer>
+
+  <dialog class="lightbox" data-lightbox aria-label="スクリーンショット拡大表示">
+    <div class="lightbox-bar">
+      <span data-lightbox-caption></span>
+      <button type="button" class="lightbox-close" data-lightbox-close>閉じる</button>
+    </div>
+    <div class="lightbox-body">
+      <img src="../assets/img/workspace-light.jpg" alt="">
+    </div>
+  </dialog>
 </body>
 </html>
