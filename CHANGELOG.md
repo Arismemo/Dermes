@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Show checkpoint-list and Reveal ~/.hermes failures in the interface language. Both error paths displayed the raw backend message instead of going through the translation table like the other error paths.
+- Give the roundtable dialog's icon-only close button an accessible name (`aria-label`), so assistive technology announces it instead of an unlabelled button.
 
 ## 1.3.2 - 2026-12-31
 

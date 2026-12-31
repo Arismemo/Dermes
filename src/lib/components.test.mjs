@@ -484,6 +484,17 @@ test("圆桌发起器没打开时什么都不渲染，打开时列出全部分�
   ]);
   // 一位都没勾时不给进入
   assert.ok(/<button type="submit" disabled="" class="[^"]*">进入圆桌<\/button>/.test(html), html.slice(-400));
+  // 关闭按钮只有图标，名字只在 aria-label 里，三种语言都要对
+  const { I18nContext, translate } = require("./i18n.ts");
+  for (const [locale, name] of [["zh-CN", "关闭"], ["en", "Close"], ["ja", "閉じる"]]) {
+    const opened = render(React.createElement(I18nContext.Provider, {
+      value: { locale, t: (key, vars) => translate(locale, key, vars) },
+    }, React.createElement(RoundtableModal, { ...props, open: true, onClose() {} })));
+    const named = [...opened.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+      .filter(([, attrs, inner]) => attrs.includes('type="button"') && attrs.includes(`aria-label="${name}"`) &&
+        !textsOf(inner).length);
+    assert.equal(named.length, 1, `${locale}: ${opened.match(/<button[^>]*>/g)?.join(" ")}`);
+  }
 });
 
 
