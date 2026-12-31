@@ -207,7 +207,7 @@ export function RollbackSheet({ target, initialFilePath, streaming, workingDir, 
       setList(result);
       if (result.checkpoints.length) load(current, result.checkpoints[0].hash);
       else setError(t("rollback.empty"));
-    }).catch(err => { if (request.current === seq) setError(String(err)); });
+    }).catch(err => { if (request.current === seq) setError(errorText(err, locale)); });
     return () => { live = false; ++request.current; release(); };
   }, [target]);
 
