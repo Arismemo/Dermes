@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Show checkpoint-list and Reveal ~/.hermes failures in the interface language. Both error paths displayed the raw backend message instead of going through the translation table like the other error paths.
+
 ## 1.3.2 - 2026-12-31
 
 ### Added

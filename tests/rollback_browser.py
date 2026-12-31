@@ -41,7 +41,7 @@ window.__TAURI_INTERNALS__.invoke = async(cmd,args={})=>{
     reviews.push({sessionId,profileId,botId});
     if (window.rejected) throw "没有权限执行此操作";
     if (onDisconnect) window.disconnectReview=()=>onDisconnect.onmessage(null);
-    return {enabled:!window.disabled,scope:{sessionId,reviewId:reviews.length,revision:1,generation:3,cwd:"/tmp/mock-project"},
+    return {enabled:!window.disabled,scope:{sessionId,reviewId:reviews.length,revision:1,generation:3,cwd:window.unverified?null:"/tmp/mock-project"},
       checkpoints: window.empty ? [] : [
         {hash:hash1,message:"调整配置读取逻辑",timestamp:"2026-12-20T14:35:00+08:00"},
         {hash:hash2,message:"整理工具方法",timestamp:"2026-12-20T14:20:00+08:00"}]};
@@ -72,6 +72,8 @@ def send(page, text):
 
 def check(page, url, mode):
     page.add_init_script(MOCK)
+    if mode == "errors-en":
+        page.add_init_script("localStorage.dermes_ui_prefs_v1 = JSON.stringify({language:'en'})")
     if mode in ("api", "remote"):
         page.add_init_script("window.addEventListener('DOMContentLoaded',()=>{window.gateway=false;window.remote=" +
                              str(mode=="remote").lower() + "})")
@@ -100,6 +102,29 @@ def check(page, url, mode):
         send(page,"/rollback")
         expect(page.locator("body")).to_contain_text("远端 API 通道" if mode=="remote" else "本机 Native Gateway")
         assert page.evaluate("reviews.length===0 && calls.filter(c=>c.cmd==='send_message').length===1")
+        return
+
+    if mode == "errors-en":
+        # A backend rejection goes through the translation table, so the English
+        # interface shows the English sentence, not the raw Chinese message.
+        sheet_en = page.get_by_role("dialog", name="File Checkpoints & Restore")
+        page.evaluate("window.rejected=true")
+        send(page, "/rollback")
+        expect(sheet_en).to_contain_text("Permission denied for this operation")
+        expect(sheet_en).not_to_contain_text("没有权限")
+        page.keyboard.press("Escape")
+        expect(sheet_en).to_have_count(0)
+        # The messages the sheet throws on purpose are already translated and
+        # must render exactly as before.
+        page.evaluate("window.rejected=false;window.disabled=true")
+        send(page, "/rollback")
+        expect(sheet_en).to_contain_text("Checkpoints are disabled on this gateway")
+        page.keyboard.press("Escape")
+        page.evaluate("window.disabled=false;window.unverified=true")
+        send(page, "/rollback")
+        expect(sheet_en).to_contain_text("Couldn’t verify the chat workspace")
+        page.keyboard.press("Escape")
+        assert not page.evaluate("writes.length")
         return
 
     expect(hover).to_have_count(1)
@@ -248,7 +273,7 @@ if __name__=="__main__":
     handler=partial(Quiet,directory=str(Path(__file__).resolve().parents[1]/"dist"))
     with Server(("127.0.0.1",0),handler) as server,sync_playwright() as pw, open_browser(pw) as browser:
         Thread(target=server.serve_forever,daemon=True).start()
-        for mode in ("light","dark","running","errors","unknown","navigation","api","remote"):
+        for mode in ("light","dark","running","errors","errors-en","unknown","navigation","api","remote"):
             page=browser.new_page(color_scheme="dark" if mode=="dark" else "light",viewport={"width":900 if mode=="dark" else 1220,"height":780})
             errors=[]
             page.on("pageerror",lambda e:errors.append(str(e)))
