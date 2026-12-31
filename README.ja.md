@@ -27,7 +27,7 @@
 
 ## 15 秒でわかる Dermes
 
-Dermes で会話し、進捗や変更点を確認します。モデルとツールは Mac またはサーバー上の [Hermes Agent](https://hermes-agent.nousresearch.com/) が動かします。このガイドは **1.3.2** 向けです。機能の有無はリリースページでバージョンを確認してください。
+Dermes で会話し、進捗や変更点を確認します。モデルとツールは Mac またはサーバー上の [Hermes Agent](https://hermes-agent.nousresearch.com/) が動かします。このガイドは **1.3.3** 向けです。機能の有無はリリースページでバージョンを確認してください。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">

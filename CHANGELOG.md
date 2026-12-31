@@ -6,10 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.3.3 - 2026-12-31
+
 ### Fixed
 
-- Show checkpoint-list and Reveal ~/.hermes failures in the interface language. Both error paths displayed the raw backend message instead of going through the translation table like the other error paths.
-- Give the roundtable dialog's icon-only close button an accessible name (`aria-label`), so assistive technology announces it instead of an unlabelled button.
+- Show errors in the selected interface language when Dermes cannot list rollback checkpoints or reveal `~/.hermes` in Finder. Thanks to Saksham Tiwari ([#39](https://github.com/Arismemo/Dermes/pull/39)).
+- Give the roundtable dialog’s close button a localized name so screen readers announce its purpose in English, Simplified Chinese and Japanese. Thanks to Mehedi Hasan Robiul ([#41](https://github.com/Arismemo/Dermes/pull/41)).
+
+### Changed
+
+- Update Tokio to 1.55.1, window-vibrancy to 0.9.0 and lucide-react to 1.96.0. The release workflow now uses softprops/action-gh-release v3.
 
 ## 1.3.2 - 2026-12-31
 
@@ -267,7 +273,8 @@ First release, published as HermesLite.
 - An execution trace with three levels of detail, and GitHub-flavored Markdown rendering with code highlighting and copy buttons.
 - Unit tests for the config, tunnel, and streaming modules, backed by local mock servers.
 
-[Unreleased]: https://github.com/Arismemo/Dermes/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/Arismemo/Dermes/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/Arismemo/Dermes/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/Arismemo/Dermes/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Arismemo/Dermes/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Arismemo/Dermes/compare/v1.2.0...v1.3.0

@@ -11,7 +11,7 @@ Dermes is built for macOS first, and versions for other systems have no schedule
 | Open question | A known limit with more than one reasonable next step, and no decision yet. | Argue for one on an issue. Do not write the code first. |
 | Not planned | Not being worked on, by a decision that stands for now. | A pull request for it is declined. An issue that shows what changed can reopen it. |
 
-Status as of Dermes 1.3.2. The [changelog](CHANGELOG.md) has the detail of every release.
+Status as of Dermes 1.3.3. The [changelog](CHANGELOG.md) has the detail of every release.
 
 ## Shipped
 
@@ -45,7 +45,7 @@ Four directions beside the features are open to every contributor. None of them 
 
 ## Not planned
 
-The seven items below were set aside in the design notes of v0.6 ([`docs/15-V06-DESIGN.md`](docs/15-V06-DESIGN.md)), and they still match the product at 1.3.2. They follow from the first principle in [DESIGN.md](DESIGN.md): the conversation is the product. Hermes works on files; Dermes lets you watch, review and undo that work.
+The seven items below were set aside in the design notes of v0.6 ([`docs/15-V06-DESIGN.md`](docs/15-V06-DESIGN.md)), and they still match the product at 1.3.3. They follow from the first principle in [DESIGN.md](DESIGN.md): the conversation is the product. Hermes works on files; Dermes lets you watch, review and undo that work.
 
 - A file tree inside the window.
 - A terminal emulator of its own.
