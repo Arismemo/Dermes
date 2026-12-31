@@ -483,6 +483,7 @@ test("圆桌发起器没打开时什么都不渲染，打开时列出全部分�
     "进入圆桌",
   ]);
   // 一位都没勾时不给进入
+  assert.match(html, /aria-label="[^"]+"/);
   assert.ok(/<button type="submit" disabled="" class="[^"]*">进入圆桌<\/button>/.test(html), html.slice(-400));
 });
 
