@@ -1,7 +1,7 @@
 version: 2
 # Each update arrives as a pull request and has to pass CI like any other change.
-# The commit prefix also becomes the pull request title prefix, so both follow the
-# repo's "类型: 摘要" subject format.
+# The commit prefix also becomes the pull request title prefix. It is the one place
+# where a type prefix is still used; CONTRIBUTING.md leaves the prefix optional.
 updates:
   - package-ecosystem: npm
     directory: "/"

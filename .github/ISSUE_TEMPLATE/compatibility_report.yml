@@ -1,0 +1,96 @@
+name: Compatibility report
+description: Dermes works, or mostly works, on a setup the README does not cover.
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when Dermes works, or mostly works, on a setup the README does not mention: another macOS version, an Intel Mac, another Hermes Agent version, or a node on another system.
+        When something fails or data is lost, use the bug report form instead: https://github.com/Arismemo/Dermes/issues/new?template=bug_report.yml
+        Everything you paste below is public. Remove API keys, tokens, and private conversation content, and make host names and user names generic.
+  - type: input
+    id: dermes
+    attributes:
+      label: Dermes version
+      description: The release tag from the Releases page, or the commit when built from source.
+      placeholder: "vX.Y.Z"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      description: From the Apple menu, About This Mac.
+      placeholder: "15.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Mac architecture
+      options:
+        - Apple Silicon (aarch64)
+        - Intel (x86_64)
+    validations:
+      required: true
+  - type: input
+    id: hermes
+    attributes:
+      label: Hermes Agent version
+      description: The version of the installation whose API server or gateway Dermes connects to.
+      placeholder: "v1.1.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How Dermes reaches the API server
+      options:
+        - Locally, on 127.0.0.1
+        - Through an ssh_tunnel profile
+        - Over the network, with https
+        - Over the network, with http
+    validations:
+      required: true
+  - type: dropdown
+    id: run
+    attributes:
+      label: What you ran
+      options:
+        - The released app, installed from a DMG
+        - A build from source
+        - The full test list in CONTRIBUTING.md
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: What you tried
+      description: The features or checks you used, in a few lines.
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      description: A partial result belongs here when you can say below what differed. Something that fails or loses data is a bug report.
+      options:
+        - Everything I tried worked
+        - Part of it worked
+    validations:
+      required: true
+  - type: textarea
+    id: differed
+    attributes:
+      label: What differed
+      description: Optional. A step the README does not mention, a feature that behaved differently, or a check that failed.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed API keys, tokens, and private conversation content from everything in this report, and made host names and user names generic.
+          required: true
+        - label: I searched the existing reports for this setup.
+          required: true

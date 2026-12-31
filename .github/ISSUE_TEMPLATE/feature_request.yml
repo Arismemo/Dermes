@@ -1,7 +1,13 @@
 name: Feature request
-description: A change that would make Dermes more useful.
+description: An idea or a change that would make Dermes more useful.
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Read the roadmap first: https://github.com/Arismemo/Dermes/blob/main/ROADMAP.md
+        An idea on the "Not planned" list is declined for now. Everything you paste below is public:
+        remove API keys, tokens, and private conversation content.
   - type: textarea
     id: problem
     attributes:
@@ -26,15 +32,28 @@ body:
     attributes:
       label: Area
       options:
-        - Interface
-        - Conversations, approvals, and execution traces
-        - Sessions and fork
-        - Attachments
-        - Skills, working directory, and model
-        - Scheduled jobs
-        - Configuration and nodes
+        - Conversations, replies, approvals, and execution traces
+        - Agents, spaces, and roundtables
+        - Models, providers, and reasoning effort
+        - Skills, memory, and scheduled jobs
+        - Working directory, file references, checkpoints, and rollback
+        - Search, export, and reading
+        - Settings, nodes, and credentials
+        - Notifications, links, and macOS integration
+        - Appearance, themes, and languages
         - Build, CI, and releases
         - Documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: involvement
+    attributes:
+      label: Are you willing to work on it?
+      description: This does not decide whether the idea is accepted. It tells maintainers what kind of help to expect.
+      options:
+        - Yes, I can open a pull request once the direction is agreed
+        - I can help with testing or feedback
+        - No, I am only proposing it
     validations:
       required: true
   - type: textarea
@@ -42,3 +61,12 @@ body:
     attributes:
       label: Additional context
       description: Screenshots, examples from other clients, or anything else that helps.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and pull requests for this idea.
+          required: true
+        - label: This request contains no API key, token, or private conversation content.
+          required: true

@@ -6,12 +6,14 @@ Dermes is a desktop client, so a security fix is shipped as a new release rather
 
 | Version | Supported |
 | --- | --- |
-| 1.0.x | Yes |
-| older | No |
+| [Latest release](https://github.com/Arismemo/Dermes/releases/latest) | Yes |
+| older releases | No |
 
 ## Reporting a vulnerability
 
 Do not open a public issue for a security problem. Use GitHub's private vulnerability reporting instead: open the Security tab of this repository and choose "Report a vulnerability", or go to `https://github.com/Arismemo/Dermes/security/advisories/new`. A report is visible to the maintainers only.
+
+This channel is for security problems only. A report about how someone behaves in the community follows the [Code of Conduct](CODE_OF_CONDUCT.md#reporting-an-issue).
 
 If a fix is needed, it is released as a new version, and the changelog credits the reporter unless they prefer to stay unnamed.
 

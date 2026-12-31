@@ -1,4 +1,4 @@
-"""README links, matching content in three languages, and one version number everywhere.
+"""Links in the READMEs and the guides, matching content in three languages, and one version number everywhere.
 Standard library only: python3 tests/test_docs.py"""
 from pathlib import Path
 import json
@@ -7,6 +7,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 READMES = ("README.md", "README.zh-CN.md", "README.ja.md")
+# Written for contributors. Links in them are relative to the document, which may sit in a folder
+GUIDES = ("ARCHITECTURE.md", "GOVERNANCE.md", "DESIGN.md", "ROADMAP.md", "CODE_OF_CONDUCT.md",
+          ".github/SUPPORT.md", "docs/development/README.md", "docs/development/demo.md",
+          "docs/development/testing.md", "docs/development/collaboration-audit.md")
 FENCE = re.compile(r"^```.*?^```$", re.S | re.M)
 
 
@@ -35,16 +39,18 @@ def section(text, number):
 
 class DocsTest(unittest.TestCase):
     def test_local_links_images_and_anchors_exist(self):
-        for name in (*READMES, "CONTRIBUTING.md", "SECURITY.md"):
+        for name in (*READMES, "CONTRIBUTING.md", "SECURITY.md", *GUIDES):
             text = read(name)
             for target in targets(text):
                 if re.match(r"[a-z]+:", target):
                     continue
                 path, _, anchor = target.partition("#")
+                # A link is relative to its document, which may sit in a folder
+                linked = ((ROOT / name).parent / (path or Path(name).name)).relative_to(ROOT)
                 with self.subTest(name, target=target):
-                    self.assertTrue((ROOT / (path or name)).exists())
+                    self.assertTrue((ROOT / linked).exists())
                     if anchor:
-                        self.assertIn(anchor, anchors(read(path or name)))
+                        self.assertIn(anchor, anchors(read(str(linked))))
 
     def test_every_readme_links_to_the_others(self):
         for name in READMES:
