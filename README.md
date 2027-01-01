@@ -27,7 +27,7 @@ English · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
 ## 15 seconds to understand Dermes
 
-Dermes is the conversation window. [Hermes Agent](https://hermes-agent.nousresearch.com/) runs the model and tools on your Mac or a server. Bring a running Hermes service or set one up below. This guide covers **1.3.3**. Check the version on the release page before looking for a feature.
+Dermes is the conversation window. [Hermes Agent](https://hermes-agent.nousresearch.com/) runs the model and tools on your Mac or a server. Bring a running Hermes service or set one up below. This guide covers **1.3.5**. Check the version on the release page before looking for a feature.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
@@ -345,6 +345,7 @@ Node settings are written atomically to `~/.config/dermes/config.toml` with mode
 | `⌘G` / `⌘⇧G` | Next / previous match while the find bar is open |
 | `⌘N` / `⌘⇧N` | New conversation here / with default Hermes |
 | `⌘1`–`⌘9` | Default agent / up to eight named agents |
+| `⌘[` / `⌘]` | Back / forward across spaces and conversations (also mouse side buttons) |
 | `⌘I` | Agent inspector |
 | `⌘B` | Show or hide the sidebar |
 | `⌘M` | Compute Lens |

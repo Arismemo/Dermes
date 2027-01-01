@@ -77,14 +77,19 @@ export function useInbox(session: SessionDirectories, stream: StreamState, visib
     const marker = document.querySelector<HTMLElement>("[data-inbox-entry]");
     if (!marker) return;
     const id = key(scope, entry.sessionId, entry.executionId || String(entry.deliveredAt));
+    // A scroll event and the initial animation frame may arrive before
+    // React commits the acknowledged watermark.
+    let acknowledged = false;
     const read = () => {
-      if (!document.hasFocus() || document.hidden || document.querySelector("dialog[open]") ||
+      if (acknowledged || !document.hasFocus() || document.hidden || document.querySelector("dialog[open]") ||
           !marker.getClientRects().length || pending.current.has(id) ||
           list && list.scrollHeight - list.clientHeight - list.scrollTop > 24) return;
       pending.current.add(id);
       void invoke<boolean>("read_inbox", { profileId: activeProfileId, botId: activeBotId, sessionId: entry.sessionId })
         .then(ok => {
-          if (ok) setServer(old => old?.scope !== scope ? old : { scope, items: old.items.map(item =>
+          if (!ok) return;
+          acknowledged = true;
+          setServer(old => old?.scope !== scope ? old : { scope, items: old.items.map(item =>
             item.sessionId === entry.sessionId && item.deliveredAt === entry.deliveredAt
               ? { ...item, unread: false } : item) });
         }).catch(() => {}).finally(() => pending.current.delete(id));

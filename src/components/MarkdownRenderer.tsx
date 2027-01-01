@@ -1,3 +1,4 @@
+import { cachedMarkdown, rememberMarkdown, getCachedCodeTokens, setCachedCodeTokens, type CachedCode } from "../lib/renderCache";
 import { InspectableImage } from "./ImageLightboxModal";
 import type { Element } from "hast";
 import type { PlanAnnotationItem } from "../lib/structuredFeedback";
@@ -16,11 +17,42 @@ import { classifyCodeFenceLanguage } from "../lib/codeFence";
 import { classifyMarkdownImage, isInlineImage } from "../lib/markdownImages";
 
 export const WarmCodeContext = React.createContext(false);
+export const CompletedMarkdown = React.createContext(false);
+export const DeferColdHighlight = React.createContext(false);
 const useCodeLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 interface CodeBlockProps {
   language: string;
   code: string;
+}
+
+function HighlightedCode({ language, code }: CodeBlockProps) {
+  const warm = React.useContext(WarmCodeContext);
+  const theme = warm ? "warm-light" : "dark";
+  const complete = React.useContext(CompletedMarkdown);
+  const defer = React.useContext(DeferColdHighlight);
+  const cached = React.useMemo(() => complete ? getCachedCodeTokens(theme, language, code) : undefined,
+    [complete, theme, language, code]);
+  const classes = "p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0";
+  const render = ({ style, lines }: CachedCode) => (
+    <pre style={{ ...style, backgroundColor: "transparent" }} className={classes}
+      data-token-cache={cached ? "hit" : "miss"}>
+      {lines.map(({ props, spans }, i) => <div key={i} {...props}>
+        {spans.map((span, j) => <span key={j} {...span}/>)}
+      </div>)}
+    </pre>
+  );
+  if (cached) return render(cached);
+  if (complete && defer) return <pre className={classes}>{code}</pre>;
+  return <Highlight theme={warm ? themes.github : themes.vsDark} code={code} language={language}>
+    {({ style, tokens, getLineProps, getTokenProps }) => {
+      const value = { style, lines: tokens.map(line => ({
+        props: getLineProps({ line }), spans: line.map(token => getTokenProps({ token })),
+      })) };
+      if (complete) setCachedCodeTokens(theme, language, code, value);
+      return render(value);
+    }}
+  </Highlight>;
 }
 
 const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
@@ -130,22 +162,7 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ language, code }) => {
             <code>{trimmedCode}</code>
           </pre>
         ) : (
-          <Highlight theme={warm ? themes.github : themes.vsDark} code={trimmedCode} language={highlightLanguage}>
-            {({ style, tokens, getLineProps, getTokenProps }) => (
-              <pre
-                style={{ ...style, backgroundColor: "transparent" }}
-                className="p-3.5 overflow-x-auto chat-code-scale leading-relaxed font-mono m-0"
-              >
-                {tokens.map((line, i) => (
-                  <div key={i} {...getLineProps({ line })}>
-                    {line.map((token, key) => (
-                      <span key={key} {...getTokenProps({ token })} />
-                    ))}
-                  </div>
-                ))}
-              </pre>
-            )}
-          </Highlight>
+          <HighlightedCode code={trimmedCode} language={highlightLanguage}/>
         )}
       </div>
       {long && <button ref={toggleRef} type="button" aria-expanded={expanded}
@@ -217,6 +234,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   content, notes = [], renderNote, annotatable, annotations, onRequestAnnotate,
 }) => {
   const { t } = useI18n();
+  const reusable = React.useContext(CompletedMarkdown) && !notes.length;
+  const tree = reusable && cachedMarkdown(content);
   const block = (Tag: "li" | "h1" | "h2" | "h3" | "h4", className = "") =>
     ({ node, children }: { node?: Element; children?: React.ReactNode }) => {
       const start = node?.position?.start.offset, end = node?.position?.end.offset;
@@ -239,9 +258,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   return (
     <div className="assistant-prose selectable-text chat-prose-scale text-zinc-800 dark:text-zinc-200 space-y-3 break-words">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={tree ? [] : [remarkGfm]}
         urlTransform={urlTransform}
-        rehypePlugins={notes.length ? [() => tree => { placeAdditions(tree, content, notes); }] : []}
+        rehypePlugins={notes.length ? [() => root => { placeAdditions(root, content, notes); }]
+          : tree ? [() => () => tree]
+          : reusable ? [() => root => { rememberMarkdown(content, root); }] : []}
         components={{
           aside: ({ node }) => renderNote?.(notes[Number(node?.properties.index)]),
           p: ({ children }) => <p className="my-2">{children}</p>,
@@ -306,7 +327,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
           ),
         }}
       >
-        {content}
+        {tree ? "" : content}
       </ReactMarkdown>
     </div>
   );

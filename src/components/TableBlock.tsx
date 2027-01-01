@@ -1,3 +1,4 @@
+import type { Element as TableNode } from "hast";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Maximize2, X } from "lucide-react";
@@ -32,11 +33,16 @@ function ExpandedTableModal({ rows, onClose }: { rows: string[][]; onClose: () =
   </dialog>, document.body);
 }
 
+// Reuse the initial dimensions of cached syntax nodes, then remeasure the
+// current viewport. Never retain a table element or a stale copy of its text.
+type Dimensions = { cols: number; rows: number; wide: boolean };
+const dimensions = new WeakMap<TableNode, Dimensions>();
+
 // A stable component type keeps an open inspection snapshot mounted across stream renders.
-export function TableBlock({ children }: { children?: ReactNode }) {
+export function TableBlock({ children, node }: { children?: ReactNode; node?: TableNode }) {
   const { t } = useI18n();
   const table = useRef<HTMLTableElement>(null);
-  const [meta, setMeta] = useState({ cols: 0, rows: 0, wide: false });
+  const [meta, setMeta] = useState(() => (node && dimensions.get(node)) ?? { cols: 0, rows: 0, wide: false });
   const [expanded, setExpanded] = useState<string[][]>();
   const [copy, setCopy] = useState<"tsv" | "md" | "error">();
   const timer = useRef<number>(undefined);
@@ -47,6 +53,7 @@ export function TableBlock({ children }: { children?: ReactNode }) {
       const cols = el.rows[0]?.cells.length ?? 0;
       const rows = Math.max(0, el.rows.length - 1);
       const wide = cols >= 4 || parent.scrollWidth > parent.clientWidth;
+      if (node) dimensions.set(node, { cols, rows, wide });
       setMeta(m => m.cols === cols && m.rows === rows && m.wide === wide ? m : { cols, rows, wide });
     };
     measure();
@@ -54,7 +61,7 @@ export function TableBlock({ children }: { children?: ReactNode }) {
     observer.observe(parent);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [children]);
+  }, [children, node]);
   const copyAs = async (kind: "tsv" | "md") => {
     const rows = extractTableMatrixFromDom(table.current!);
     try {

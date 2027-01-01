@@ -1,3 +1,4 @@
+import { reconcilePreview, TranscriptCache } from "../lib/renderCache";
 import { failedPreview, refusalText, sessionRefusal } from "../lib/sessionRecovery";
 import { useGatewayChanges } from "./useGatewayChanges";
 import type { ProvidersWorkspaceState } from "../lib/providerStudio";
@@ -18,7 +19,7 @@ import {
 } from "../lib/sessionDirectory";
 import { applySessionDetail, scopeKey } from "../lib/sessionHistory";
 import {
-  beginDirectoryRequest, botForSpace, filterThreadsForSpace, type WorkspaceNavState, type WorkspaceNavAction,
+  beginDirectoryRequest, botForSpace, filterThreadsForSpace, spaceOfThread, type WorkspaceNavState, type WorkspaceNavAction,
 } from "../lib/workspaceNav";
 import { workspaceThreads } from "../lib/workspaceThreads";
 import type { StreamState } from "./useStreamController";
@@ -137,11 +138,20 @@ export function useSessionDirectories({
   const scope = scopeKey(activeProfileId, scopedBotId, "");
   const botSessionsReqSeqRef = useRef(new Map<string, number>());
   const [directories, setDirectories] = useState<Record<string, Directory>>({});
+  const transcripts = useRef(new TranscriptCache());
+  const warmPages = useRef(new Map<string, Directory>());
+  const resetPreviews = useCallback(() => {
+    transcripts.current = new TranscriptCache();
+    warmPages.current.clear();
+  }, []);
+  useLayoutEffect(resetPreviews, [activeProfileId, connection?.activeTransport, resetPreviews]);
   const directoryRef = useRef<Record<string, Directory>>({});
   const listing = round ? undefined : directories[scope];
   // 在创建完成与首帧受理之间保存返回的 id，切走不发送，也不重复 POST。
   const reservations = useRef(new Map<string, string>());
   const cacheDirectory = useCallback((key: string, entry: Directory) => {
+    warmPages.current.delete(key);
+    if (accessDenied(entry)) transcripts.current.deleteScope(key);
     for (const [id, row] of restoredRows.current) {
       if (row && scopeKey(row.profileId, row.botId, "") === key &&
           (accessDenied(entry) || entry.rows.some(r => r.id === row.id))) restoredRows.current.delete(id);
@@ -149,19 +159,27 @@ export function useSessionDirectories({
     directoryRef.current = { ...directoryRef.current, [key]: entry };
     setDirectories(directoryRef.current);
   }, []);
-  const loadPage = useCallback(async (profileId: string, botId: string, offset = 0, manual = false) => {
+  const loadPage = useCallback(async (profileId: string, botId: string, offset = 0, manual = false, prefetch = false) => {
     const key = scopeKey(profileId, botId, "");
     const previous = directoryRef.current[key] ?? emptyDirectory;
     if (!manual && accessDenied(previous)) return;
     if (previous.loading && offset) return;
+    const cache = transcripts.current;
     const stale = beginDirectoryRequest(botSessionsReqSeqRef.current, key);
-    cacheDirectory(key, { ...previous, loading: true });
+    if (!prefetch) cacheDirectory(key, { ...previous, loading: true });
     try {
       const page = await invoke<SessionsPageResult>("fetch_sessions_page", {
         profileId, botId, limit: PAGE_SIZE, offset, cursor: offset ? previous.nextCursor : undefined,
       });
-      if (!stale()) cacheDirectory(key, mergePage(previous, page, offset, botId, translator.current));
+      if (stale() || (prefetch && (navRef.current.activeProfileId !== profileId || cache !== transcripts.current))) return;
+      const next = mergePage(previous, page, offset, botId, translator.current);
+      if (!prefetch) cacheDirectory(key, next);
+      else if (next.status === "ok" || accessDenied(next)) {
+        // Do not publish another space's roster, unread state or binding on hover.
+        warmPages.current.set(key, next);
+      }
     } catch (err) {
+      if (prefetch) return;
       const refusal = sessionRefusal(err, profileId, botId);
       const message = refusal ? refusalText(refusal, translator.current) : errorText(err);
       if (!stale()) cacheDirectory(key, directoryFailure(previous, "error", offset, botId, message, translator.current));
@@ -186,6 +204,7 @@ export function useSessionDirectories({
 
   // API 的拒绝只在该通道内有效。切换通道时重新核验目录，不复用旧的分页游标。
   const clearDirectories = useCallback((profileId: string) => {
+    if (profileId === navRef.current.activeProfileId) resetPreviews();
     for (const [key, row] of restoredRows.current) {
       if (row?.profileId === profileId) restoredRows.current.delete(key);
     }
@@ -201,13 +220,22 @@ export function useSessionDirectories({
     setDirectories(entries);
   }, []);
   const directoryEngines = useRef(new Map<string, string>());
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!connection?.ok || !connection.activeTransport) return;
     const previous = directoryEngines.current.get(activeProfileId);
     directoryEngines.current.set(activeProfileId, connection.activeTransport);
     if (!previous || previous === connection.activeTransport) return;
     clearDirectories(activeProfileId);
+    if (activeThreadId && !round && !streamingRef.current && !sendPendingRef.current) {
+      selection.current++;
+      snapshot.clearSnapshot();
+      restoreLanding.current = true;
+    }
   }, [activeProfileId, connection?.ok, connection?.activeTransport, clearDirectories]);
+  useLayoutEffect(() => {
+    const page = warmPages.current.get(scope);
+    if (!round && page && !directoryRef.current[scope]) cacheDirectory(scope, page);
+  }, [scope, round, cacheDirectory]);
   useEffect(() => {
     if (connection?.ok) void loadPage(activeProfileId, "default");
   }, [activeProfileId, connection?.ok, connection?.activeTransport, revision, loadPage]);
@@ -225,7 +253,8 @@ export function useSessionDirectories({
   const readThread = useCallback((thread: ChatThread, background = false) => {
     const { profileId, remoteSessionId: sessionId } = thread;
     const botId = thread.botId ?? "default";
-    if (profileId !== navRef.current.activeProfileId || navRef.current.activeThreadId !== thread.id ||
+    if (profileId !== navRef.current.activeProfileId || spaceOfThread(thread) !== navRef.current.activeSpaceId ||
+        navRef.current.activeThreadId !== thread.id ||
         streamingThreadIdRef.current === thread.id) return;
     const seq = ++selection.current;
     if (!background) setRollbackOpen(false);
@@ -234,8 +263,13 @@ export function useSessionDirectories({
       remembered.current.set(scopeKey(profileId, botId, ""), { ...thread, messages: [] });
     }
     snapshot.setMounted(null);
-    setPreview(thread);
     const key = scopeKey(profileId, botId, "");
+    const cacheKey = scopeKey(profileId, botId, sessionId ?? "");
+    const cache = transcripts.current;
+    const cached = sessionId && !thread.messages.length && !accessDenied(directoryRef.current[key])
+      ? cache.get(cacheKey) : undefined;
+    const displayed = cached ? { ...thread, messages: cached } : thread;
+    setPreview(displayed);
     if (!sessionId || accessDenied(directoryRef.current[key])) { setReading(false); return; }
     setMountReason(null);
     setReadError("");
@@ -243,22 +277,26 @@ export function useSessionDirectories({
     invoke<LoadedSessionDetail | RemoteMessageItem[]>("load_remote_session", { profileId, botId, sessionId })
       .then(items => {
         if (seq !== selection.current || streamingThreadIdRef.current === thread.id) return;
-        if (accessDenied(directoryRef.current[key])) return;
-        const next = applySessionDetail(thread, items);
+        if (cache !== transcripts.current || accessDenied(directoryRef.current[key])) return;
+        const next = reconcilePreview(displayed, applySessionDetail(thread, items));
+        if (thread.messages.every(m => m.id.startsWith("rm_"))) cache.put(cacheKey, next.messages);
         snapshot.setMounted(scopeKey(profileId, botId, Array.isArray(items) ? sessionId : items.sessionId || sessionId));
-        setPreview(prev => prev?.id === thread.id && prev.remoteSessionId === sessionId ? next : prev);
+        if (next === displayed) return;
+        setPreview(prev => prev === displayed ? next : prev);
+        if (!thread.isCanonicalBotChat && !thread.messages.some(m => m.additions?.length) &&
+            !next.messages.some(m => m.presentation === "notice")) return;
         // Update only existing shards. Browsing a remote-only row must not create a local copy.
         setThreads(prev => prev.map(t => {
           if (!sameThread(t, thread) || t.remoteSessionId !== sessionId || t.messages !== thread.messages) return t;
-          return t.isCanonicalBotChat || t.messages.some(m => m.additions?.length) ||
-            next.messages.some(m => m.presentation === "notice") ? {
-              ...t, messages: next.messages, lastResponseId: next.lastResponseId,
-              remoteSessionId: next.remoteSessionId, sessionModel: next.sessionModel, sessionProvider: next.sessionProvider,
-            } : t;
+          return {
+            ...t, messages: next.messages, lastResponseId: next.lastResponseId,
+            remoteSessionId: next.remoteSessionId, sessionModel: next.sessionModel, sessionProvider: next.sessionProvider,
+          };
         }));
       })
       .catch(err => {
-        if (seq !== selection.current) return;
+        if (seq !== selection.current || cache !== transcripts.current) return;
+        cache.put(cacheKey, []);
         const refusal = sessionRefusal(err, profileId, botId);
         const cached = failedPreview(thread, err);
         if (refusal && cached && !accessDenied(directoryRef.current[key])) {
@@ -470,6 +508,8 @@ export function useSessionDirectories({
     const threadId = canonicalThreadId(activeProfileId, botId);
     setThreads(prev => prev.filter(t => t.id !== threadId));
     const deletedScope = scopeKey(activeProfileId, botId, "");
+    transcripts.current.deleteScope(deletedScope);
+    warmPages.current.delete(deletedScope);
     beginDirectoryRequest(botSessionsReqSeqRef.current, deletedScope);
     const copy = { ...directoryRef.current };
     delete copy[deletedScope];
@@ -491,14 +531,15 @@ export function useSessionDirectories({
   const rows = filterThreadsForSpace(visibleThreads, activeSpaceId);
   const main = rows.find(t => t.isCanonicalBotChat);
   const selectedRow = rows.find(t => t.id === activeThreadId);
-  const currentThread = preview?.profileId === activeProfileId && preview.id === activeThreadId
-    ? preview : selectedRow ?? null;
   const denied = accessDenied(listing);
+  const currentThread = !denied && preview?.profileId === activeProfileId && preview.id === activeThreadId &&
+    spaceOfThread(preview) === activeSpaceId
+    ? preview : selectedRow ?? null;
   useLayoutEffect(() => {
     if (!restoreLanding.current || !selectedRow || !connection?.ok) return;
     restoreLanding.current = false;
     readThread(selectedRow);
-  }, [selectedRow, connection?.ok, readThread]);
+  }, [selectedRow, connection?.ok, connection?.activeTransport, readThread]);
   useEffect(() => {
     if (listing?.status === "ok" && main?.remoteSessionId && activeThreadId === main.id &&
       preview && !preview.remoteSessionId && !sendPendingRef.current) readThread(main);
@@ -549,7 +590,7 @@ export function useSessionDirectories({
     ...snapshot, activeProfileId, activeThreadId, activeBotId: scopedBotId, round,
     connection, native, checkingHealth, switchingProfileRef, botsWorkspace, setBotsWorkspace, bots, botsRef,
     catalog, models, refreshProviders, scope, directories, directoryRef, listing, denied, reservations,
-    localThreads, visibleThreads, rows, main, currentThread, currentMessages, blockedByRecovery,
+    warmPages, transcripts, localThreads, visibleThreads, rows, main, currentThread, currentMessages, blockedByRecovery,
     gatewayRevision, remoteChanged, syncRemote,
     loadPage, readThread, openThread, bindBotChat, recordDenial,
     refreshBots, refreshHealth, refreshSessions, profilesChanged, handleBotDeleted,

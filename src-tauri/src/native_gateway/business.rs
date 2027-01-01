@@ -497,7 +497,7 @@ impl NativeGatewayTransport {
         Ok(catalog)
     }
 
-    async fn transcript(&self, session: &str) -> Result<Vec<RemoteMessageItem>, SessionFailure> {
+    pub(crate) async fn transcript(&self, session: &str) -> Result<Vec<RemoteMessageItem>, SessionFailure> {
         // oldest 的末页仍带轮询游标。latest 才以 null 结束，每页内始终按时间正序。
         let mut params = json!({"session_id":session,"limit":200,"order":"latest"});
         let mut pages = Vec::new();

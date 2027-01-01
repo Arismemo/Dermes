@@ -157,12 +157,16 @@ async fn create_bot_session(
 
 #[tauri::command]
 async fn load_remote_session(
+    prefetch: Option<bool>,
     session_id: String,
     profile_id: String,
     bot_id: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<native_gateway::LoadedSessionDetail, native_gateway::SessionFailure> {
     let route = backend(&state, Some(&profile_id), Some(&bot_id)).await?;
+    if prefetch == Some(true) {
+        return route.preview_messages(session_id.trim()).await;
+    }
     route.messages(session_id.trim()).await
 }
 
@@ -791,6 +795,8 @@ pub(crate) fn localized_menu_label(id: &str, locale: &str) -> Option<String> {
         "dermes-config" => ["编辑 config.toml…", "Edit config.toml…", "config.toml を編集…"],
         "dermes-compute" => ["算力透镜", "Model & Reasoning", "モデルと推論"],
         "dermes-shortcuts" => ["快捷键速查", "Keyboard Shortcuts", "ショートカット一覧"],
+        "dermes-nav-back" => ["后退", "Back", "戻る"],
+        "dermes-nav-forward" => ["前进", "Forward", "進む"],
         "dermes-minimize" => ["最小化", "Minimize", "最小化"],
         "dermes-key-B" => ["切换侧栏", "Toggle Sidebar", "サイドバー切替"],
         "dermes-key-I" => ["智能体档案台", "Agent Inspector", "エージェント管理台"],
@@ -1550,6 +1556,8 @@ fn menu_action(id: &str) -> Option<MenuAction> {
     let plain = |kind| Some(MenuAction { kind, key: None, shift: false });
     match id {
         "dermes-shortcuts" => Some(MenuAction { kind: "shortcut", key: Some("/".into()), shift: false }),
+        "dermes-nav-back" => Some(MenuAction { kind: "shortcut", key: Some("[".into()), shift: false }),
+        "dermes-nav-forward" => Some(MenuAction { kind: "shortcut", key: Some("]".into()), shift: false }),
         "dermes-compute" => plain("compute"),
         "dermes-settings" => plain("settings"),
         "dermes-config" => plain("config"),
@@ -1577,16 +1585,17 @@ mod menu_action_tests {
     fn all_custom_menu_items_have_localized_labels() {
         let ids = [
             "dermes-settings", "dermes-config", "dermes-compute", "dermes-shortcuts",
+            "dermes-nav-back", "dermes-nav-forward",
             "dermes-minimize", "dermes-key-B", "dermes-key-I", "dermes-key-F",
             "dermes-key-N", "dermes-key-Shift+N", "dermes-key-Shift+E",
             "dermes-key-1", "dermes-key-2", "dermes-key-3", "dermes-key-4", "dermes-key-5",
             "dermes-key-6", "dermes-key-7", "dermes-key-8", "dermes-key-9",
         ];
-        assert_eq!(ids.len(), 20);
-        for (locale, shortcuts, space) in [
-            ("zh-CN", "快捷键速查", "身份空间"),
-            ("en", "Keyboard Shortcuts", "Space"),
-            ("ja", "ショートカット一覧", "スペース"),
+        assert_eq!(ids.len(), 22);
+        for (locale, shortcuts, space, back, forward) in [
+            ("zh-CN", "快捷键速查", "身份空间", "后退", "前进"),
+            ("en", "Keyboard Shortcuts", "Space", "Back", "Forward"),
+            ("ja", "ショートカット一覧", "スペース", "戻る", "進む"),
         ] {
             for id in ids {
                 let label = localized_menu_label(id, locale)
@@ -1597,6 +1606,8 @@ mod menu_action_tests {
                         "{id}: {label}");
                 }
             }
+            assert_eq!(localized_menu_label("dermes-nav-back", locale).as_deref(), Some(back));
+            assert_eq!(localized_menu_label("dermes-nav-forward", locale).as_deref(), Some(forward));
             assert_eq!(localized_menu_label("dermes-shortcuts", locale).as_deref(), Some(shortcuts));
             for n in 1..=9 {
                 assert_eq!(localized_menu_label(&format!("dermes-key-{n}"), locale), Some(format!("{space} {n}")));
@@ -1614,6 +1625,8 @@ mod menu_action_tests {
             ("dermes-settings", json!({"kind": "settings", "key": null, "shift": false})),
             ("dermes-config", json!({"kind": "config", "key": null, "shift": false})),
             ("dermes-shortcuts", json!({"kind": "shortcut", "key": "/", "shift": false})),
+            ("dermes-nav-back", json!({"kind": "shortcut", "key": "[", "shift": false})),
+            ("dermes-nav-forward", json!({"kind": "shortcut", "key": "]", "shift": false})),
             ("dermes-key-B", json!({"kind": "shortcut", "key": "B", "shift": false})),
             ("dermes-key-F", json!({"kind": "shortcut", "key": "F", "shift": false})),
             ("dermes-key-9", json!({"kind": "shortcut", "key": "9", "shift": false})),
@@ -1656,6 +1669,8 @@ pub fn run() {
         if let Some(item) = menu.get(WINDOW_SUBMENU_ID) {
             if let Some(window) = item.as_submenu() {
                 window.remove_at(0)?;
+                window.append(&MenuItem::with_id(app, "dermes-nav-back", "后退", true, Some("Cmd+BracketLeft"))?)?;
+                window.append(&MenuItem::with_id(app, "dermes-nav-forward", "前进", true, Some("Cmd+BracketRight"))?)?;
                 window.append(&MenuItem::with_id(app, "dermes-shortcuts", "快捷键速查", true, Some("Cmd+Slash"))?)?;
                 for (key, title) in [("B", "切换侧栏"), ("I", "智能体档案台"),
                     ("N", "新建对话"), ("Shift+N", "新建默认 Hermes 对话"),

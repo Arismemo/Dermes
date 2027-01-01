@@ -75,7 +75,7 @@ export function useSendMessage({
     workspace?.workingDir, workspace?.expectedTransport, workspace?.sshTarget]);
   const latestWorkspace = useLatest({ key: workspaceKey, sessionId: workspace?.sessionId });
 
-  const sendOrigin = useRef<{ id: string; top: number } | null>(null);
+  const sendOrigin = useRef<{ id: string; top?: number } | null>(null);
   const handleSend = async (
     text: string,
     attachments: ComposerAttachment[] = [],
@@ -304,7 +304,7 @@ export function useSendMessage({
         messages: [...base.messages, userMessage, assistantMessage], updatedAt: now,
       };
       const appendTurn = () => {
-        if (top != null && selection.current === origin) sendOrigin.current = { id: userMessage.id, top };
+        if (selection.current === origin) sendOrigin.current = { id: userMessage.id, top };
         setThreads(prev => {
           if (!variant) return [updated, ...prev.filter(t => !sameThread(t, updated))];
           // A remote-only original may exist only in the mounted preview. Keep it and its entire tail.

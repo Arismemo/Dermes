@@ -25,7 +25,7 @@ import { WalkthroughCard } from "./WalkthroughCard";
 import { extractWalkthroughDigest } from "../lib/agenticDigest";
 import { ExecutionTrace } from "./ExecutionTrace";
 import { splitStreamingMarkdownBlocks } from "../lib/streamingBlocks";
-import { MarkdownRenderer } from "./MarkdownRenderer";
+import { CompletedMarkdown, MarkdownRenderer } from "./MarkdownRenderer";
 import { ApprovalBanner } from "./ApprovalBanner";
 import { ClarifyBanner } from "./ClarifyBanner";
 import { ArtifactBar, type ArtifactScope } from "./ArtifactBar";
@@ -72,7 +72,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
     if (message.presentation === "notice") {
       const diagnostic = message.notificationCategory === "diagnostic";
-      return <aside data-message-id={message.id} data-notice={message.notificationCategory ?? "neutral"}
+      return <aside data-msg-id={message.id} data-message-id={message.id} data-notice={message.notificationCategory ?? "neutral"}
         className={"my-3 max-w-[92%] rounded-xl border px-4 py-3 text-[13px] " +
           (diagnostic ? "border-amber-500/25 bg-amber-500/[.06]" : "border-zinc-500/15 bg-zinc-500/[.04]")}>
         <header className="flex items-center gap-2 text-xs mb-1.5 text-zinc-600 dark:text-zinc-300">
@@ -89,7 +89,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
 
     if (message.role === "user") {
       return (
-        <div data-message-id={message.id} data-user-message={message.id} className="group flex flex-col items-end py-2.5 gap-1.5">
+        <div data-msg-id={message.id} data-message-id={message.id} data-user-message={message.id} className="group flex flex-col items-end py-2.5 gap-1.5">
           {message.steer && <span className="text-xs text-zinc-600 dark:text-zinc-300">{t("message.steerTag")}</span>}
           {message.images && message.images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-1.5 max-w-[80%]">
@@ -172,7 +172,7 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
     const blockedByUser = hasPendingApproval || hasPendingClarify;
 
     return (
-      <div data-message-id={message.id} className={message.status === "streaming" ? "group py-3 min-h-[32vh]" : "group py-3"}>
+      <div data-msg-id={message.id} data-message-id={message.id} className={message.status === "streaming" ? "group py-3 min-h-[32vh]" : "group py-3"}>
         {/* 圆桌讨论里的一条发言：先写明是哪位专家说的 */}
         {message.role === "assistant" && message.authorBotName && (
           <div className="flex items-center gap-1.5 mb-1 text-xs font-medium text-zinc-600 dark:text-zinc-300 select-none">
@@ -383,6 +383,6 @@ function AnswerBody({ message, review, inline, renderNote }: {
     {editing && review && plan && <PlanAnnotationPopover anchor={editing.anchor} item={editing.item}
       onClose={() => setEditing(undefined)}
       onSave={item => { review.onAnnotate(item); setEditing(undefined); }}/>}
-    {body}
+    <CompletedMarkdown.Provider value={message.status === "done"}>{body}</CompletedMarkdown.Provider>
   </>;
 }
