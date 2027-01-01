@@ -27,7 +27,7 @@
 
 ## 15 秒看懂 Dermes
 
-在 Dermes 里发消息、看进度、审查改动。模型和工具由本机或服务器上的 [Hermes Agent](https://hermes-agent.nousresearch.com/) 运行。已有 Hermes 就直接连接，第一次使用可按下文安装。本指南面向 **1.3.3**，某个功能有没有，以发布页的版本为准。
+在 Dermes 里发消息、看进度、审查改动。模型和工具由本机或服务器上的 [Hermes Agent](https://hermes-agent.nousresearch.com/) 运行。已有 Hermes 就直接连接，第一次使用可按下文安装。本指南面向 **1.3.5**，某个功能有没有，以发布页的版本为准。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
@@ -352,6 +352,7 @@ reasoning_models = ["example-model", "lab-*"]
 | `⌘G` / `⌘⇧G` | 查找条打开时跳到下一处 / 上一处 |
 | `⌘N` / `⌘⇧N` | 在当前空间 / 默认 Hermes 中新建 |
 | `⌘1`–`⌘9` | 默认身份和前八位具名分身 |
+| `⌘[` / `⌘]` | 跨分身和会话后退 / 前进，也可用鼠标侧键 |
 | `⌘I` | 智能体档案台 |
 | `⌘B` | 固定或收起侧栏 |
 | `⌘M` | 算力透镜 |

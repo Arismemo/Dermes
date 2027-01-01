@@ -18,6 +18,7 @@ import { version } from "../../package.json";
 import type { BotSummary, ChatThread } from "../types";
 
 interface Props {
+  hover?: ReturnType<typeof import("../hooks/useHoverPrefetch").useHoverPrefetch>;
   nav: WorkspaceNavState;
   layout: ReturnType<typeof workspaceLayout>;
   mode: "pinned" | "floating";
@@ -86,7 +87,7 @@ function Column({ width, label, onResize, children }: {
   </div>;
 }
 
-function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact, narrow }, mode, roundtables, onToggle,
+function Spaces({ hover, attentionBySpace, bots, streamingBotId, nav, layout: { compact, narrow }, mode, roundtables, onToggle,
   onSelectSpace, onCreateBot, onOpenSettings }: Props) {
   const { t } = useI18n();
   const spacesScrollRef = useRef<HTMLDivElement>(null);
@@ -98,6 +99,8 @@ function Spaces({ attentionBySpace, bots, streamingBotId, nav, layout: { compact
     const unread = level === "unread" && <span aria-label={t("inbox.unread")} className="size-1.5 shrink-0 rounded-full bg-sky-500"/>;
     return <button key={id} title={round ? name : `${name} (@${id === "bot:roundtables" ? "roundtables" : id}) · ${t("sidebar.view")}`}
       aria-keyshortcuts={shortcut ? `Meta+${shortcut}` : undefined}
+      onPointerEnter={() => hover?.onHoverSpace(id)} onPointerLeave={hover?.cancelHover}
+      onPointerDown={hover?.cancelHover} onPointerCancel={hover?.cancelHover}
       aria-current={nav.activeSpaceId === id} data-space={id} data-attention={level} onClick={() => onSelectSpace(id)}
       className={item + (compact ? " justify-center py-1.5" : " px-2.5 py-2")}>
       <span className="relative flex shrink-0">
@@ -171,7 +174,7 @@ function ScheduleEntry({ profile, routines }: { profile: string; routines: NonNu
   </div>;
 }
 
-function Threads({ routines, mountedReadOnlyId, attentionByThread, nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
+function Threads({ hover, routines, mountedReadOnlyId, attentionByThread, nav, layout: { spaces, compact, narrow }, spaceName, mode, entry, rows, main,
   onToggle, onBack, onOpenSettings, onInspector, onNewChat, onRefresh, onOpen, onLoad, onDelete, archive, onArchive }: Props) {
   const { t, locale } = useI18n();
   const labels = threadLabels[locale];
@@ -203,6 +206,8 @@ function Threads({ routines, mountedReadOnlyId, attentionByThread, nav, layout: 
     const open = (el: HTMLElement, x: number, y: number) =>
       setTarget({ key: archiveKey(thread), x, y, origin: el.querySelector("button") ?? el });
     return <div key={thread.id} data-thread={thread.id} data-attention={level} aria-current={nav.activeThreadId === thread.id}
+      onPointerEnter={() => hover?.onHoverThread(thread)} onPointerLeave={hover?.cancelHover}
+      onPointerDown={hover?.cancelHover} onPointerCancel={hover?.cancelHover}
       onContextMenu={e => {
         if (canonical) return;
         e.preventDefault();

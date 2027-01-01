@@ -18,6 +18,7 @@ export type WorkspaceNavAction =
   | { type: "SWITCH_PROFILE"; profileId: string }
   | { type: "SELECT_SPACE"; spaceId: SpaceId; fallbackThreadId?: string | null }
   | { type: "NEW_CHAT_IN_ACTIVE_SPACE" | "NEW_DEFAULT_HERMES_CHAT" }
+  | { type: "RESTORE_VISIT"; spaceId: SpaceId; threadId: string | null }
   | { type: "SELECT_THREAD"; thread: Thread }
   | { type: "BIND_CREATED_THREAD"; threadId: string; spaceId: SpaceId }
   | { type: "START_ROUNDTABLE"; threadId: string }
@@ -92,6 +93,7 @@ export function reduceWorkspaceNav(state: WorkspaceNavState, action: WorkspaceNa
       // The caller opens RoundtableModal instead. Never create an implicit default chat.
       return activeSpaceId === "roundtables" ? state : land(activeSpaceId, null);
     case "NEW_DEFAULT_HERMES_CHAT": return land("default", null);
+    case "RESTORE_VISIT": return land(action.spaceId, action.threadId);
     case "SELECT_THREAD": return land(spaceOfThread(action.thread), action.thread.id);
     case "BIND_CREATED_THREAD": return land(action.spaceId, action.threadId);
     case "START_ROUNDTABLE": return land("roundtables", action.threadId);

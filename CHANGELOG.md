@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## 1.3.5 - 2027-01-01
+
+### Added
+
+- Go back and forward across spaces and conversations with ⌘[ and ⌘], the mouse side buttons or the Window menu. Deleted conversations are skipped.
+- Remember the reading position in each conversation. Sending a new message resumes automatic scrolling.
+
+### Changed
+
+- Show cached messages immediately while checking the server for changes. Empty conversations show a loading indicator only after 100 ms.
+- Warm up a directory or transcript after 80 ms of hovering. Reuse completed Markdown and syntax highlighting in memory, with one active message list and one composer.
+
 ## 1.3.3 - 2026-12-31
 
 ### Fixed

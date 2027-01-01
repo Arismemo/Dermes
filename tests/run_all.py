@@ -32,6 +32,7 @@ SUITES = [
     "security_browser.py",
     "workspace_browser.py",
     "session_browser.py",
+    "instant_switching_browser.py",
     "compute_browser.py",
     "model_switch_browser.py",
     "cron_browser.py",

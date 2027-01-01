@@ -33,6 +33,7 @@ export interface VisibleApprovalTarget {
 
 /** 快捷键要调用的动作。都从 ref 里现取，监听器只注册一次 */
 export interface ShortcutActions {
+  stepHistory: (delta: -1 | 1) => void;
   toggleShortcuts: () => void;
   cancel: () => void;
   newChat: () => void;
@@ -116,9 +117,38 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef
       e.stopImmediatePropagation();
       if (!e.repeat || key === "g") action();
     };
+    // AppKit normally consumes the accelerator. Some WebKit versions also
+    // deliver a keydown. Pair only opposite sources, never two rapid presses.
+    let last: { delta: number; native: boolean; at: number } | undefined;
+    const history = (delta: -1 | 1, native?: boolean) => {
+      const o = overlaysRef.current;
+      if (o.shortcutsOpen || o.settingsOpen || o.inspector || o.confirmCopy || o.contextOpen ||
+          o.rollbackOpen || o.paletteOpen || o.roundtableOpen ||
+          document.querySelector('dialog[open], [aria-modal="true"]:not(dialog), [role="alertdialog"]')) return;
+      if (native !== undefined) {
+        const at = performance.now();
+        if (last && last.native !== native && last.delta === delta && at - last.at < 100) {
+          last = undefined;
+          return;
+        }
+        last = { delta, native, at };
+      }
+      keysRef.current.stepHistory(delta);
+    };
+    const sideButton = (e: MouseEvent) => {
+      if (e.button !== 3 && e.button !== 4) return;
+      e.preventDefault();
+      if (e.type === "mouseup") history(e.button === 3 ? -1 : 1);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       const layers = overlaysRef.current;
+      if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+          (e.key === "[" || e.key === "]" || e.code === "BracketLeft" || e.code === "BracketRight")) {
+        e.preventDefault();
+        if (!e.repeat) history(e.key === "[" || e.code === "BracketLeft" ? -1 : 1, false);
+        return;
+      }
       if (e.metaKey && !e.altKey && !e.ctrlKey && (e.key === "/" || e.key === "?" || e.code === "Slash")) {
         e.preventDefault();
         if (!e.repeat && (layers.shortcutsOpen || (!layers.settingsOpen && !layers.inspector && !layers.contextOpen &&
@@ -193,7 +223,8 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef
     };
     const onMenuAction = ({ kind, key, shift }: MenuAction) => {
       if (document.querySelector("dialog[open]:not([data-command-palette])") && !(overlaysRef.current.shortcutsOpen && key === "/")) return;
-      if (kind === "settings") nativeSettings();
+      if (kind === "shortcut" && !shift && (key === "[" || key === "]")) history(key === "[" ? -1 : 1, true);
+      else if (kind === "settings") nativeSettings();
       else if (kind === "config") nativeConfig();
       else if (kind === "compute") nativeCompute();
       // 和真的按键走同一条路，档案台等浮层自己的按键处理也照样先看到它
@@ -202,6 +233,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef
       }
     };
     window.addEventListener("keydown", onFindKey, true);
+    for (const type of ["mousedown", "mouseup", "auxclick"] as const) window.addEventListener(type, sideButton, true);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("dermes-compute", nativeCompute);
     window.addEventListener("dermes-settings", nativeSettings);
@@ -213,6 +245,7 @@ export function useGlobalShortcuts({ overlaysRef, keysRef, findRef, canCancelRef
       : undefined;
     return () => {
       window.removeEventListener("keydown", onFindKey, true);
+      for (const type of ["mousedown", "mouseup", "auxclick"] as const) window.removeEventListener(type, sideButton, true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("dermes-compute", nativeCompute);
       window.removeEventListener("dermes-settings", nativeSettings);

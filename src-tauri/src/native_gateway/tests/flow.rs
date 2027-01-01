@@ -60,6 +60,28 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<Value>, kind: &str) -> Value {
 }
 
 #[tokio::test]
+async fn hover_only_reads_the_requested_transcript() {
+    let f = Fixture::new().await;
+    let (native, mut ws, _) = f.pair("coder").await;
+    let route = BackendTransport::Gateway(native);
+    let (result, params) = tokio::join!(
+        route.preview_messages("desk"),
+        reply(&mut ws, "session.transcript", json!({
+            "session_id":"desk", "rows":[{"role":"assistant","text":"preview"}], "next_cursor":null
+        }))
+    );
+    assert_eq!(params["session_id"], "desk");
+    let detail = result.unwrap();
+    assert_eq!(detail.messages[0].content, "preview");
+    assert!(detail.session_id.is_none() && detail.approvals.is_empty());
+    let (wrong, _) = tokio::join!(
+        route.preview_messages("desk"),
+        reply(&mut ws, "session.transcript", json!({"session_id":"other","rows":[]}))
+    );
+    assert!(wrong.is_err());
+}
+
+#[tokio::test]
 async fn gate6_authorized_bot_desk_admission_approval_steer_esc_and_explicit_unlock() {
     let mut f = Fixture::new().await;
     let profile = f.profile.clone();

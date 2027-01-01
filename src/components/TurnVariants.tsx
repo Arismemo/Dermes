@@ -54,7 +54,8 @@ export function TurnVariants({ actions, index }: { actions: VariantActions; inde
   const { t } = useI18n();
   const { editingTurnIndex, setEditingTurnIndex } = actions;
   const { rows, thread, canEdit, onOpen } = actions;
-  const editable = canEdit && editableTurn(thread, index);
+  // Keep the row's height stable while a foreground mount verifies access.
+  const editable = editableTurn(thread, index);
   const versions = getTurnVariantCarousel(rows, thread, index);
   if (!editable && !versions) return null;
   const go = (id: string | null) => {
@@ -62,11 +63,11 @@ export function TurnVariants({ actions, index }: { actions: VariantActions; inde
     if (sibling) onOpen(sibling);
   };
   return <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-    {editable && <button data-edit-turn={index} onClick={() => setEditingTurnIndex(index)}
+    {editable && <button disabled={!canEdit} data-edit-turn={index} onClick={() => setEditingTurnIndex(index)}
       className="flex gap-1 items-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-zinc-800 dark:hover:text-white">
       <Pencil size={11}/>{t("variant.edit")}
     </button>}
-    {editingTurnIndex === index && editable && <RewriteDialog actions={actions} index={index} close={() => setEditingTurnIndex(null)}/>}
+    {editingTurnIndex === index && editable && canEdit && <RewriteDialog actions={actions} index={index} close={() => setEditingTurnIndex(null)}/>}
     {versions && <span data-variants className="flex items-center gap-1 tabular-nums">
       <button aria-label={t("variant.prev")} className="disabled:opacity-30" disabled={!versions.prevThreadId}
         onClick={() => go(versions.prevThreadId)}><ChevronLeft size={14}/></button>

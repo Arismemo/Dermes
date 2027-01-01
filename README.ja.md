@@ -27,7 +27,7 @@
 
 ## 15 秒でわかる Dermes
 
-Dermes で会話し、進捗や変更点を確認します。モデルとツールは Mac またはサーバー上の [Hermes Agent](https://hermes-agent.nousresearch.com/) が動かします。このガイドは **1.3.3** 向けです。機能の有無はリリースページでバージョンを確認してください。
+Dermes で会話し、進捗や変更点を確認します。モデルとツールは Mac またはサーバー上の [Hermes Agent](https://hermes-agent.nousresearch.com/) が動かします。このガイドは **1.3.5** 向けです。機能の有無はリリースページでバージョンを確認してください。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/workspace-dark.jpg">
@@ -344,6 +344,7 @@ ssh_tunnel = "ssh -N -L 18642:127.0.0.1:8642 dev-box"
 | `⌘G` / `⌘⇧G` | 検索バーを開いているとき、次 / 前の一致へ |
 | `⌘N` / `⌘⇧N` | このスペース / 既定の Hermes で新しい会話 |
 | `⌘1`–`⌘9` | 既定のエージェント / 名前付きエージェント（8 体まで） |
+| `⌘[` / `⌘]` | スペースや会話の履歴を戻る / 進む（マウスのサイドボタンでも操作可能） |
 | `⌘I` | エージェント管理台 |
 | `⌘B` | サイドバーの表示切り替え |
 | `⌘M` | モデルと推論 |

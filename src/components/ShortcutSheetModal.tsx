@@ -5,7 +5,7 @@ import { icon } from "./settings/styles";
 
 const groups: [TranslationKey, [string, TranslationKey][]][] = [
   ["learn.nav", [["⌘K","shortcut.commands"], ["⌘B","shortcut.sidebar"], ["⌘1–9","shortcut.switch"],
-    ["⌘N","shortcut.new"], ["⌘⇧N","palette.defaultChat"]]],
+    ["⌘[","shortcut.back"], ["⌘]","shortcut.forward"], ["⌘N","shortcut.new"], ["⌘⇧N","palette.defaultChat"]]],
   ["learn.chat", [["⌘M","shortcut.compute"], ["⌘I","shortcut.inspector"], ["⌘⇧P","plan.label"], ["⌘⇧> / ⌘'","quote.ask"],
     ["Y / S / N","learn.approval"], ["Esc","learn.esc"]]],
   ["learn.review", [["⌘F","shortcut.find"], ["⌘⇧E","shortcut.export"], ["⌘,","app.settings"],

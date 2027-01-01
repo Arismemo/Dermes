@@ -504,6 +504,17 @@ impl BackendTransport {
         }
     }
 
+    // Hover must never resume a gateway session or fetch pending controls.
+    pub async fn preview_messages(&self, id: &str) -> Result<LoadedSessionDetail, crate::native_gateway::SessionFailure> {
+        match self {
+            Self::Gateway(g) => Ok(LoadedSessionDetail {
+                messages: g.transcript(id).await?,
+                ..Default::default()
+            }),
+            Self::Api(_) => self.messages(id).await,
+        }
+    }
+
     pub async fn messages(&self, id: &str) -> Result<LoadedSessionDetail, crate::native_gateway::SessionFailure> {
         match self {
             Self::Gateway(g) => g.detail(id).await,

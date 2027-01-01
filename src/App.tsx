@@ -1,3 +1,6 @@
+import { useInstantSwitching, useDelayedReading } from "./hooks/useInstantSwitching";
+import { useHoverPrefetch } from "./hooks/useHoverPrefetch";
+import { ScrollMemoryStore } from "./lib/scrollMemory";
 import { MountFailure } from "./components/CronDiagnostics";
 import { WarmCodeContext } from "./components/MarkdownRenderer";
 import { ShortcutSheetModal } from "./components/ShortcutSheetModal";
@@ -93,6 +96,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const [profiles, setProfiles] = useState<ProfilePublic[]>([]);
   const [nav, setNav] = useState(() => initialWorkspaceNav());
   const navRef = useRef(nav);
+  const { messageListKey, recordVisit, step } = useInstantSwitching(navRef);
   const { activeProfileId, activeThreadId } = nav;
   const studioRelay = useProviderStudioRelay({
     activeBotId: botForSpace(nav.activeSpaceId) ?? "default",
@@ -123,12 +127,13 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     const activeSpaceIdBefore = navRef.current.activeSpaceId;
     const next = reduceWorkspaceNav(navRef.current, action);
     if (next === navRef.current) return;
+    recordVisit(action, next);
     navRef.current = next;
     setNav(next);
     if (action.type === "BOT_DELETED" && next.activeSpaceId === activeSpaceIdBefore) return;
     if (action.type === "NARROW_BACK" || action.type === "NARROW_GO") return;
     restoreLanding.current = !!next.activeThreadId && (
-      action.type === "SELECT_SPACE" || action.type === "SWITCH_PROFILE" ||
+      action.type === "SELECT_SPACE" || action.type === "RESTORE_VISIT" || action.type === "SWITCH_PROFILE" ||
       action.type === "BOT_DELETED" || action.type === "ACTIVE_THREAD_DELETED");
     selection.current++;
     setEditingTurnIndex(null);
@@ -231,6 +236,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   });
 
   const dialogOpen = shortcutsOpen || settingsOpen || contextOpen || rollbackOpen || paletteOpen || !!inspector || roundtableOpen || !!confirmCopy;
+  const hover = useHoverPrefetch(session, dialogOpen);
   const sessionId = currentThread?.remoteSessionId;
   const parent = controller.childScope.current;
   const childTarget = native && connection?.ok && parent && parent.requestId === activeRequestId &&
@@ -246,6 +252,8 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
     activeThreadId, denied, readError, reading, showChat, currentMessages, paletteThreads, openThread,
   });
   const viewKey = JSON.stringify([activeProfileId, activeBotId, activeThreadId, sessionId, native, denied, missingSpace, connection?.ok]);
+  const coldRead = reading && !currentMessages.length;
+  const delayedReading = useDelayedReading(coldRead, selection.current);
   const latestScope = useRef(viewKey);
   React.useLayoutEffect(() => {
     latestScope.current = viewKey;
@@ -323,6 +331,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   });
   const canCancelRef = useLatest(Boolean(activeRequestId || stream.submittingState));
   const keysRef = useLatest({
+    stepHistory: (delta: -1 | 1) => step(delta, session, stream, navigate),
     toggleShortcuts: () => setShortcutsOpen(open => !open),
     togglePlan,
     cancel: () => void controller.handleCancelStream(),
@@ -411,7 +420,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
   const collapsed = collapseSiblingThreadsForSidebar(rows, activeThreadId);
   const pinnedChat = main && collapsed.find(t => sameGroup(t, main));
   const sidebar = (mode: "pinned" | "floating") => (
-    <WorkspaceSidebar mode={mode} bots={bots} nav={nav} layout={layout} streamingBotId={controller.streamingBotId}
+    <WorkspaceSidebar hover={hover} mode={mode} bots={bots} nav={nav} layout={layout} streamingBotId={controller.streamingBotId}
       routines={jobsAvailable && connection?.ok && !missingSpace ? {
         botId: activeBotId, native, open: openRoutines, unread: inbox.unreadCount, openResult: inbox.openResult,
       } : undefined}
@@ -511,8 +520,7 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
                 Hermes
               </h1>
             )
-          ) : reading && !((currentThread?.isCanonicalBotChat || currentThread?.branchGroupId) && currentMessages.length) ? (
-            /* 刚点开的服务端会话，历史还在读：顶部一段柔和的骨架，下面照常可以打字 */
+          ) : coldRead ? !delayedReading ? <div className="flex-1"/> : (
             <div className="flex-1 min-h-0 flex flex-col items-center justify-center pb-[12vh]">
               <div className="w-full max-w-2xl px-6 space-y-3 animate-pulse">
                 <div className="h-3 w-2/5 ml-auto rounded-full bg-zinc-200 dark:bg-zinc-700/60" />
@@ -523,12 +531,14 @@ export const App: React.FC<{ threadStore: ThreadStore }> = ({ threadStore }) => 
                 {i18n.t("chat.loading")}
               </p>
             </div>
-          ) : (
-            /* Stage 1+：沉浸阅读 */
+          ) : null}
+          {!readError && !coldRead && (
             <MessageList sendOrigin={sendOrigin} autoExpandTrace={preferences.autoExpandTrace}
               artifactScope={artifactScope} scrollRef={messageListRef}
-              key={viewKey}
-              review={showChat && !dialogOpen && currentThread && !composerProps.sendBlocked && !!connection?.ok &&
+              key={messageListKey}
+              threadScrollKey={ScrollMemoryStore.keyOf(activeProfileId, activeThreadId, nav.activeSpaceId)}
+              stageZero={showStageZero}
+              review={!showStageZero && showChat && !dialogOpen && currentThread && !composerProps.sendBlocked && !!connection?.ok &&
                 !currentThread.archived && currentThread.profileId === activeProfileId &&
                 (round || (currentThread.botId ?? "default") === activeBotId) ?
                 reviewActions(draft, reviewScope, updateDraft, () => setFocusVersion(v => v + 1), showToast, i18n.t)

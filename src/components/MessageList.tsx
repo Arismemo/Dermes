@@ -1,3 +1,5 @@
+import { DeferColdHighlight } from "./MarkdownRenderer";
+import { captureScrollSnapshot, firstVisibleRow, globalScrollMemory, restoreScrollSnapshot } from "../lib/scrollMemory";
 import type { ProxyScope } from "./CronDiagnostics";
 import { ImageViewer } from "./ImageLightboxModal";
 import { useI18n } from "../lib/i18n";
@@ -12,6 +14,8 @@ import { MessageItem, type ReviewActions } from "./MessageItem";
 import { useFadeScrollbar } from "./ThreadScroll";
 
 interface MessageListProps {
+  threadScrollKey?: string | null;
+  stageZero?: boolean;
   proxyScope?: ProxyScope;
   review?: ReviewActions & { onQuote: (text: string) => void };
   /** 指向滚动容器，页内查找用它限定范围 */
@@ -21,7 +25,7 @@ interface MessageListProps {
   autoExpandTrace?: boolean;
   childScope?: ChildScope | null;
   messages: ChatMessage[];
-  sendOrigin?: React.RefObject<{ id: string; top: number } | null>;
+  sendOrigin?: React.RefObject<{ id: string; top?: number } | null>;
   variants?: import("./TurnVariants").VariantActions;
   onDecideApproval: (
     approval: PendingApproval,
@@ -38,7 +42,7 @@ interface MessageListProps {
 }
 
 export const MessageList: React.FC<MessageListProps> = ({
-  messages, proxyScope, sendOrigin, review, variants, autoExpandTrace, scrollRef, artifactScope,
+  messages, threadScrollKey = null, stageZero, proxyScope, sendOrigin, review, variants, autoExpandTrace, scrollRef, artifactScope,
   onDecideApproval, onRespondClarify,
   childScope, audit, onOpenContext, onRollback, onLearnFromMessage, onForkFromHere,
   onContinueIncomplete,
@@ -56,20 +60,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   const anchor = useRef<{ row: Element; offset: number } | null>(null);
   const remember = (el: HTMLDivElement) => {
     previous.current = { top: el.scrollTop, height: el.scrollHeight };
-    if (!detached.current) {
-      anchor.current = null;
-      return;
-    }
-    const rows = el.firstElementChild?.children;
-    if (!rows?.length) return;
-    const top = el.getBoundingClientRect().top;
-    let lo = 0, hi = rows.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (rows[mid].getBoundingClientRect().bottom <= top) lo = mid + 1;
-      else hi = mid;
-    }
-    anchor.current = { row: rows[lo], offset: rows[lo].getBoundingClientRect().top - top };
+    anchor.current = detached.current ? firstVisibleRow(el) : null;
   };
   const lock = (el: HTMLDivElement, value: boolean) => {
     detached.current = value;
@@ -84,11 +75,12 @@ export const MessageList: React.FC<MessageListProps> = ({
       currentlyDetached: detached.current, prevScrollTop: previous.current.top,
       prevScrollHeight: previous.current.height, current: el,
     }));
+    if (el.clientHeight) globalScrollMemory.set(threadScrollKey, captureScrollSnapshot(el, anchor.current));
   };
 
   const keepPosition = useCallback(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el?.clientHeight) return;
     // A scrollbar drag may precede delivery of the scroll event by one frame.
     if (el.scrollTop < previous.current.top - 4 && el.scrollHeight >= previous.current.height - 2) {
       lock(el, true);
@@ -102,14 +94,32 @@ export const MessageList: React.FC<MessageListProps> = ({
     remember(el);
   }, []);
 
+  // Defer only cold, expensive decoration. Never put a previous thread's
+  // messages, event handlers or approval targets in the new view.
+  const deferred = React.useDeferredValue<ChatMessage[] | null>(messages, null);
   const lastMsg = messages[messages.length - 1];
   const sent = lastMsg?.status === "streaming" && messages[messages.length - 2]?.role === "user" &&
     messages[messages.length - 2].presentation !== "notice"
     ? lastMsg.id : null;
+  const previousSent = useRef(sent);
   React.useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (sent) lock(el, false);
+    if (stageZero || !threadScrollKey) {
+      lock(el, false);
+      return;
+    }
+    const saved = globalScrollMemory.get(threadScrollKey);
+    lock(el, restoreScrollSnapshot(el, saved));
+    return () => {
+      if (el.clientHeight) globalScrollMemory.set(threadScrollKey, captureScrollSnapshot(el));
+    };
+  }, [threadScrollKey, stageZero]);
+  React.useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (sent && sent !== previousSent.current) lock(el, false);
+    previousSent.current = sent;
     keepPosition();
   }, [sent]);
   // Consume once after scroll positioning. Web Animations leaves no inline styles or fill.
@@ -118,7 +128,11 @@ export const MessageList: React.FC<MessageListProps> = ({
     if (!origin) return;
     sendOrigin.current = null;
     const row = containerRef.current?.querySelector<HTMLElement>(`[data-user-message="${CSS.escape(origin.id)}"]`);
-    if (!row || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!row || !containerRef.current) return;
+    // A fast reply can be admitted and completed in one React batch.
+    lock(containerRef.current, false);
+    keepPosition();
+    if (origin.top == null || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const dy = Math.min(160, Math.max(24, origin.top - row.getBoundingClientRect().top));
     // 升起动画期间不拦截指针事件，防止全宽用户消息行掠过下方执行轨迹按钮时吞掉点击。
     row.animate([
@@ -153,7 +167,7 @@ export const MessageList: React.FC<MessageListProps> = ({
 
   return (
     <ImageViewer>
-    <div ref={scrollHostRef} className="thread-scroll-host relative flex-1 min-h-0">
+    <div ref={scrollHostRef} className={stageZero ? "h-0 overflow-clip" : "thread-scroll-host relative flex-1 min-h-0"}>
       <div
         ref={containerRef}
         data-message-list
@@ -163,28 +177,30 @@ export const MessageList: React.FC<MessageListProps> = ({
             lock(e.currentTarget, false);
         }}
         onScroll={handleScroll}
-        className="thread-scroll-port h-full overflow-y-auto px-6 py-3 [overflow-anchor:none]"
+        className={stageZero ? "h-0" : "thread-scroll-port h-full overflow-y-auto px-6 py-3 [overflow-anchor:none]"}
       >
-        <div className="max-w-2xl mx-auto pb-4">
-          {messages.flatMap((msg, index) => [
-            ...notesUntil(msg.createdAt),
-            <MessageItem review={msg.role === "assistant" ? review : undefined} autoExpandTrace={autoExpandTrace}
-              key={msg.id}
-              proxyScope={msg.presentation === "notice" ? proxyScope : undefined}
-              message={msg} index={index} variants={msg.role === "user" && msg.presentation !== "notice" ? variants : undefined}
-              artifactScope={artifactScope}
-              onResize={keepPosition}
-              childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
-              onDecideApproval={onDecideApproval}
-              onRespondClarify={onRespondClarify}
-              onOpenContext={onOpenContext}
-              onRollback={onRollback}
-              onLearnFromMessage={onLearnFromMessage}
-              onForkFromHere={onForkFromHere}
-              onContinueIncomplete={onContinueIncomplete}
-            />
-          ])}
-          {notesUntil(Infinity)}
+        <div className={stageZero ? undefined : "max-w-2xl mx-auto pb-4"}>
+          <DeferColdHighlight.Provider value={deferred !== messages && lastMsg?.status !== "streaming"}>
+            {messages.flatMap((msg, index) => [
+              ...notesUntil(msg.createdAt),
+              <MessageItem review={msg.role === "assistant" ? review : undefined} autoExpandTrace={autoExpandTrace}
+                key={msg.id}
+                proxyScope={msg.presentation === "notice" ? proxyScope : undefined}
+                message={msg} index={index} variants={msg.role === "user" && msg.presentation !== "notice" ? variants : undefined}
+                artifactScope={artifactScope}
+                onResize={keepPosition}
+                childScope={childScope === null || msg.status === "streaming" && msg.runId === childScope?.runId ? childScope : undefined}
+                onDecideApproval={onDecideApproval}
+                onRespondClarify={onRespondClarify}
+                onOpenContext={onOpenContext}
+                onRollback={onRollback}
+                onLearnFromMessage={onLearnFromMessage}
+                onForkFromHere={onForkFromHere}
+                onContinueIncomplete={onContinueIncomplete}
+              />
+            ])}
+            {notesUntil(Infinity)}
+          </DeferColdHighlight.Provider>
         </div>
       </div>
 
