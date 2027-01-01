@@ -125,6 +125,9 @@ def default(page):
 def matches(page):
     chat = Chat(page).open_thread()
     chat.editor.fill("draft")
+    # Cold Prism decoration can finish after the text becomes visible. Compare
+    # the fully tokenized tree before and after searching across those tokens.
+    expect(chat.main.locator("[data-code-block] pre span").first).to_be_visible()
     before = page.evaluate("shape()")
     # Every render of the app rebuilds the Markdown nodes, so late start-up requests have to be over first
     page.evaluate("""()=>new Promise(settled=>{
