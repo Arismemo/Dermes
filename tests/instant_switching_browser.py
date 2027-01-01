@@ -55,7 +55,15 @@ window.startWatching=()=>{
     if(document.querySelectorAll("main textarea").length!==1 || original!==document.querySelector("main textarea") ||
        document.querySelectorAll("[data-message-list]").length>1) window.duplicate=true;
     for(const change of changes) for(const node of change.addedNodes)
-      if(node.textContent.includes("正在读取服务端会话...")) skeletons.push(performance.now());
+      if(node.textContent.includes("正在读取服务端会话...")) {
+        skeletons.push(performance.now());
+        requestAnimationFrame(()=>{
+          const label=[...document.querySelectorAll("main p")].find(p=>p.textContent==="正在读取服务端会话...");
+          const bars=label?.previousElementSibling?.children;
+          if(label?.checkVisibility() && bars?.length===3 && [...bars].every(bar=>bar.offsetHeight>0))
+            window.visibleSkeletonAt=performance.now();
+        });
+      }
   }).observe(document.querySelector("main"),{childList:true,subtree:true});
 };
 window.press = key => dispatchEvent(new KeyboardEvent("keydown",{key,metaKey:true,cancelable:true}));
@@ -95,10 +103,14 @@ def reading(browser):
     p = new_page(browser)
     main, feed = p.locator("main"), p.locator("[data-message-list]")
     p.evaluate("lag=350")
-    topic(p, 0).click()
-    expect(main).to_contain_text("正在读取服务端会话...")
+    # A pointer move can start hover prefetch before a slow runner dispatches
+    # the click. Activate directly and sample the short-lived view in-page.
+    topic(p, 0).evaluate("el=>el.click()")
     expect(main).to_contain_text("default/p0 row 79")
-    ms = p.evaluate("skeletons[0]-reads.find(r=>r.id==='p0'&&!r.prefetch).at")
+    reads, inserted, visible = p.evaluate("[reads.filter(r=>r.id==='p0'),skeletons,window.visibleSkeletonAt]")
+    assert len(reads)==1 and not reads[0]["prefetch"], reads
+    assert inserted and visible and inserted[0] <= visible < reads[0]["done"], (reads, inserted, visible)
+    ms = inserted[0] - reads[0]["at"]
     assert 95 <= ms < 350, ms
     p.evaluate("skeletons=[]; lag=0")
     feed.evaluate("el=>el.scrollTop=420")
